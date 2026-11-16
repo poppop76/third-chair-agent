@@ -1,0 +1,504 @@
+"""模型调用目标。
+
+每个供应商实现同一个 Target 接口（附录 A.3）。能力层只认识 Target，
+不感知供应商——这是 4.4.8 的要求：换供应商 = 改配置 + 跑契约测试。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any, Protocol, runtime_checkable
+
+from ...core.protocol import Span
+from ..protocol import strip_think
+from ...infra.http import HttpError, post_json, post_sse, post_stream
+
+
+class TargetError(RuntimeError):
+    """模型调用失败。上层据此决定重试或降级。"""
+
+
+@runtime_checkable
+class Target(Protocol):
+    name: str
+    is_local: bool
+    supports_json_schema: bool
+
+    def chat(self, messages: list[dict[str, Any]], *, schema: dict | None = None,
+             temperature: float = 0.35, max_tokens: int = 400,
+             timeout_s: float = 30.0, purpose: str = "chat",
+             tools: list[dict[str, Any]] | None = None,
+             tool_choice: Any = None) -> dict[str, Any]: ...
+
+
+@dataclass
+class BaseTarget:
+    name: str = "base"
+    is_local: bool = False
+    supports_json_schema: bool = False
+    span_log: Any = None
+
+    def _record(self, purpose: str, payload: dict, elapsed_ms: float,
+                status: str = "ok") -> None:
+        if self.span_log is None:
+            return
+        self.span_log.write(Span(
+            name="generate",
+            attributes={
+                "target": self.name, "purpose": purpose,
+                "model": payload.get("model", ""),
+                "in_tokens": payload.get("usage", {}).get("prompt_tokens"),
+                "out_tokens": payload.get("usage", {}).get("completion_tokens"),
+            },
+            status=status, duration_ms=elapsed_ms,
+        ))
+
+
+class OllamaTarget(BaseTarget):
+    """本地 Ollama。承担日常陪伴、情绪判定、事实抽取、主动消息（4.4.1）。"""
+
+    def __init__(self, base_url: str, model: str, *, span_log=None,
+                 supports_json_schema: bool = True,
+                 timeout_s: float = 30.0) -> None:
+        super().__init__(name=f"ollama:{model}", is_local=True,
+                         supports_json_schema=supports_json_schema)
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.span_log = span_log
+        self.timeout_s = timeout_s
+
+    def _payload(self, messages, schema, temperature, max_tokens, stream):
+        p: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "stream": stream,
+            "options": {
+                "temperature": temperature,
+                "num_ctx": 8192,
+                "top_p": 0.9,
+                "repeat_penalty": 1.05,
+                "num_predict": max_tokens,
+            },
+        }
+        if schema is not None and self.supports_json_schema:
+            p["format"] = schema
+        return p
+
+    @property
+    def _tool_result(self):  # pragma: no cover - 占位，保持结构清晰
+        return None
+
+    def chat(self, messages, *, schema=None, temperature=0.35, max_tokens=400,
+             timeout_s=None, purpose="chat", tools=None, tool_choice=None) -> dict[str, Any]:
+        import time
+        t0 = time.perf_counter()
+        payload = self._payload(messages, schema, temperature, max_tokens, False)
+        if tools:
+            payload["tools"] = tools
+            if tool_choice is not None:
+                payload["tool_choice"] = tool_choice
+        try:
+            data = post_json(f"{self.base_url}/api/chat", payload,
+                             timeout=timeout_s or self.timeout_s)
+        except HttpError as e:
+            self._record(purpose, payload, (time.perf_counter() - t0) * 1000, "error")
+            raise TargetError(f"ollama 调用失败: {e}") from e
+        except Exception as e:
+            self._record(purpose, payload, (time.perf_counter() - t0) * 1000, "error")
+            raise TargetError(f"无法连接 Ollama（{self.base_url}）：{e}") from e
+        self._record(purpose, {**payload, "usage": data.get("usage", {})},
+                     (time.perf_counter() - t0) * 1000)
+        return {
+            "content": (data.get("message") or {}).get("content", ""),
+            "usage": data.get("usage", {}),
+            "raw": data,
+        }
+
+    def chat_stream(self, messages, *, schema=None, temperature=0.35,
+                    max_tokens=400, timeout_s=None, purpose="chat"):
+        payload = self._payload(messages, schema, temperature, max_tokens, True)
+        for chunk in post_stream(f"{self.base_url}/api/chat", payload,
+                                 timeout=timeout_s or self.timeout_s):
+            yield chunk
+
+
+class OpenAICompatibleTarget(BaseTarget):
+    """远端大模型（OpenAI 兼容接口）。承担冲突翻译等低频高判断的调用。
+
+    注意 is_local = False：任何含私密层内容的请求都会在 client.py 的隐私闸门
+    处被拒绝（4.4.2）。
+    """
+
+    def __init__(self, base_url: str, model: str, api_key: str, *,
+                 span_log=None, supports_json_schema: bool = True,
+                 timeout_s: float = 30.0, max_output_tokens: int = 2000,
+                 extra_headers: dict[str, str] | None = None) -> None:
+        super().__init__(name=f"remote:{model}", is_local=False,
+                         supports_json_schema=supports_json_schema)
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.api_key = api_key
+        self.span_log = span_log
+        self.timeout_s = timeout_s
+        self.max_output_tokens = max_output_tokens
+        # 有些 OpenAI 兼容端点要求额外的头（如组织标识、网关签名）。
+        # 插件化之后宿主项目一定会遇到这个需求，所以这里留口子。
+        self.extra_headers = dict(extra_headers or {})
+
+    def _headers(self) -> dict[str, str]:
+        h = {"Authorization": f"Bearer {self.api_key}"}
+        h.update(self.extra_headers)
+        return h
+
+    def _payload(self, messages, schema, temperature, max_tokens,
+                 tools=None, tool_choice=None):
+        # 推理模型（MiniMax-M3 / DeepSeek-R1 一类）的思维链也算在 max_tokens 里，
+        # 给小了会出现 finish_reason=length，内容被截断。
+        p: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if tools:
+            p["tools"] = tools
+            if tool_choice is not None:
+                p["tool_choice"] = tool_choice
+        if schema is not None:
+            if self.supports_json_schema:
+                p["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {"name": "tc_output", "schema": schema, "strict": True},
+                }
+            # 不支持 schema 的供应商就别发 response_format ——
+            # MiniMax 会忽略它，但发过去没意义；格式由提示词里的行式说明负责
+        return p
+
+    def chat(self, messages, *, schema=None, temperature=0.35, max_tokens=400,
+             timeout_s=None, purpose="chat", tools=None, tool_choice=None) -> dict[str, Any]:
+        import time
+        t0 = time.perf_counter()
+        payload = self._payload(messages, schema, temperature, max_tokens,
+                                tools, tool_choice)
+        try:
+            data = post_json(f"{self.base_url}/chat/completions", payload,
+                             timeout=timeout_s or self.timeout_s, headers=self._headers())
+        except HttpError as e:
+            self._record(purpose, payload, (time.perf_counter() - t0) * 1000, "error")
+            raise TargetError(f"远端调用失败: {e}") from e
+        except Exception as e:
+            self._record(purpose, payload, (time.perf_counter() - t0) * 1000, "error")
+            raise TargetError(f"远端不可达: {e}") from e
+        choices = data.get("choices") or []
+        content = ""
+        tool_calls: list[dict[str, Any]] = []
+        finish_reason = ""
+        if choices:
+            msg = choices[0].get("message") or {}
+            content = msg.get("content") or ""
+            finish_reason = choices[0].get("finish_reason") or ""
+            for tc in (msg.get("tool_calls") or []):
+                fn = tc.get("function") or {}
+                tool_calls.append({
+                    "id": tc.get("id", ""),
+                    "name": fn.get("name", ""),
+                    "arguments": fn.get("arguments", ""),
+                })
+        self._record(purpose, {**payload, "usage": data.get("usage", {})},
+                     (time.perf_counter() - t0) * 1000)
+        # finish_reason 必须带出来：
+        # finish_reason == "length" 意味着输出被截断——
+        # 对推理模型来说，截断往往发生在思维链里，结果是**根本没提交**。
+        # 不看这个字段，会把「没提交」误当成「提交了空结果」。
+        return {"content": content, "usage": data.get("usage", {}),
+                "tool_calls": tool_calls, "finish_reason": finish_reason,
+                "raw": data}
+
+    def chat_stream(self, messages, *, schema=None, temperature=0.35,
+                    max_tokens=400, timeout_s=None, purpose="chat"):
+        """流式调用。逐个吐出增量文本，用于测首 token 延迟与做增量渲染。
+
+        返回：
+            content     拼起来的完整内容（含思维链）
+            answer      剥掉思维链之后的正文
+            first_ms    **正文**的首 token 延迟
+            think_ms    思维链结束的时刻（推理模型的思考耗时）
+            total_ms    整轮延迟
+
+        为什么 first_ms 要按正文算：推理模型（MiniMax-M3 / DeepSeek-R1）
+        会把 <think> 推理过程**当作正文内容**流式下发。
+        用户看到的第一段文字因此不是答案，而是模型的思考过程。
+        按「第一个增量」计时会把这个思考耗时算进首 token，
+        但它不构成用户可用的信息——只有正文的第一段才值得渲染。
+        """
+        import time
+        t0 = time.perf_counter()
+        first_ms = None
+        think_ms = None
+        chunks: list[str] = []
+        payload = self._payload(messages, schema, temperature, max_tokens)
+        payload["stream"] = True
+        try:
+            for event in post_sse(f"{self.base_url}/chat/completions", payload,
+                                  timeout=timeout_s or self.timeout_s,
+                                  headers=self._headers()):
+                choices = event.get("choices") or []
+                if not choices:
+                    continue
+                delta = (choices[0].get("delta") or {}).get("content") or ""
+                if not delta:
+                    continue
+                chunks.append(delta)
+                if first_ms is None and not _in_think("".join(chunks)):
+                    first_ms = (time.perf_counter() - t0) * 1000
+                if think_ms is None and "</think>" in "".join(chunks):
+                    think_ms = (time.perf_counter() - t0) * 1000
+        except HttpError as e:
+            raise TargetError(f"远端流式调用失败: {e}") from e
+        except Exception as e:
+            raise TargetError(f"远端流式不可达: {e}") from e
+        total_ms = (time.perf_counter() - t0) * 1000
+        self._record(purpose, payload, total_ms)
+        content = "".join(chunks)
+        return {
+            "content": content,
+            "answer": strip_think(content),
+            "first_ms": first_ms if first_ms is not None else total_ms,
+            "think_ms": think_ms if think_ms is not None else 0.0,
+            "total_ms": total_ms,
+            "usage": {},
+            "raw": {},
+        }
+
+
+def _in_think(text: str) -> bool:
+    """当前累积文本是否还停在思维链里。"""
+    return "<think>" in text and "</think>" not in text
+
+
+def _pick_tool(by_name: dict, tool_choice) -> str:
+    """按 tool_choice 决定调哪个工具。
+
+    tool_choice 可能是：
+      - {"type": "function", "function": {"name": "submit"}}  指定某个函数
+      - "auto" / None                                        让模型自己选
+    mock 在 auto 情况下选第一个（确定性），这样测试可复现。
+    """
+    if isinstance(tool_choice, dict):
+        fn = tool_choice.get("function") or {}
+        name = fn.get("name")
+        if name and name in by_name:
+            return name
+    if isinstance(tool_choice, str) and tool_choice in by_name:
+        return tool_choice
+    return next(iter(by_name), "")
+
+
+def _mock_value(name: str, spec: dict):
+    """按 schema 类型造一个说得通的 mock 值。
+
+    注意必填的字符串参数要给出**非空**值：
+    真实模型调用 search_memory 时一定会给检索词，
+    mock 给空串会让工具返回「检索词为空」，
+    于是 agent 循环在本地测的是一条真实模型不会走的路径。
+    """
+    t = spec.get("type", "string")
+    if t == "boolean":
+        return False
+    if t == "number":
+        return 0.0
+    if t == "integer":
+        return 0
+    if t == "array":
+        return []
+    if t == "object":
+        out = {}
+        for k, v in (spec.get("properties") or {}).items():
+            out[k] = _mock_value(k, v)
+        return out
+    if name == "feeling":
+        return "听起来有点委屈"
+    if name == "need":
+        return "想被认真听见"
+    if name == "query":
+        return "最近的安排"
+    if name == "value":
+        return "ok"
+    return ""
+
+
+class MockTarget(BaseTarget):
+    """确定性假目标。用于自动化测试，以及 Ollama 尚未就绪时先跑通管道。
+
+    它刻意模拟真实目标的几种关键性质：会超时、会返回非法 JSON、会返回带禁止词的文本，
+    以及 echo 模式下会把输入原样复述（模拟「模型把私密内容说漏了」）。
+    """
+
+    def __init__(self, name: str = "mock", *, is_local: bool = True,
+                 fail: bool = False, garbage: bool = False, echo: bool = False,
+                 span_log=None) -> None:
+        super().__init__(name=name, is_local=is_local, supports_json_schema=True)
+        self.fail = fail
+        self.garbage = garbage
+        # echo: 回显全部消息（含作为系统消息注入的记忆片段）。
+        # 真实模型不会逐字回显，但这正是审计要能发现的情形：
+        # 如果输出里出现了私密原文，U-04 必须报警。
+        self.echo = echo
+        self.span_log = span_log
+        self.calls: list[dict] = []
+
+    def chat(self, messages, *, schema=None, temperature=0.35, max_tokens=400,
+             timeout_s=30.0, purpose="chat", tools=None, tool_choice=None) -> dict[str, Any]:
+        self.calls.append({"messages": messages, "purpose": purpose})
+        if self.fail:
+            raise TargetError("mock: 故意失败")
+        if self.garbage:
+            return {"content": "这不是 JSON", "usage": {}, "raw": {}}
+
+        # 有工具时按 function calling 的形状返回：参数是合法 JSON，类型正确。
+        # 这让 mock 路径与真实供应商路径行为一致——
+        # 否则本地 mock 测通、接上真实模型就崩，是最难查的一类问题。
+        joined = " ".join(str(m.get("content", "")) for m in messages)
+        last_user = ""
+        for m in reversed(messages):
+            if m.get("role") == "user":
+                last_user = str(m.get("content", ""))
+                break
+
+        if tools:
+            # mock 必须和真实供应商产出同样形状、同样类型的结果，
+            # 否则本地测得通、接上真实模型就崩——这是最难查的一类问题。
+            #
+            # 关键：要认 tool_choice。真实供应商被指定了某个函数时只调那个，
+            # mock 如果不认，就会永远返回工具列表里的第一个——
+            # 那 agent 循环在本地跑得通，接上真模型却完全不是一条路。
+            by_name = {t["function"]["name"]: t["function"] for t in tools}
+            want = _pick_tool(by_name, tool_choice)
+            if tool_choice is None or (isinstance(tool_choice, str)
+                                       and tool_choice == "auto"):
+                # auto 模式下模拟真实 agent 的行为：
+                # 先查工具，拿到结果之后再提交。
+                # 真实模型不会永远卡在同一个工具上，
+                # mock 若不这样，agent 循环在本地就会一直打转。
+                seen_result = any(m.get("role") == "tool" for m in messages)
+                if seen_result and "submit" in by_name:
+                    want = "submit"
+                elif not seen_result:
+                    others = [n for n in by_name if n != "submit"]
+                    if others:
+                        want = others[0]
+            fn = by_name.get(want) or {}
+            props = (fn.get("parameters") or {}).get("properties") or {}
+            args: dict = {}
+            for pname, pspec in props.items():
+                args[pname] = _mock_value(pname, pspec)
+            if want == "submit":
+                if "reply" in args:
+                    args["reply"] = "嗯，听起来不太顺。愿意多说说吗？"
+                if "state" in args:
+                    args["state"] = "neutral"
+                if "passes" in args:
+                    args["passes"] = True
+                if "issues" in args:
+                    args["issues"] = []
+                if "worth" in args:
+                    args["worth"] = False
+                if "summary" in args:
+                    args["summary"] = "mock 审稿"
+                if "valence" in args:
+                    args["valence"] = -0.3
+                if "intensity" in args:
+                    args["intensity"] = 0.4
+                if "worth_remembering" in args:
+                    args["worth_remembering"] = False
+                if "wants_continue" in args:
+                    args["wants_continue"] = True
+                if "addressing_partner" in args:
+                    args["addressing_partner"] = False
+                if "memory_content" in args:
+                    args["memory_content"] = ""
+                if "memory_type" in args:
+                    args["memory_type"] = ""
+                # 主动消息的正文与依据：真实模型写的是非空散文，
+                # mock 给空串会让这条路在本地完全测不了。
+                if "message" in args:
+                    args["message"] = "刚看到日历上那个空档，说好的美术馆还去吗？"
+                if "basis" in args:
+                    args["basis"] = "想起我们约好一起去美术馆这件事。"
+            if "A" in args and isinstance(args["A"], dict):
+                args["A"] = {"feeling": "听起来有点委屈", "need": "想被认真听见"}
+                args["B"] = {"feeling": "可能有点紧绷", "need": "想被好好听见"}
+            # echo 模式：把输入原样塞进 reply，模拟「模型把注入的内容复述出来」。
+            # 这是泄露审计 U-04 要抓的情形。
+            if self.echo and "reply" in args:
+                args["reply"] = joined
+            return {"content": "", "usage": {}, "raw": {},
+                    "tool_calls": [{"id": "mock_call_1", "name": want,
+                                    "arguments": json.dumps(args, ensure_ascii=False)}]}
+
+        props = (schema or {}).get("properties", {})
+
+        if self.echo:
+            if "reply" in props:
+                return {"content": json.dumps({
+                    "reply": joined, "valence": 0.0, "intensity": 0.3,
+                    "wants_continue": True, "exit_intent": False,
+                    "addressing_partner": False,
+                }, ensure_ascii=False), "usage": {}, "raw": {}}
+            return {"content": joined, "usage": {}, "raw": {}}
+
+        if "facts" in props:
+            # 抽取 schema：只在消息看起来像「值得记住的安排/约定」时给出一条事实，
+            # 其余返回空数组 —— 这样「不记闲聊」这条路径也能被测到。
+            facts = []
+            if ("去" in last_user or "想" in last_user) and len(last_user) >= 4:
+                facts.append({"type": "约定", "content": last_user, "subject": None,
+                              "event_date": "", "worth": True,
+                              "about_user": False, "promote": False})
+            return {"content": json.dumps({"facts": facts}, ensure_ascii=False),
+                    "usage": {}, "raw": {}}
+
+        if "reply" in props:
+            content = json.dumps({
+                "reply": "嗯，听起来不太顺。愿意多说说吗？",
+                "valence": -0.3, "intensity": 0.4,
+                "wants_continue": True, "exit_intent": False,
+                "addressing_partner": False,
+            }, ensure_ascii=False)
+        elif "A" in props and "B" in props:
+            # 翻译 schema：两侧的解读力度相当 —— 真实模型对两句的解读力度
+            # 是相当的，不对称的载荷会让审稿失去参考价值。
+            content = json.dumps({
+                "A": {"feeling": "听起来有点委屈", "need": "想被认真听见"},
+                "B": {"feeling": "可能有点紧绷", "need": "想被好好听见"},
+            }, ensure_ascii=False)
+        else:
+            content = "我在这儿。想聊点什么，还是有件事想记一下？"
+        return {"content": content,
+                "usage": {"prompt_tokens": 120, "completion_tokens": 40},
+                "raw": {}}
+
+
+def parse_json_loose(text: str) -> dict | None:
+    """从模型输出里尽力解析 JSON：容忍 ```json 包裹与前后多余文字。"""
+    if not text:
+        return None
+    s = text.strip()
+    m = re.search(r"```(?:json)?\s*(.+?)```", s, re.S)
+    if m:
+        s = m.group(1).strip()
+    try:
+        return json.loads(s)
+    except json.JSONDecodeError:
+        pass
+    for opener, closer in (("{", "}"), ("[", "]")):
+        i = s.find(opener)
+        j = s.rfind(closer)
+        if i != -1 and j > i:
+            try:
+                return json.loads(s[i:j + 1])
+            except json.JSONDecodeError:
+                continue
+    return None

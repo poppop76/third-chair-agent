@@ -1,0 +1,417 @@
+# -*- coding: utf-8 -*-
+"""编排层：九步骨架，但第六步现在是完整的 agent 回合。
+
+骨架没变（4.1.3 / 4.12）——变的是其中三步的实现：
+
+    第 2 步 情绪判定   由**模型**判（agent/judge.py），不再靠正则词表。
+    第 4 步 记忆检索   由**模型决定要不要查、查什么**（agent/tools.py），
+                      不再是每轮无条件先查一遍。
+    第 6 步 生成       是一个完整的 agent 回合：模型可以调工具、可以多轮，
+                      最后通过 submit 工具提交结构化结果。
+    第 7 步 校验       由**模型审稿**（agent/critic.py），不再靠禁用词表。
+
+为什么第 4 步的变化最重要：
+    旧版每轮都先检索一遍，不管这句 话需不需要记忆。
+    新版让模型自己决定。它知道「今天做了红烧肉」不需要查记忆，
+    也知道「我下周有什么安排」必须查。
+    更进一步：检索词可以迭代——第一轮查不准，模型看到结果后能换个词再查。
+
+速率代价（实测）：
+    旧版：1 次模型调用（情绪判定与回复合并）+ 1 次检索
+    新版：1 次判定 + 1–2 次 agent 回合（可能带工具调用）
+    远端模型每轮 3–7 秒，所以本地模型仍然负责陪伴路径（router 里 chat -> local）。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from .agent.channel import Channel, as_tool
+from .agent.critic import Critic
+from .agent.judge import Judge, Judgement
+from .agent.loop import AgentLoop, AgentResult, LoopBudget
+from .agent.memory import MemoryDecider
+from .agent.tools import memory_tools
+from .core.protocol import Context
+from .events import OutputQueue
+from .llm.client import Client
+from .memory.gate import REJECT, decide_scope
+from .memory.scope import with_injected
+from .memory.store import Entry, MemoryStore
+
+
+# 一次调用同时完成：判断用户状态 + 生成回复 + 判断要不要记。
+#
+# 为什么合并成一次：
+#     拆成三次（判定 / 生成 / 抽取）意味着每轮对话要付 3 次远端往返。
+#     实测 MiniMax 每次往返 3–7 秒，拆开就是 9–21 秒——
+#     用户会以为 AI 卡住了。
+#     合并成一次之后是 3–7 秒。
+#
+# 这三件事本来就共享同一份输入（用户这句话），
+# 让模型在一次思考里同时回答，不比分三次更差。
+#
+# 为什么之前是分开的：
+#     早期版本靠正则做判定（零成本），所以值得单独一次调用。
+#     判定改成模型之后，分开就只剩成本，没有收益了。
+REPLY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        # --- 对用户的回应 ---
+        "reply": {"type": "string",
+                  "description": "要发给用户的话。1–3 句，口语化。"},
+        # --- 对用户状态的判断 ---
+        "state": {
+            "type": "string",
+            "enum": ["neutral", "escalated", "withdrawn"],
+            "description": "neutral=正常交流；escalated=情绪明显升高；"
+                           "withdrawn=用户想结束这段对话或不再继续这个话题",
+        },
+        "wants_continue": {"type": "boolean",
+                           "description": "用户是否还想继续聊下去"},
+        "addressing_partner": {"type": "boolean",
+                               "description": "用户这句话是在对伴侣说，还是在对自己说"},
+        # --- 记忆 ---
+        "worth_remembering": {
+            "type": "boolean",
+            "description": "用户这句话里有没有值得长期记住的信息"
+                           "（约定、计划、纪念日、稳定偏好、反复出现的情绪）。"
+                           "寒暄、闲聊、当下情绪、一次性的抱怨都不算。",
+        },
+        "memory_type": {
+            "type": "string",
+            "enum": ["约定", "计划", "纪念日", "偏好", "事件", "情绪", ""],
+            "description": "值得记的话是什么类型。不值得记就留空字符串。",
+        },
+        "memory_content": {
+            "type": "string",
+            "description": "值得记的那件事本身，用陈述句。不要抄原句，不要加解释。"
+                           "不值得记就留空字符串。",
+        },
+        "memory_promote": {
+            "type": "boolean",
+            "description": "用户是否明确表达了希望对方也知道。"
+                           "没有明确要求就是 false——不要替用户决定分享。",
+        },
+        "relay_text": {
+            "type": "string",
+            "description": "当 memory_promote 为 true 时，给出一个**改写后可送达对方**"
+                           "的一句话；否则留空字符串。",
+        },
+    },
+    "required": ["reply", "state", "wants_continue", "addressing_partner",
+                 "worth_remembering", "memory_type", "memory_content",
+                 "memory_promote", "relay_text"],
+}
+
+REPLY_SYSTEM = """你是「第三把椅子」——一段关系里的第三个座位。
+对方在跟你说话，你只回应对方。
+
+你是一个**中间人**，不是心理咨询师，不是教练，不是裁判。
+- 你接住对方此刻的感受，不急着给方案。
+- 你不评判对方或第三方对错。
+- 你不说教，不讲道理，不用心理学术语。
+- 对方情绪低落时，陪着比追问重要；对方已经累了，就别追着问。
+- 对方提到过往的事或需要你查共同约定时，用工具去查，不要凭印象回答。
+- 对方只是闲聊时，不要翻记忆，不要硬扯到关系话题上。
+
+规则：
+1. 一次只回 1–3 句，不要长篇大论。
+2. 不要评判对方或第三方对错。
+3. 不要说「更」「总是」「从来」这类比较级。
+4. 如果对方说了想停下来的意思（state = withdrawn），只回一句确认，不要追问，
+   也不要在回复里展开。
+5. 口语化，不要用心理学术语或列表。
+6. 不要在回复里承诺你做不到的事（记住、提醒、联系对方）。
+
+关于 addressing_partner：
+这句话是在**对伴侣说**，还是在对自己说、对 AI 说？
+- 「你怎么又忘了我生日」「你从来不发消息」-> 对伴侣说（哪怕伴侣不在场）
+- 「今天好累」「我有点撑不住」-> 对自己说
+- 「你说我该怎么办」-> 对 AI 说
+拿不准时想想：这句话里有没有一个「你」指的是伴侣。
+
+关于 state：
+- neutral：正常交流（分享、提问、抱怨但仍在互动）
+- escalated：情绪明显升高（激烈、指责、情绪外溢），但仍在对话里
+- withdrawn：想停止这段对话
+  分两种情况，别混：
+  (a) 用户**明说了要停**——「不说了」「不想说了」「别说了」
+      「算了不说了」「我先不聊了」「先这样吧」——这就是字面意思，
+      判 withdrawn。这不是猜测，是照抄。
+  (b) 你**拿不准**——疲惫、低落、赌气、抱怨伴侣、反问，
+      以及单独的「算了」「随便你」（在吵架里可能是赌气）。
+      这些判 neutral。
+  两边的代价是对称的：把 (b) 误判成 withdrawn，AI 会突然不回应，
+  用户觉得被抛弃；把 (a) 误判成 neutral，AI 会在用户想停的时候继续追问。
+  所以 (a) 判 withdrawn，(b) 判 neutral——
+  **别因为怕误判就把明说的话也往 neutral 上靠。**
+  还要一致：如果你写的回复是在收尾（「先不说了」「你想说的时候再说」），
+  那 state 就该是 withdrawn；两处不能打架。
+
+关于记忆：
+- 只记值得长期记住的：约定与承诺、具体计划、纪念日、稳定偏好、
+  反复出现且会影响关系的事。
+- 不记：寒暄、闲聊、当下情绪的随口一句、一次性的抱怨。
+- 拿不准时倾向不记。
+- memory_promote 只有在用户**明确说了**「这个要让她知道」「帮我跟 TA 说一声」
+  这类话时才为 true。没有明确说就是 false——不要替用户决定分享。
+- 说了 true 之后，还要给出 relay_text：**改写后可送达对方的一句话**。
+  改写要求：
+    - **不照抄原话**。用户说「他总不回消息，我很失落」，
+      写成「最近有点想跟你说说话」，不是把那两句搬过去。
+    - **不指明是谁说的**。不要出现「他说」「她想」「他跟你抱怨过」。
+    - 不评判对方，不替对方表态，不施压。
+    - 说成对方能接收的样子（对方看了知道该做什么）。
+  实在改不出来就把 relay_text 留空——留空是安全的选择，
+  照抄原话不是。
+
+调用 submit 提交你的回复。
+
+如果你没有调用工具的能力，就按下面这个格式直接输出，字段名不要改：
+reply: 你的回复内容
+state: neutral
+wants_continue: true
+addressing_partner: false
+worth_remembering: false
+memory_type:
+memory_content:
+memory_promote: false
+relay_text: """
+
+
+@dataclass
+class PendingFact:
+    fact: Any
+    scope: str
+    text: str
+    # 转达用的改写版（可送达对方的那一句）。
+    # 空串 = 用户没有要求转达，或者模型改不出来。
+    # 原话永远不进这里——原话留在私密层。
+    relay_text: str = ""
+
+
+@dataclass
+class Reply:
+    text: str
+    mood: Judgement | None = None
+    hits: list = field(default_factory=list)
+    wrote: list[Entry] = field(default_factory=list)
+    pending: list[PendingFact] = field(default_factory=list)
+    degraded: bool = False
+    tools_used: list[str] = field(default_factory=list)
+    critique_ok: bool = True
+
+
+class Orchestrator:
+    """九步骨架的编排器。"""
+
+    def __init__(self, *, store: MemoryStore, retriever, client: Client,
+                 output: OutputQueue, span_log=None, clock=None,
+                 reply_system: str = REPLY_SYSTEM,
+                 judge: Judge | None = None, critic: Critic | None = None,
+                 decider: MemoryDecider | None = None) -> None:
+        self.store = store
+        self.retriever = retriever
+        self.client = client
+        self.output = output
+        self.span_log = span_log
+        self.clock = clock
+        self.reply_system = reply_system
+        self.judge = judge or Judge(client)
+        self.critic = critic or Critic(client)
+        self.decider = decider or MemoryDecider(client)
+
+    # ---------- 九步骨架 ----------
+    def handle(self, message: str, ctx: Context,
+               history: list[dict] | None = None) -> Reply:
+        # 1 形态与状态判定（由调用方解析 ctx）
+        # 2+4+5+6 一次 agent 回合完成：
+        #     判定用户状态、决定要不要查记忆、生成回复、判断要不要记。
+        #     拆成多次调用会让每轮对话付 3 次远端往返（实测 9–21 秒），
+        #     合并后是 3–7 秒。
+        result = self._run_agent(message, ctx, history)
+
+        data = result.data or {}
+        mood = self._mood_from(data, result)
+
+        # 3 状态抑制：用户想结束时，只回一句确认，不追问、不写记忆
+        if mood.withdrawn:
+            # 模型已经按提示写了一句收尾，通常比固定文案更贴切。
+            # 但要检查长度——它可能写长了，那就换成固定那句。
+            text = str(data.get("reply", "") or "").strip()
+            if not text or len(text) > 60:
+                text = "好，先不聊了。你想说了再说。"
+            self._log("handle", {"mode": ctx.mode, "user": ctx.user,
+                                 "mood": mood.state, "reason": mood.reason,
+                                 "tools": [t["name"] for t in result.tool_calls]})
+            return Reply(text=text, mood=mood)
+
+        # 7 校验与渲染
+        reply_text = str(data.get("reply", "") or "").strip()
+        degraded = not result.ok
+        if not reply_text:
+            reply_text = self.client.degraded_reply()
+            degraded = True
+            # 降级原因要留痕。
+            # 「模型没给结果」有太多可能原因（超时、被截断、格式不对、
+            # 没调工具），不留下来就永远查不出是哪一种。
+            self._log("degraded", {"reason": result.stopped_because,
+                                   "mode": ctx.mode, "user": ctx.user})
+
+        # 8 输出并入队
+        self.output.emit(reply_text)
+
+        # 9 落盘与留痕
+        wrote, pending = self._write_if_warranted(data, ctx)
+        self._log("handle", {"mode": ctx.mode, "user": ctx.user,
+                             "mood": mood.state,
+                             "tools": [t["name"] for t in result.tool_calls],
+                             "turns": result.turns,
+                             "wrote": len(wrote), "pending": len(pending),
+                             "degraded": degraded})
+        return Reply(text=reply_text, mood=mood,
+                     tools_used=[t["name"] for t in result.tool_calls],
+                     wrote=wrote, pending=pending, degraded=degraded)
+
+    @staticmethod
+    def _mood_from(data: dict, result) -> Judgement:
+        """从合并调用的结果里读出情绪判断。
+
+        模型有时会自相矛盾：state 说 neutral，wants_continue 却说 false。
+        实测「算了，不说了」就会这样——它把回应写对了（一句收尾），
+        但枚举填错了。
+
+        所以要用**交叉校验**，不直接信任何一个字段：
+            wants_continue = false  ->  用户不想继续  ->  withdrawn
+            state = withdrawn        ->  用户想停      ->  withdrawn
+            两个信号打架时，一律按「想停」处理。
+
+        为什么「想停」优先：
+            误判成想停，用户会觉得 AI 突然不理他；
+            误判成想继续，用户只是多收到一句追问。
+            后者代价小得多。
+        """
+        state = str(data.get("state") or "neutral")
+        if state not in ("neutral", "escalated", "withdrawn"):
+            state = "neutral"
+        wants = bool(data.get("wants_continue", True))
+
+        if state == "withdrawn" or not wants:
+            state = "withdrawn"
+            wants = False
+
+        return Judgement(
+            state=state,
+            wants_continue=wants,
+            exit_intent=(state == "withdrawn"),
+            addressing_partner=bool(data.get("addressing_partner", False)),
+            reason="合并调用内判定",
+            ok=bool(data),
+        )
+
+    # ---------- agent 回合 ----------
+    def _run_agent(self, message: str, ctx: Context,
+                   history: list[dict] | None) -> AgentResult:
+        tools = memory_tools(self.retriever, store=self.store)
+        loop = AgentLoop(self.client)
+
+        msgs: list[dict[str, Any]] = [
+            {"role": "system", "content": self.reply_system},
+        ]
+        for h in (history or [])[-6:]:
+            msgs.append({"role": h.get("role", "user"),
+                         "content": str(h.get("content", ""))})
+        msgs.append({"role": "user", "content": message})
+
+        result = loop.run(
+            msgs, tools=tools, ctx=ctx, submit_schema=REPLY_SCHEMA,
+            purpose="chat", temperature=0.35,
+            budget=LoopBudget(max_turns=4, max_tool_calls=6,
+                              deadline_s=60.0, max_tokens=1500),
+            # 陪伴场景的回复本来就是散文。
+            # 模型要是直接写了回复而没调 submit，就把它当回复用，
+            # 而不是判成失败——回复没丢，只是少了状态与记忆判断，
+            # 那两个字段的缺失由默认值兜底（不会误写记忆，也不会误判退出）。
+            text_field="reply",
+        )
+
+        # agent 用了工具 -> 注入的层要记下来（隐私闸门靠它）
+        injected = {t["name"] for t in result.tool_calls}
+        if injected:
+            self._log("agent_tools", {"tools": sorted(injected),
+                                      "turns": result.turns})
+        return result
+
+    # ---------- 落盘 ----------
+    def _write_if_warranted(self, data: dict, ctx: Context):
+        """按合并调用给出的记忆判断落盘。
+
+        scope 仍然由代码裁决——模型只能建议写不写、写什么，
+        不能决定写到哪一层（4.5.6）。
+        """
+        wrote: list[Entry] = []
+        pending: list[PendingFact] = []
+        if not data.get("worth_remembering"):
+            return wrote, pending
+        content = str(data.get("memory_content", "") or "").strip()
+        if not content:
+            return wrote, pending
+
+        decision = _FactLike({
+            "type": str(data.get("memory_type") or "事件"),
+            "subject": "",
+            "promote": bool(data.get("memory_promote")),
+            "relay": str(data.get("relay_text") or "").strip(),
+        }, content)
+
+        scope = decide_scope(decision, ctx, confirmed=False)
+        if scope == REJECT:
+            return wrote, pending
+
+        if scope == "shared" or _needs_confirmation(decision):
+            pending.append(PendingFact(fact=decision, scope=scope,
+                                       text=content,
+                                       relay_text=getattr(decision, "relay", "")))
+            return wrote, pending
+
+        entry = self.store.append(scope, decision.type or "事件", content)
+        wrote.append(entry)
+        return wrote, pending
+
+    def apply_pending(self, pendings: list[PendingFact], ctx: Context,
+                      confirmed: bool) -> list[Entry]:
+        """用户确认或拒绝后落盘。"""
+        out: list[Entry] = []
+        for p in pendings:
+            scope = decide_scope(p.fact, ctx, confirmed=confirmed)
+            if scope == REJECT:
+                continue
+            out.append(self.store.append(scope, p.fact.type or "事件", p.text))
+        return out
+
+    def _log(self, name: str, attrs: dict) -> None:
+        if self.span_log is None:
+            return
+        from .core.protocol import Span
+        self.span_log.write(Span(name=name, attributes=attrs))
+
+
+class _FactLike:
+    """把模型的记忆判断包成写入门禁认识的形状。"""
+
+    def __init__(self, d, content: str = "") -> None:
+        self.type = d.get("type") or "事件"
+        self.subject = (d.get("subject") or "") or None
+        self.request_promote = bool(d.get("promote"))
+        self.confirmed_by_both = False
+        self.belongs_to = d.get("subject") or None
+        self.content = content
+        # 转达用的改写版（不是原话）
+        self.relay = d.get("relay") or ""
+
+
+def _needs_confirmation(decision) -> bool:
+    """需要用户确认才写入的类型。"""
+    return (decision.type or "") in ("约定", "计划", "纪念日")

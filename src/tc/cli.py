@@ -1,0 +1,420 @@
+# -*- coding: utf-8 -*-
+"""终端交互。
+
+命令表见立项书 4.11。没有界面意味着所有行为都必须可被脚本断言，
+所以每个命令都有确定的退出码与确定的副作用。
+
+**这一层是插件的第一个用户。**
+
+终端不直接摸引擎——它只调用 `tc.plugin` 公开的那几个能力入口
+（chat / confirm / memory / mediation / proactive / describe）。
+这样做的收益不是「架构好看」，而是：
+    - 终端验证的就是插件用户拿到的东西，
+      终端跑通了，插件才算跑通；
+    - 能力只有一份实现。终端与插件各写一遍，
+      迟早会在某一边修好、另一边还坏着。
+"""
+
+from __future__ import annotations
+
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+from .app import App
+from .config import load_config
+from .plugin import MediationProtocolError
+
+PROMPT = "> "
+
+
+@dataclass
+class Command:
+    name: str
+    args: str
+    desc: str
+
+
+COMMANDS = [
+    Command("/help", "", "显示命令表"),
+    Command("@名字", "<正文>", "在群聊里 @ 它来唤起；终端里直接说话也一样"),
+    Command("/status", "", "显示当前形态、状态量、模型与索引状态"),
+    Command("/mode", "<chat|private|mediation>", "切换形态"),
+    Command("/as", "<A|B>", "切换身份（开发调试用）"),
+    Command("/mem", "<list|scope>", "列出可见记忆 / 显示本次允许范围与召回来源"),
+    Command("/forget", "<id>", "删除一条记忆"),
+    Command("/moderate", "[join <短码>|submit <文本>|resume]", "调解会话"),
+    Command("/quiet", "", "进入勿扰"),
+    Command("/carry", "[send <文本>]", "转达账本：看 AI 替你带过什么 / 请求带一句"),
+
+    Command("/confirm", "<yes|no>", "确认或拒绝待写入的记忆"),
+    Command("/f1|/f2|/f3", "", "对最近一条主动消息的反馈：舒服/一般/烦"),
+    Command("/quit", "", "退出"),
+]
+
+
+class Repl:
+    def __init__(self, app: App) -> None:
+        self.app = app
+        self.chair = app.chair
+        self.pending: list = []
+
+    # ---------- 输出 ----------
+
+    def _flush(self) -> None:
+        for block in self.chair.drain():
+            print(block)
+
+    def _say(self, text: str) -> None:
+        print(text)
+
+    # ---------- 主循环 ----------
+
+    def run(self) -> int:
+        info = self.app.startup()
+        print(f"第三把椅子 · 终端  (用户 {self.app.user} · 形态 {self.app.mode})")
+        print(f"索引就绪：重建 {info.get('rebuilt', 0)} 个文件，跳过 {info.get('skipped', 0)} 个")
+        print(f"直接说话即可；也可以 @{self.chair.name} 开头"
+              f"（群里 @ 它才会唤起它）。")
+        print("输入 /help 看命令表。\n")
+        while True:
+            self._flush()
+            try:
+                line = input(PROMPT)
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return 0
+            code = self.dispatch(line)
+            if code == 0 and line.strip() in ("/quit", "/q"):
+                return 0
+
+    # ---------- 分发 ----------
+
+    def dispatch(self, line: str) -> int:
+        line = line.strip()
+        if not line:
+            return 0
+        if not line.startswith("/"):
+            return self._chat(line)
+        parts = line.split(None, 1)
+        cmd = parts[0]
+        arg = parts[1].strip() if len(parts) > 1 else ""
+
+        handlers = {
+            "/help": self._help,
+            "/status": self._status,
+            "/mode": self._mode,
+            "/as": self._as,
+            "/mem": self._mem,
+            "/forget": self._forget,
+            "/moderate": self._moderate,
+            "/quiet": self._quiet,
+            "/confirm": self._confirm,
+            "/carry": self._carry,
+            "/f1": lambda a: self._feedback(1),
+            "/f2": lambda a: self._feedback(2),
+            "/f3": lambda a: self._feedback(3),
+            "/quit": lambda a: 0,
+            "/q": lambda a: 0,
+        }
+        handler = handlers.get(cmd)
+        if handler is None:
+            return self._unknown(cmd)
+        try:
+            return handler(arg)
+        except ValueError as e:
+            self._say(f"参数错误：{e}")
+            return 1
+        except KeyError as e:
+            self._say(f"找不到：{e}")
+            return 2
+        except MediationProtocolError as e:
+            self._say(f"协议拒绝：{e}")
+            return 2
+
+    def _unknown(self, cmd: str) -> int:
+        self._say(f"未知命令 {cmd}，输入 /help 看命令表")
+        return 1
+
+    def _help(self, arg: str = "") -> int:
+        self._say("命令表：")
+        for c in COMMANDS:
+            self._say(f"  {c.name:<28} {c.desc}")
+        return 0
+
+    # ---------- 状态 ----------
+
+    def _status(self, arg: str = "") -> int:
+        chair = self.chair
+        st = chair.proactive.state(self.app.user)
+        info = chair.describe()
+        self._say(f"用户 {self.app.user} · 形态 {self.app.mode}")
+        self._say(f"允许读取：{sorted(chair.context().allowed_scopes)}")
+        self._say(f"待说的事 {st.pending_weight:.0f} / 开口门槛 {st.threshold:.0f}"
+                  f" · 勿扰至 {st.quiet_until or '无'}")
+        self._say(f"本地模型 {info['local_model']} · 远端 "
+                  f"{info['remote_model'] or '未启用'}")
+        self._say(f"嵌入 {info['embedder']} · 索引目录 {info['index_root']}")
+        return 0
+
+    def _mode(self, arg: str = "") -> int:
+        self.app.switch_mode(arg)
+        self._say(f"形态已切换为 {arg}；允许读取 "
+                  f"{sorted(self.chair.context().allowed_scopes)}")
+        return 0
+
+    def _as(self, arg: str = "") -> int:
+        self.app.switch_user(arg)
+        self._say(f"身份已切换为 {arg}")
+        return 0
+
+    # ---------- 记忆 ----------
+
+    def _mem(self, arg: str = "") -> int:
+        chair = self.chair
+        if arg == "scope":
+            ctx = chair.context()
+            items = chair.memory.list()
+            counts = {s: 0 for s in ctx.allowed_scopes}
+            for it in items:
+                counts[it.scope] = counts.get(it.scope, 0) + 1
+            self._say(f"当前允许读取：{sorted(ctx.allowed_scopes)}")
+            for s in sorted(ctx.allowed_scopes):
+                self._say(f"  {s}: {counts.get(s, 0)} 条")
+            return 0
+        if arg in ("", "list"):
+            items = chair.memory.list()
+            for it in items:
+                self._say(f"[{it.scope}] ({it.fact_type}) {it.text}"
+                          f"   id={it.content_hash}")
+            self._say(f"共 {len(items)} 条（只显示当前形态允许读取的层）")
+            return 0
+        self._say("用法：/mem list 或 /mem scope")
+        return 1
+
+    def _forget(self, arg: str = "") -> int:
+        if not arg:
+            self._say("用法：/forget <id>（id 从 /mem list 得到）")
+            return 1
+        scope = self.chair.memory.forget(arg)
+        if not scope:
+            self._say("没有找到这条记忆")
+            return 1
+        self._say(f"已删除（{scope} 索引已重建）")
+        return 0
+
+    # ---------- 调解 ----------
+
+    def _moderate(self, arg: str = "") -> int:
+        chair = self.chair
+        parts = arg.split(None, 1)
+        action = parts[0] if parts else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+
+        if action == "":
+            info = chair.mediation.create([self.app.user])
+            self._say(f"已创建调解会话，短码 {info.session_id.upper()}"
+                      f"（把它告诉对方：/moderate join {info.session_id.upper()}）")
+            self._say("提交你的陈述：/moderate submit <文本>")
+            return 0
+
+        if action == "join":
+            info = chair.mediation.join(rest, self.app.user)
+            self._say(f"已加入会话 {info.session_id}")
+            return 0
+
+        if action == "submit":
+            cur = chair.mediation.current()
+            if cur is None:
+                self._say("先 /moderate join <短码> 或用 /moderate 创建会话")
+                return 2
+            info = chair.mediation.submit(cur.session_id, self.app.user, rest)
+            self._say("已提交。等待对方提交。" if info.phase == "COLLECTING"
+                      else "双方都已提交，正在生成翻译…")
+            if info.phase == "COLLECTED":
+                self._do_translate(info.session_id)
+            return 0
+
+        if action == "resume":
+            cur = chair.mediation.current()
+            if cur is None:
+                self._say("没有可恢复的会话")
+                return 2
+            info = chair.mediation.advance(cur.session_id)
+            self._say(f"会话阶段：{info.phase}")
+            if info.phase == "COLLECTED":
+                self._do_translate(info.session_id)
+            return 0
+
+        self._say("用法：/moderate [join <短码>|submit <文本>|resume]")
+        return 1
+
+    def _do_translate(self, session_id: str) -> None:
+        chair = self.chair
+        try:
+            res = chair.mediation.translate(session_id, user=self.app.user)
+        except MediationProtocolError as e:
+            self._say(f"协议拒绝：{e}")
+            return
+        self._say("")
+        self._say(res.for_user(self.app.user))
+        if res.degraded:
+            self._say(f"（这次没能给出完整翻译：{res.reason}）")
+        self._say("")
+
+    # ---------- 门控与反馈 ----------
+
+    def _quiet(self, arg: str = "") -> int:
+        st = self.chair.proactive.set_quiet(self.app.user)
+        self._say(f"已进入勿扰。开口门槛升到 {st.threshold:.0f}，"
+                  f"静默期内不主动开口（到期前就算有急事也不说）")
+        return 0
+
+    def _feedback(self, level: int) -> int:
+        self.chair.proactive.feedback(level, self.app.user)
+        self._say("谢谢，已记录")
+        return 0
+
+    # ---------- 确认写入 ----------
+
+    def _carry(self, arg: str = "") -> int:
+        """转达账本。
+
+        /carry            -> 我转出去的 + 送到我这里来的
+        /carry send <文本> -> 请求把这句话带给对方（改写 + 审稿 + 记账）
+        """
+        chair = self.chair
+        arg = (arg or "").strip()
+        if arg.startswith("send"):
+            body = arg[4:].strip()
+            if not body:
+                self._say("用法：/carry send <想带过去的话>")
+                return 1
+            rec = chair.carry.request(body, user=self.app.user)
+            if not rec.ok:
+                self._say(f"没能带过去：{rec.reason}")
+                return 2
+            self._say(f"记下了，会用这句送达 TA：{rec.text}")
+            self._say("（原话留在你自己的私密层；送达前可以 /carry 撤回）")
+            return 0
+
+        outgoing = chair.carry.list(user=self.app.user, incoming=False)
+        incoming = chair.carry.list(user=self.app.user, incoming=True)
+        self._say("—— 我转出去的 ——")
+        if not outgoing:
+            self._say("（还没有）")
+        for c in outgoing:
+            self._say(f"[{c.state}] -> {c.recipient}：{c.text}"
+                      f"   id={c.id}")
+        self._say("—— 送到我这里来的 ——")
+        if not incoming:
+            self._say("（还没有）")
+        for c in incoming:
+            self._say(f"[{c.state}]：{c.text}   id={c.id}")
+        return 0
+
+    def _confirm(self, arg: str = "") -> int:
+        if not self.pending:
+            self._say("没有待确认的记忆")
+            return 2
+        if arg not in ("yes", "no", "是", "否"):
+            self._say("用法：/confirm yes 或 /confirm no")
+            return 1
+        entries = self.chair.confirm(self.pending,
+                                     confirmed=(arg in ("yes", "是")))
+        self.pending = []
+        if not entries:
+            self._say("已拒绝，不写入")
+            return 0
+        for e in entries:
+            self._say(f"已记下：{e.text}")
+        return 0
+
+    # ---------- 对话 ----------
+
+    def _chat(self, text: str) -> int:
+        reply = self.chair.chat(text, user=self.app.user, mode=self.app.mode)
+        self._flush()
+        if reply.pending:
+            self.pending = list(reply.pending)
+            self._say("")
+            for p in reply.pending:
+                self._say(f"要记住吗？「{p.text}」"
+                          f"（写进 {p.scope}）—— /confirm yes 或 /confirm no")
+                if p.relay_text:
+                    self._say(f"要带到 TA 那里吗？「{p.relay_text}」"
+                              f"（原话留在你自己这边）")
+        return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    # Windows 控制台默认 GBK，输出中文会抛 UnicodeEncodeError。
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    parser = argparse.ArgumentParser(prog="tc", description="第三把椅子 · 终端")
+    parser.add_argument("--as", dest="user", choices=["A", "B"], help="身份")
+    parser.add_argument("--mode", dest="mode",
+                        choices=["chat", "private", "mediation"], help="形态")
+    parser.add_argument("--root", help="项目根目录（默认当前目录）")
+    parser.add_argument("--mock", action="store_true", help="使用 mock 模型")
+    parser.add_argument("--command", help="执行单条命令后退出")
+    parser.add_argument("--daemon", action="store_true",
+                        help="启动后台调度线程（AI 会主动开口、转达会自动送达）")
+    parser.add_argument("--once", action="store_true",
+                        help="跑一轮调度就退出（看这一轮会发什么）")
+    parser.add_argument("--tick", type=int, default=60,
+                        help="调度周期（秒），默认 60")
+    args = parser.parse_args(argv)
+
+    root = Path(args.root).resolve() if args.root else Path.cwd()
+    app = App(load_config(root), use_mock=args.mock)
+    if args.user:
+        app.switch_user(args.user)
+    if args.mode:
+        app.switch_mode(args.mode)
+    repl = Repl(app)
+
+    if args.once:
+        # 跑一轮调度，把这一轮会发出去的东西打印出来。
+        # 用来验证「该发的时候到底发不发」——不启动长驻线程。
+        sched = app.chair.make_scheduler(interval=args.tick)
+        now = app.clock.now()
+        for user in ("A", "B"):
+            st = app.chair.states.load(user)
+            app.chair.gate.accumulate(st, now)
+            app.chair.states.save(st)
+            ok, why, cands = app.chair.gate.plan(st, now)
+            print(f"[{user}] {'会发' if ok else '不发'}：{why}"
+                  + (f"  候选 {len(cands)} 条" if cands else ""))
+            for c in cands[:3]:
+                print(f"      - [{c.get('fact_type')}] {c.get('text','')[:50]}")
+        for msg in sched.tick(now):
+            print(f"[{msg.user}] {msg.text}")
+        app.close()
+        return 0
+
+    if args.daemon:
+        sched = app.chair.start_scheduler(interval=args.tick)
+        print(f"调度线程已启动（周期 {args.tick} 秒）。"
+              f"AI 会在合适的时候主动开口。")
+
+    if args.command:
+        code = repl.dispatch(args.command)
+        if args.daemon:
+            sched.stop()
+        app.close()
+        return code
+    try:
+        return repl.run()
+    finally:
+        if args.daemon:
+            sched.stop()
+        app.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

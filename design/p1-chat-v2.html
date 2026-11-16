@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>第三把椅子 · 聊天主界面 v2</title>
+<style>
+:root{
+  /* ---- 暮色玫瑰主题：只保留 玫瑰 / 暖金 两族，AI紫与状态绿仅作语义点缀 ---- */
+  --paper:#FFF7F1;          /* 暖奶油信纸底 */
+  --paper-2:#FDF1E9;        /* 次级纸面 */
+  --surface:#FFFFFF;
+  --surface-warm:#FFF4EA;   /* 暖奶油卡片 */
+  --line:#F1E4E6;           /* 暖分隔线 */
+  --line-2:#E8D8DB;
+
+  --rose:#C8436A;           /* 主色 暮玫瑰 */
+  --rose-deep:#7E2540;      /* 深酒红 */
+  --rose-mid:#D9547A;
+  --rose-soft:#FBDDE5;      /* 浅玫瑰 */
+  --rose-mist:#FEF1F4;      /* 极浅玫瑰 */
+
+  --gold:#B8863B;           /* 暖金：时间 / 纪念日 / 温度 */
+  --gold-soft:#F7E9CE;
+
+  --ai:#6E5AA8;             /* AI 语义紫 */
+  --ai-soft:#EFEBF8;
+  --ok:#2F7D5E;             /* 成功 / 降温完成 */
+  --ok-soft:#E7F2EC;
+
+  --ink:#2F2028;            /* 暖调深墨 */
+  --ink-2:#6E5560;
+  --ink-3:#A4939C;
+  --ink-4:#C7B6BC;
+
+  --r-sm:8px; --r-md:12px; --r-lg:16px; --r-xl:22px;
+  --sh-1:0 1px 2px rgba(126,37,64,.05);
+  --sh-2:0 4px 16px rgba(126,37,64,.07);
+  --sh-3:0 12px 34px rgba(126,37,64,.10);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:100%;height:100%;background:var(--paper);color:var(--ink);
+  font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+  -webkit-font-smoothing:antialiased}
+svg{display:block}
+.ico{width:20px;height:20px;stroke:currentColor;stroke-width:1.6;fill:none;
+  stroke-linecap:round;stroke-linejoin:round}
+.ico.sm{width:14px;height:14px;stroke-width:1.8}
+.ico.lg{width:22px;height:22px}
+.ico.xl{width:26px;height:26px}
+
+.app{width:1440px;height:900px;display:flex;overflow:hidden;position:relative}
+
+/* ============ 左侧导航 ============ */
+.rail{width:204px;flex:0 0 204px;background:var(--paper-2);
+  border-right:1px solid var(--line);display:flex;flex-direction:column;padding:22px 14px 16px;position:relative}
+.brand{display:flex;align-items:center;gap:10px;padding:0 6px 18px}
+.brand .logo{width:38px;height:38px}
+.brand b{display:block;font-size:14px;letter-spacing:.4px;color:var(--rose-deep);font-weight:700}
+.brand span{display:block;font-size:10.5px;color:var(--ink-3);margin-top:2px;letter-spacing:.6px}
+
+.nav-lb{font-size:10.5px;font-weight:600;color:var(--ink-4);letter-spacing:.8px;padding:0 8px 8px;display:flex;justify-content:space-between;align-items:center}
+.nav-lb .ico{color:var(--rose)}
+.nav{display:flex;flex-direction:column;gap:2px}
+.nav-item{display:flex;align-items:center;gap:10px;height:38px;padding:0 10px;border-radius:11px;
+  color:var(--ink-2);font-size:12.5px;font-weight:500;letter-spacing:.2px;cursor:pointer;position:relative}
+.nav-item .ico{color:var(--ink-3)}
+.nav-item:hover{background:#F7EDE8}
+.nav-item.on{background:var(--surface);color:var(--rose-deep);font-weight:600;box-shadow:var(--sh-1)}
+.nav-item.on .ico{color:var(--rose)}
+.nav-item.on::before{content:"";position:absolute;left:-14px;top:11px;width:3px;height:16px;border-radius:0 3px 3px 0;background:var(--rose)}
+.nav-item .dot{margin-left:auto;width:6px;height:6px;border-radius:50%;background:var(--rose);opacity:.8}
+
+.rail-foot{margin-top:auto;display:flex;flex-direction:column;gap:10px}
+/* 今日的共同小事 —— 手绘拍天空插画 */
+.moment{background:var(--surface-warm);border-radius:14px;padding:12px 12px 11px;position:relative;overflow:hidden}
+.moment-art{position:relative;margin-top:8px;height:46px;border-radius:9px;overflow:hidden;
+  background:linear-gradient(180deg,#FFF3E4,#FDE6EC);border:1px solid #F6E2D3}
+.moment-art svg{width:100%;height:100%}
+.moment-hd{display:flex;align-items:center;gap:5px;font-size:10.5px;font-weight:700;color:var(--gold);letter-spacing:.3px}
+.moment-hd .ico{stroke-width:1.8}
+.moment p{font-size:11px;line-height:1.6;color:var(--ink-2);margin-top:7px;position:relative;z-index:1}
+.moment-ft{margin-top:7px;font-size:10px;color:var(--ink-3);display:flex;align-items:center;gap:4px}
+.moment-ft .ico{color:var(--rose);margin-left:auto}
+
+/* 我们 —— 双人手绘剪影 */
+.us{background:var(--surface);border-radius:14px;padding:11px 12px;display:flex;gap:10px;align-items:center;box-shadow:var(--sh-1)}
+.us .art{width:44px;height:44px;flex:0 0 44px}
+.us b{display:block;font-size:12px;color:var(--rose-deep);font-weight:700}
+.us span{display:block;font-size:10px;color:var(--ink-3);margin-top:3px}
+.us .dist{display:flex;align-items:center;gap:3px;color:var(--gold);margin-top:4px !important;font-weight:600}
+.us .dist .ico{stroke-width:2}
+
+/* ============ 主聊天区 ============ */
+.main{flex:1;display:flex;flex-direction:column;min-width:0;background:var(--paper);position:relative}
+.chat-head{height:66px;flex:0 0 66px;background:var(--surface);border-bottom:1px solid var(--line);
+  display:flex;align-items:center;padding:0 22px;gap:14px;position:relative;z-index:5}
+.who{display:flex;align-items:center;gap:11px}
+.who .ava{width:40px;height:40px;border-radius:13px;overflow:hidden;background:var(--rose-mist);
+  border:1px solid var(--rose-soft);display:flex;align-items:center;justify-content:center}
+.who .ava svg{width:30px;height:30px}
+.who b{display:block;font-size:14px;font-weight:700;color:var(--ink);letter-spacing:.3px}
+.who span{display:block;font-size:11px;color:var(--rose);margin-top:2px;display:flex;align-items:center;gap:4px}
+.who span .live{width:5px;height:5px;border-radius:50%;background:var(--rose);
+  box-shadow:0 0 0 3px rgba(200,67,106,.14);display:inline-block}
+.head-meta{margin-left:auto;display:flex;gap:8px}
+.chip{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 11px;border-radius:14px;
+  background:var(--paper-2);color:var(--ink-2);font-size:11px;font-weight:600;border:1px solid var(--line)}
+.chip.gold{background:var(--gold-soft);color:var(--gold);border-color:#EFDCB4}
+.chip .ico{stroke-width:1.9}
+.head-acts{display:flex;gap:6px;margin-left:4px}
+.head-acts button{width:34px;height:34px;border-radius:11px;border:1px solid var(--line);background:var(--surface);
+  color:var(--ink-2);display:flex;align-items:center;justify-content:center;cursor:pointer}
+.head-acts button:hover{background:var(--rose-mist);color:var(--rose);border-color:var(--rose-soft)}
+
+/* 消息区 */
+.messages{flex:1;position:relative;overflow:hidden;padding:18px 26px 8px;display:flex;flex-direction:column;gap:14px}
+.bg-art{position:absolute;inset:0;pointer-events:none;z-index:0}
+.bg-art svg{position:absolute;opacity:.5}
+.day{display:flex;align-items:center;justify-content:center;gap:10px;color:var(--ink-4);font-size:11px;position:relative;z-index:1}
+.day .dl{height:1px;width:78px;background:linear-gradient(90deg,transparent,var(--line-2))}
+.day .dl.r{background:linear-gradient(90deg,var(--line-2),transparent)}
+.day .dheart{color:var(--rose);opacity:.5}
+.day span{letter-spacing:.4px;font-weight:500}
+
+.row{display:flex;gap:10px;align-items:flex-start;position:relative;z-index:1;max-width:78%}
+.row.me{margin-left:auto;flex-direction:row-reverse}
+.row .ava{width:32px;height:32px;border-radius:11px;flex:0 0 32px;overflow:hidden;background:var(--rose-mist);
+  border:1px solid var(--rose-soft);display:flex;align-items:center;justify-content:center}
+.row .ava svg{width:24px;height:24px}
+.col{display:flex;flex-direction:column;gap:4px;min-width:0}
+.row.me .col{align-items:flex-end}
+.bub{position:relative;padding:9px 13px;border-radius:4px 16px 16px 16px;background:var(--surface);
+  font-size:13px;line-height:1.62;color:var(--ink);box-shadow:var(--sh-1);border:1px solid var(--line)}
+.bub::after{content:"";position:absolute;left:-5px;top:0;width:8px;height:12px;
+  background:var(--surface);border-left:1px solid var(--line);border-bottom:1px solid var(--line);
+  border-radius:0 0 0 6px;clip-path:polygon(100% 0,100% 100%,0 100%)}
+.row.me .bub{background:linear-gradient(160deg,var(--rose-mid),var(--rose));color:#fff;border-color:transparent;border-radius:16px 4px 16px 16px}
+.row.me .bub::after{left:auto;right:-5px;background:var(--rose);border:0;border-radius:0 0 6px 0;
+  clip-path:polygon(0 0,100% 100%,0 100%)}
+.meta{font-size:10px;color:var(--ink-4);padding:0 3px;display:flex;gap:7px;align-items:center}
+.tag{display:inline-flex;align-items:center;gap:4px;height:19px;padding:0 8px;border-radius:10px;font-size:10px;font-weight:600}
+.tag.emo{background:var(--gold-soft);color:var(--gold)}
+.tag.warm{background:var(--rose-mist);color:var(--rose)}
+.tag.ok{background:var(--ok-soft);color:var(--ok)}
+.tag .ico{width:11px;height:11px;stroke-width:2.2}
+
+/* 第三把椅子介入卡 */
+.chair-card{align-self:stretch;max-width:100%;background:var(--surface-warm);border:1px solid #F2DFC8;border-radius:18px;
+  padding:14px 16px;position:relative;z-index:1;box-shadow:var(--sh-1)}
+.chair-hd{display:flex;align-items:center;gap:9px}
+.chair-hd .mark{width:30px;height:30px;border-radius:10px;background:var(--rose-soft);display:flex;align-items:center;justify-content:center;color:var(--rose-deep);flex:0 0 30px}
+.chair-hd b{font-size:12.5px;color:var(--rose-deep);font-weight:700;letter-spacing:.2px}
+.chair-hd .only{margin-left:auto;font-size:10px;color:var(--gold);background:var(--gold-soft);padding:3px 8px;border-radius:8px;font-weight:600}
+.chair-card p{font-size:12.5px;line-height:1.68;color:var(--ink-2);margin-top:9px}
+.needs{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:11px}
+.need{background:var(--surface);border-radius:12px;padding:10px 12px;border:1px solid #F3E6D6}
+.need b{font-size:10.5px;color:var(--rose);font-weight:700;letter-spacing:.3px}
+.need p{font-size:11.5px;color:var(--ink);margin-top:4px;line-height:1.5}
+.need small{display:block;font-size:10px;color:var(--ink-4);margin-top:5px}
+.acts{display:flex;gap:9px;margin-top:12px;align-items:center}
+.btn{height:34px;padding:0 16px;border-radius:17px;font-size:12.5px;font-weight:600;display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+.btn.pri{background:var(--rose);color:#fff}
+.btn.sec{background:var(--surface);color:var(--ink-2);border:1px solid var(--line-2)}
+.btn .ico{width:15px;height:15px;stroke-width:2}
+.chair-note{font-size:10px;color:var(--ink-4);margin-left:2px}
+
+/* 输入区 */
+.composer{flex:0 0 auto;background:var(--surface);border-top:1px solid var(--line);padding:10px 22px 14px;position:relative;z-index:5}
+.ai-hint{display:inline-flex;align-items:center;gap:7px;height:30px;padding:0 13px;border-radius:15px;
+  background:var(--rose-mist);color:var(--rose-deep);font-size:11.5px;font-weight:600;border:1px solid var(--rose-soft);margin-bottom:9px}
+.ai-hint .ico{stroke-width:1.9}
+.crow{display:flex;align-items:flex-end;gap:9px}
+.crow .tool{width:36px;height:36px;border-radius:11px;border:1px solid var(--line);background:var(--surface);
+  color:var(--ink-3);display:flex;align-items:center;justify-content:center;cursor:pointer;flex:0 0 36px}
+.crow .tool:hover{color:var(--rose);border-color:var(--rose-soft);background:var(--rose-mist)}
+.input{flex:1;min-height:40px;border-radius:20px;background:var(--paper-2);border:1px solid var(--line);
+  padding:10px 16px;font-size:13px;color:var(--ink-3);display:flex;align-items:center;justify-content:space-between;gap:12px}
+.input .ph{font-size:10.5px;color:var(--ink-4)}
+.send{width:40px;height:40px;flex:0 0 40px;border-radius:50%;background:linear-gradient(160deg,var(--rose-mid),var(--rose));
+  color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 3px 10px rgba(200,67,106,.28)}
+.send .ico{stroke-width:1.9}
+
+/* ============ 右侧 第三把椅子面板 ============ */
+.ai{width:300px;flex:0 0 300px;background:var(--paper-2);border-left:1px solid var(--line);
+  padding:18px 16px;display:flex;flex-direction:column;gap:12px;overflow:hidden}
+.ai-h{display:flex;align-items:center;gap:8px;padding:0 2px}
+.ai-h .ico{color:var(--rose)}
+.ai-h b{font-size:12.5px;color:var(--rose-deep);font-weight:700;letter-spacing:.3px}
+.ai-h span{margin-left:auto;font-size:10px;color:var(--ink-4)}
+.card{background:var(--surface);border-radius:16px;padding:14px;border:1px solid var(--line);box-shadow:var(--sh-1)}
+.card h4{font-size:10.5px;font-weight:700;color:var(--ink-3);letter-spacing:.6px;margin-bottom:10px;display:flex;align-items:center;gap:6px}
+.card h4 .ico{color:var(--ink-4);stroke-width:2}
+/* 关系温度 */
+.temp{display:flex;align-items:center;gap:12px}
+.temp .num{font-size:26px;font-weight:700;color:var(--rose-deep);letter-spacing:-.5px;line-height:1}
+.temp .num i{font-size:11px;font-style:normal;color:var(--ink-3);font-weight:600;margin-left:3px}
+.temp .spark{width:54px;height:34px}
+.temp-txt{font-size:10.5px;color:var(--ink-3);line-height:1.5;margin-top:3px}
+/* 心率曲线 */
+.pulse{width:100%;height:46px;margin-top:12px}
+/* 提醒 */
+.remind{background:var(--surface-warm);border-color:#F2DFC8}
+.remind .row2{display:flex;gap:10px}
+.remind .art{width:44px;height:44px;flex:0 0 44px}
+.remind b{font-size:11.5px;color:var(--gold);font-weight:700}
+.remind p{font-size:11px;color:var(--ink-2);line-height:1.6;margin-top:5px}
+/* 话题 */
+.topic{display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px dashed var(--line)}
+.topic:last-child{border:0}
+.topic .dotc{width:5px;height:5px;border-radius:50%;background:var(--rose);flex:0 0 5px}
+.topic span{font-size:11.5px;color:var(--ink-2)}
+.topic em{margin-left:auto;font-style:normal;font-size:10px;color:var(--ink-4)}
+/* 人格 */
+.persona{display:flex;align-items:center;gap:11px}
+.persona .art{width:42px;height:42px;flex:0 0 42px}
+.persona b{font-size:12px;color:var(--ink);font-weight:700}
+.persona p{font-size:10.5px;color:var(--ink-3);line-height:1.55;margin-top:3px}
+.sliders{margin-top:11px;display:flex;flex-direction:column;gap:9px}
+.sl{display:flex;align-items:center;gap:9px;font-size:10.5px;color:var(--ink-3)}
+.sl .bar{flex:1;height:4px;border-radius:2px;background:var(--paper-2);position:relative;overflow:hidden}
+.sl .bar i{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:linear-gradient(90deg,var(--rose-soft),var(--rose))}
+.sl b{font-weight:600;color:var(--ink-2);font-size:10px}
+/* 共享记忆 */
+.mem{display:flex;flex-direction:column;gap:2px}
+.mem-item{display:flex;gap:9px;align-items:flex-start;padding:8px 0;border-bottom:1px dashed var(--line)}
+.mem-item:last-child{border:0;padding-bottom:0}
+.mem-item .mt{width:26px;height:26px;flex:0 0 26px;border-radius:9px;display:flex;align-items:center;justify-content:center;
+  background:var(--rose-mist);color:var(--rose)}
+.mem-item .mt.gold{background:var(--gold-soft);color:var(--gold)}
+.mem-item .mt.ai{background:var(--ai-soft);color:var(--ai)}
+.mem-item .mt .ico{stroke-width:2}
+.mem-item b{display:block;font-size:11.5px;color:var(--ink);font-weight:600;line-height:1.4}
+.mem-item small{display:block;font-size:10px;color:var(--ink-4);margin-top:3px}
+.mem-item small b{display:inline;font-weight:600;color:var(--ai)}
+.ai .card:last-child{flex:0 0 auto}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<linearGradient id="g-pulse" x1="0" y1="0" x2="1" y2="0">
+  <stop offset="0" stop-color="#F7C3D0"/><stop offset="1" stop-color="#C8436A"/></linearGradient>
+<linearGradient id="g-send" x1="0" y1="0" x2="1" y2="1">
+  <stop offset="0" stop-color="#E0698C"/><stop offset="1" stop-color="#C8436A"/></linearGradient>
+</defs>
+
+<!-- ===== 手绘图标：每个都是真实矢量路径 ===== -->
+<symbol id="s-chat" viewBox="0 0 24 24"><path d="M4.8 5.2h14.4a1.7 1.7 0 0 1 1.7 1.7v7.4a1.7 1.7 0 0 1-1.7 1.7h-4.6l-4.6 3.6v-3.6H4.8a1.7 1.7 0 0 1-1.7-1.7V6.9a1.7 1.7 0 0 1 1.7-1.7z"/></symbol>
+<symbol id="s-chair" viewBox="0 0 24 24"><path d="M8.2 3.4v13.2"/><path d="M6.4 10.4h11.2"/><path d="M16.4 10.4v6.2"/><path d="M8.2 7h3.2a1.8 1.8 0 0 1 1.8 1.8v1.6"/><path d="M20.1 6.3c0 0-1.8-1-1.8-2.3 0-.7.6-1.2 1.2-1.2.4 0 .7.2.9.5.2-.3.5-.5.9-.5.6 0 1.2.5 1.2 1.2 0 1.3-1.8 2.3-1.8 2.3z" fill="currentColor" stroke="none"/></symbol>
+<symbol id="s-cal" viewBox="0 0 24 24"><rect x="3.4" y="5.2" width="17.2" height="15" rx="2.6"/><path d="M3.4 9.8h17.2"/><path d="M8 3.2v3.6M16 3.2v3.6"/><path d="M12 18.4c-1.5-1-2.6-1.9-2.6-3a1.5 1.5 0 0 1 2.6-1 1.5 1.5 0 0 1 2.6 1c0 1.1-1.1 2-2.6 3z" fill="currentColor" stroke="none"/></symbol>
+<symbol id="s-moon" viewBox="0 0 24 24"><path d="M20.4 13.9A8.6 8.6 0 0 1 10.1 3.6 8.6 8.6 0 1 0 20.4 13.9z"/><path d="M17.6 4.1l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6z" fill="currentColor" stroke="none"/></symbol>
+<symbol id="s-photo" viewBox="0 0 24 24"><rect x="3.2" y="5" width="17.6" height="14" rx="2.6"/><circle cx="8.6" cy="9.8" r="1.5"/><path d="M4.2 17.4l4.7-4.4a1.9 1.9 0 0 1 2.6 0l3.3 3.1 1.6-1.5a1.9 1.9 0 0 1 2.6 0l1.8 1.7"/><path d="M17.6 6.2c0 0-1.6-.9-1.6-2 0-.6.5-1.1 1.1-1.1.3 0 .6.2.8.4.2-.2.5-.4.8-.4.6 0 1.1.5 1.1 1.1 0 1.1-1.6 2-1.6 2z" fill="currentColor" stroke="none"/></symbol>
+<symbol id="s-star" viewBox="0 0 24 24"><path d="M12 3.4l2.5 5.1 5.6.8-4 4 .9 5.6-5-2.7-5 2.7.9-5.6-4-4 5.6-.8z"/></symbol>
+<symbol id="s-plus" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.3"/><path d="M12 8.4v7.2M8.4 12h7.2"/></symbol>
+<symbol id="s-more" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.45" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.45" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.45" fill="currentColor" stroke="none"/></symbol>
+<symbol id="s-phone" viewBox="0 0 24 24"><path d="M6.6 3.6h2.9l1.4 3.4-1.9 1.4a10.6 10.6 0 0 0 5.2 5.2l1.4-1.9 3.4 1.4v2.9a2 2 0 0 1-2.2 2A16.6 16.6 0 0 1 4.6 5.8a2 2 0 0 1 2-2.2z"/></symbol>
+<symbol id="s-mic" viewBox="0 0 24 24"><rect x="9.2" y="3" width="5.6" height="10" rx="2.8"/><path d="M5.6 11.4a6.4 6.4 0 0 0 12.8 0"/><path d="M12 17.8v3.2"/></symbol>
+<symbol id="s-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.3"/><path d="M8.6 13.4a4.3 4.3 0 0 0 6.8 0"/><circle cx="9.4" cy="9.9" r="1" fill="currentColor" stroke="none"/><circle cx="14.6" cy="9.9" r="1" fill="currentColor" stroke="none"/></symbol>
+<symbol id="s-image" viewBox="0 0 24 24"><rect x="3.4" y="4.6" width="17.2" height="14.8" rx="2.6"/><circle cx="8.8" cy="9.6" r="1.5"/><path d="M4.4 17l4.9-4.6a1.9 1.9 0 0 1 2.6 0l3.4 3.2 1.7-1.5a1.9 1.9 0 0 1 2.6 0l1.8 1.6"/></symbol>
+<symbol id="s-send" viewBox="0 0 24 24"><path d="M20.6 3.4L10.6 13.4M20.6 3.4l-6.4 17.2-3.6-7.2-7.2-3.6z" stroke-linejoin="round"/></symbol>
+<symbol id="s-heart" viewBox="0 0 24 24"><path d="M12 20.4S4.3 15.5 4.3 10.3A4.4 4.4 0 0 1 12 7.6a4.4 4.4 0 0 1 7.7 2.7c0 5.2-7.7 10.1-7.7 10.1z"/></symbol>
+<symbol id="s-camera" viewBox="0 0 24 24"><path d="M4 8.6h2.9l1.5-2.4h7.2l1.5 2.4H20a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 20 19.6H4A1.5 1.5 0 0 1 2.5 18v-8A1.5 1.5 0 0 1 4 8.6z"/><circle cx="12" cy="14" r="3.3"/></symbol>
+<symbol id="s-pin" viewBox="0 0 24 24"><path d="M12 21.2s6.4-6.1 6.4-10.4a6.4 6.4 0 1 0-12.8 0c0 4.3 6.4 10.4 6.4 10.4z"/><circle cx="12" cy="10.6" r="2.4"/></symbol>
+<symbol id="s-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.3"/><path d="M12 7.2V12l3.1 2"/></symbol>
+<symbol id="s-cloud" viewBox="0 0 24 24"><path d="M7.6 18.6a4.1 4.1 0 0 1-.4-8.2 5.6 5.6 0 0 1 11.1-1.5 3.9 3.9 0 0 1 .3 7.7z"/></symbol>
+<symbol id="s-chev" viewBox="0 0 24 24"><path d="M9 5.5l6.5 6.5L9 18.5"/></symbol>
+
+<!-- ===== 插画（真绘制，非几何拼接） ===== -->
+<symbol id="s-logo" viewBox="0 0 48 48">
+  <path d="M24 30.4C24 30.4 12.6 24.2 12.6 16.4 12.6 11.9 15.7 9.2 19.3 9.2c2.2 0 3.7 1.2 4.7 2.7 1-1.5 2.5-2.7 4.7-2.7 3.6 0 6.7 2.7 6.7 7.2 0 7.8-11.4 14-11.4 14z" fill="#F7C3D0" stroke="#7E2540" stroke-width="1.7" stroke-linejoin="round"/>
+  <path d="M12.4 32.2h23.2" stroke="#7E2540" stroke-width="1.9" stroke-linecap="round"/>
+  <path d="M15.2 32.4l-.7 7.4" stroke="#7E2540" stroke-width="1.9" stroke-linecap="round"/>
+  <path d="M32.8 32.4l.7 7.4" stroke="#7E2540" stroke-width="1.9" stroke-linecap="round"/>
+  <path d="M12.4 32.2v-6.4" stroke="#7E2540" stroke-width="1.9" stroke-linecap="round"/>
+  <path d="M35.6 32.2v-6.4" stroke="#7E2540" stroke-width="1.9" stroke-linecap="round"/>
+  <path d="M40.6 10.4c0 0-3-1.7-3-4 0-1.1.9-2 2-2 .5 0 1 .3 1.3.7.3-.4.8-.7 1.3-.7 1.1 0 2 .9 2 2 0 2.3-3 4-3 4z" fill="#C8436A" stroke="none"/>
+</symbol>
+
+<symbol id="s-portrait" viewBox="0 0 48 48">
+  <path d="M3 43.5c0-6.8 5.5-12.3 12.3-12.3 1.3 0 2.5.2 3.6.5-3.6 2.7-5.8 6.6-5.8 11.8z" fill="#F7C3D0"/>
+  <path d="M45 43.5c0-6.8-5.5-12.3-12.3-12.3-1.3 0-2.5.2-3.6.5 3.6 2.7 5.8 6.6 5.8 11.8z" fill="#E58FA8"/>
+  <circle cx="17.6" cy="19.6" r="7.4" fill="#F7C3D0" stroke="#7E2540" stroke-width="1.4"/>
+  <circle cx="30.4" cy="19.6" r="7.4" fill="#E58FA8" stroke="#7E2540" stroke-width="1.4"/>
+  <path d="M11.6 18.4c.4-4.6 3.9-7.2 7.2-6.3 2.4.7 3.8 3 4.1 5.4" fill="none" stroke="#7E2540" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M36.4 18.4c-.4-4.6-3.9-7.2-7.2-6.3-2.4.7-3.8 3-4.1 5.4" fill="none" stroke="#7E2540" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M24 9.8c-1-1.1-2.9-.9-3.5.5-.6 1.4 1.3 2.9 3.5 4.4 2.2-1.5 4.1-3 3.5-4.4-.6-1.4-2.5-1.6-3.5-.5z" fill="#C8436A" stroke="none"/>
+</symbol>
+
+<symbol id="s-sky" viewBox="0 0 76 64">
+  <g transform="rotate(-9 38 32)">
+    <rect x="20" y="5" width="36" height="52" rx="7" fill="#FFFFFF" stroke="#C8436A" stroke-width="1.9"/>
+    <circle cx="30" cy="20" r="5.4" fill="#F2C57C"/>
+    <path d="M24 40c0-3.9 3.2-7.1 7.2-7.1 1.1 0 2.2.3 3.1.8 1.1-2.5 3.5-4.2 6.3-4.2 3.9 0 7 3.1 7 7v.5H24z" fill="#FBDDE5" stroke="#C8436A" stroke-width="1.2" stroke-linejoin="round"/>
+    <path d="M32 48h12" stroke="#C8436A" stroke-width="1.9" stroke-linecap="round"/>
+  </g>
+  <path d="M62 14c0 0-3.4-1.8-3.4-4.4 0-1.2 1-2.2 2.2-2.2.6 0 1.1.3 1.5.8.4-.5.9-.8 1.5-.8 1.2 0 2.2 1 2.2 2.2 0 2.6-3.4 4.4-3.4 4.4z" fill="#C8436A" stroke="none"/>
+  <path d="M8 52c0 0-2.6-1.4-2.6-3.4 0-.9.8-1.7 1.7-1.7.4 0 .8.2 1.1.6.3-.4.7-.6 1.1-.6.9 0 1.7.8 1.7 1.7 0 2-2.6 3.4-2.6 3.4z" fill="#B8863B" stroke="none"/>
+</symbol>
+
+<symbol id="s-ava" viewBox="0 0 32 32">
+  <circle cx="16" cy="12.4" r="5.4" fill="#F0A9BC"/>
+  <path d="M6 29c0-5.5 4.5-9.6 10-9.6s10 4.1 10 9.6z" fill="#F7C3D0"/>
+  <path d="M10.6 10.4c1.2-2.6 4.8-3.6 7.4-2.1" stroke="#7E2540" stroke-width="1.4" fill="none" stroke-linecap="round"/>
+</symbol>
+
+<symbol id="s-ava2" viewBox="0 0 32 32">
+  <circle cx="16" cy="12.4" r="5.4" fill="#C8436A"/>
+  <path d="M6 29c0-5.5 4.5-9.6 10-9.6s10 4.1 10 9.6z" fill="#E58FA8"/>
+  <path d="M10.6 10.4c1.2-2.6 4.8-3.6 7.4-2.1" stroke="#7E2540" stroke-width="1.4" fill="none" stroke-linecap="round"/>
+</symbol>
+
+<symbol id="s-moon2" viewBox="0 0 44 44">
+  <path d="M31.5 26.8A13.2 13.2 0 0 1 17.9 13.2 13.4 13.4 0 1 0 31.5 26.8z" fill="#F2C57C"/>
+  <path d="M11.6 9.2l1.1 2.7 2.7 1.1-2.7 1.1-1.1 2.7-1.1-2.7-2.7-1.1 2.7-1.1z" fill="#C8436A"/>
+  <path d="M34.2 6.4l.7 1.7 1.7.7-1.7.7-.7 1.7-.7-1.7-1.7-.7 1.7-.7z" fill="#C8436A" opacity=".5"/>
+  <path d="M6.8 33.4c0-2.8 2.2-5 5-5 .8 0 1.5.2 2.1.4.9-1.8 2.6-3 4.6-3 2.7 0 4.9 2.2 4.9 4.9v.4H6.8z" fill="#FBDDE5" stroke="#C8436A" stroke-width="1.2" stroke-linejoin="round"/>
+</symbol>
+<symbol id="s-sunsky" viewBox="0 0 80 58">
+  <circle cx="55" cy="17" r="8.6" fill="#F2C57C"/>
+  <path d="M8.5 34.6c0-4.7 3.8-8.5 8.5-8.5 1.2 0 2.4.3 3.5.7 1.4-3.5 4.8-6 8.7-6 5.3 0 9.6 4.3 9.6 9.6v.6H8.5z" fill="#FBDDE5" stroke="#C8436A" stroke-width="1.3" stroke-linejoin="round"/>
+  <path d="M6 45c8.6-3.4 17.2-3.4 25.8 0 8.6 3.4 17.2 3.4 25.8 0" fill="none" stroke="#EFC8D6" stroke-width="1.7" stroke-linecap="round"/>
+  <path d="M58 38.5c1.5-1.3 2.9-1.3 4.4 0M64.4 32.5c1.5-1.3 2.9-1.3 4.4 0" fill="none" stroke="#C8436A" stroke-width="1.4" stroke-linecap="round"/>
+</symbol>
+<symbol id="s-pulse" viewBox="0 0 100 40">
+  <path d="M2 24h13l5-9 7 17 6-12 5 8h11l4-6 5 12 5-9h15" fill="none" stroke="url(#g-pulse)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+</symbol>
+
+<symbol id="s-spark" viewBox="0 0 24 24"><path d="M12 3.2c.6 4.6 2.2 6.2 6.8 6.8-4.6.6-6.2 2.2-6.8 6.8-.6-4.6-2.2-6.2-6.8-6.8 4.6-.6 6.2-2.2 6.8-6.8z"/><path d="M17.8 15.2c.3 2.2 1.1 3 3.3 3.3-2.2.3-3 1.1-3.3 3.3-.3-2.2-1.1-3-3.3-3.3 2.2-.3 3-1.1 3.3-3.3z" stroke-width="1.3"/></symbol>
+</svg>
+
+<div class="app">
+
+  <!-- ============ 左侧：我们的空间 ============ -->
+  <aside class="rail">
+    <div class="brand">
+      <svg class="logo"><use href="#s-logo"/></svg>
+      <div><b>第三把椅子</b><span>我们的空间</span></div>
+    </div>
+
+    <div class="nav-lb"><span>空间</span><svg class="ico sm" style="color:var(--rose)"><use href="#s-plus"/></svg></div>
+    <nav class="nav">
+      <a class="nav-item on"><svg class="ico"><use href="#s-chat"/></svg>聊天</a>
+      <a class="nav-item"><svg class="ico"><use href="#s-chair"/></svg>第三把椅子<i class="dot"></i></a>
+      <a class="nav-item"><svg class="ico"><use href="#s-cal"/></svg>纪念日</a>
+      <a class="nav-item"><svg class="ico"><use href="#s-moon"/></svg>共享日程</a>
+      <a class="nav-item"><svg class="ico"><use href="#s-photo"/></svg>回忆墙</a>
+      <a class="nav-item"><svg class="ico"><use href="#s-star"/></svg>心愿清单</a>
+    </nav>
+
+    <div class="rail-foot">
+      <div class="moment">
+        <div class="moment-hd"><svg class="ico sm"><use href="#s-camera"/></svg>今日的共同小事</div>
+        <div class="moment-art"><svg><use href="#s-sunsky"/></svg></div>
+        <p>给对方的城市拍一张天空，附上此刻的心情。</p>
+        <div class="moment-ft">已完成 2 / 2 <svg class="ico sm"><use href="#s-chev"/></svg></div>
+      </div>
+      <div class="us">
+        <svg class="art"><use href="#s-portrait"/></svg>
+        <div>
+          <b>我们</b>
+          <span>在一起第 128 天</span>
+          <span class="dist"><svg class="ico sm"><use href="#s-pin"/></svg>相距 1,284 公里</span>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ============ 中间：聊天主界面 ============ -->
+  <main class="main">
+    <header class="chat-head">
+      <div class="who">
+        <div class="ava"><svg><use href="#s-ava"/></svg></div>
+        <div><b>南南</b><span><i class="live"></i>正在输入…</span></div>
+      </div>
+      <div class="head-meta">
+        <span class="chip gold"><svg class="ico sm"><use href="#s-pin"/></svg>1,284 公里</span>
+        <span class="chip"><svg class="ico sm"><use href="#s-clock"/></svg>那边 23:47</span>
+      </div>
+      <div class="head-acts">
+        <button><svg class="ico"><use href="#s-phone"/></svg></button>
+        <button><svg class="ico"><use href="#s-more"/></svg></button>
+      </div>
+    </header>
+
+    <section class="messages">
+      <div class="bg-art">
+        <svg class="ico" style="left:8%;top:14%;width:13px;height:13px;color:#D9758F;opacity:.13"><use href="#s-heart"/></svg>
+        <svg class="ico" style="left:34%;top:66%;width:11px;height:11px;color:#D9758F;opacity:.11"><use href="#s-star"/></svg>
+        <svg class="ico" style="left:62%;top:22%;width:15px;height:15px;color:#C99A4E;opacity:.13"><use href="#s-cloud"/></svg>
+        <svg class="ico" style="left:88%;top:52%;width:12px;height:12px;color:#D9758F;opacity:.11"><use href="#s-heart"/></svg>
+        <svg class="ico" style="left:19%;top:84%;width:14px;height:14px;color:#D9758F;opacity:.10"><use href="#s-cloud"/></svg>
+        <svg class="ico" style="left:76%;top:88%;width:10px;height:10px;color:#C99A4E;opacity:.13"><use href="#s-star"/></svg>
+        <svg class="ico" style="left:47%;top:8%;width:9px;height:9px;color:#D9758F;opacity:.11"><use href="#s-heart"/></svg>
+      </div>
+
+      <div class="day"><span class="dl"></span><svg class="ico sm dheart"><use href="#s-heart"/></svg><span>今天 3 月 14 日 · 星期四</span><svg class="ico sm dheart"><use href="#s-heart"/></svg><span class="dl r"></span></div>
+
+      <div class="row">
+        <div class="ava"><svg><use href="#s-ava"/></svg></div>
+        <div class="col">
+          <div class="bub">你今天好忙呀，消息都回得好慢，我等到有些困了。</div>
+          <div class="meta">22:24</div>
+        </div>
+      </div>
+
+      <div class="row me">
+        <div class="ava"><svg><use href="#s-ava2"/></svg></div>
+        <div class="col">
+          <div class="bub">我在赶方案，真的没空看手机，不是故意不理你。</div>
+          <div class="meta">22:31 · 已读</div>
+        </div>
+      </div>
+
+      <div class="row">
+        <div class="ava"><svg><use href="#s-ava"/></svg></div>
+        <div class="col">
+          <div class="bub">我知道你忙，可是你连一句「我忙一下」都没有，我就像在等一个不知道会不会回来的人。</div>
+          <div class="meta">22:36 <span class="tag emo"><svg class="ico"><use href="#s-heart"/></svg>期待未被回应</span></div>
+        </div>
+      </div>
+
+      <div class="chair-card">
+        <div class="chair-hd">
+          <span class="mark"><svg class="ico lg"><use href="#s-chair"/></svg></span>
+          <b>第三把椅子 · 温和提醒</b>
+          <span class="only">这条只有你看到</span>
+        </div>
+        <p>我看到你们都在意对方，只是节奏错开了：一个在赶截止，一个在等一句回音。要不要先各自散个步，等心跳慢一点再说？</p>
+        <div class="needs">
+          <div class="need">
+            <b>我的真实需要</b>
+            <p>希望被提前告知，而不是被落下。</p>
+            <small>AI 从近 20 条对话中整理，可修改</small>
+          </div>
+          <div class="need">
+            <b>对方真实需要</b>
+            <p>先被理解压力，而不是被追责。</p>
+            <small>AI 提炼，不代任何人发言</small>
+          </div>
+        </div>
+        <div class="acts">
+          <span class="btn pri"><svg class="ico"><use href="#s-clock"/></svg>分别降温 10 分钟</span>
+          <span class="btn sec"><svg class="ico"><use href="#s-chat"/></svg>先各自说一句需要</span>
+          <span class="chair-note">双方情绪均偏高，已暂缓回复</span>
+        </div>
+      </div>
+
+      <div class="row" style="justify-content:center;max-width:none">
+        <div class="meta" style="gap:8px">
+          <span class="tag ok"><svg class="ico"><use href="#s-spark"/></svg>00:12 · 双方完成降温 · 心率恢复到日常区间</span>
+        </div>
+      </div>
+
+      <div class="row">
+        <div class="ava"><svg><use href="#s-ava"/></svg></div>
+        <div class="col">
+          <div class="bub">我刚才说话有点冲。你不是不在意我，只是那时候真的忙，对吧？</div>
+          <div class="meta">00:34</div>
+        </div>
+      </div>
+
+      <div class="row me">
+        <div class="ava"><svg><use href="#s-ava2"/></svg></div>
+        <div class="col">
+          <div class="bub">对，而且下次我一忙就先发个「忙 20 分钟」，不让你干等。</div>
+          <div class="meta"><span class="tag warm"><svg class="ico"><use href="#s-heart"/></svg>关系温度 +6</span>00:41 · 已读</div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="composer">
+      <div class="ai-hint"><svg class="ico sm"><use href="#s-chair"/></svg>让第三把椅子帮我组织语言</div>
+      <div class="crow">
+        <button class="tool"><svg class="ico"><use href="#s-mic"/></svg></button>
+        <button class="tool"><svg class="ico"><use href="#s-smile"/></svg></button>
+        <button class="tool"><svg class="ico"><use href="#s-image"/></svg></button>
+        <div class="input">说点什么……<span class="ph">Enter 发送 · Shift + Enter 换行</span></div>
+        <button class="send"><svg class="ico lg"><use href="#s-send"/></svg></button>
+      </div>
+    </footer>
+  </main>
+
+  <!-- ============ 右侧：第三把椅子 ============ -->
+  <aside class="ai">
+    <div class="ai-h">
+      <svg class="ico lg"><use href="#s-chair"/></svg>
+      <b>第三把椅子</b>
+      <span>只为你守在这</span>
+    </div>
+
+    <div class="card">
+      <h4><svg class="ico sm"><use href="#s-heart"/></svg>关系温度</h4>
+      <div class="temp">
+        <div><div class="num">72<i>°</i></div><div class="temp-txt">比昨天高 6 度<br>你们在靠近</div></div>
+        </div>
+      <svg class="pulse" viewBox="0 0 100 40" preserveAspectRatio="none" style="height:44px"><use href="#s-pulse"/></svg>
+    </div>
+
+    <div class="card remind">
+      <div class="row2">
+        <svg class="art"><use href="#s-moon2"/></svg>
+        <div>
+          <b>该抬头看看天了</b>
+          <p>南南那边 23:47 了，给她发一张今晚的月亮。</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h4><svg class="ico sm"><use href="#s-chat"/></svg>你们在聊</h4>
+      <div class="topic"><i class="dotc"></i><span>他的方案 deadline</span><em>24 条</em></div>
+      <div class="topic"><i class="dotc"></i><span>下周去看的展</span><em>11 条</em></div>
+      <div class="topic"><i class="dotc"></i><span>「忙 20 分钟」暗号</span><em>3 条</em></div>
+    </div>
+
+    <div class="card">
+      <h4><svg class="ico sm"><use href="#s-heart"/></svg>共享记忆</h4>
+      <div class="mem">
+        <div class="mem-item">
+          <span class="mt gold"><svg class="ico sm"><use href="#s-cal"/></svg></span>
+          <div><b>10 月 25 号 · 一起去看展</b><small>约定 · 双方可见</small></div>
+        </div>
+        <div class="mem-item">
+          <span class="mt"><svg class="ico sm"><use href="#s-heart"/></svg></span>
+          <div><b>她怕苦，红烧肉要少糖</b><small>关于她 · 只有你能看到</small></div>
+        </div>
+        <div class="mem-item">
+          <span class="mt ai"><svg class="ico sm"><use href="#s-star"/></svg></span>
+          <div><b>在一起第 128 天</b><small>由第三把椅子记下 · <b>AI 整理，可修改</b></small></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h4><svg class="ico sm"><use href="#s-spark"/></svg>我的语气</h4>
+      <div class="persona">
+        <svg class="art"><use href="#s-logo"/></svg>
+        <div><b>小椅子</b><p>先接住情绪，再帮你把话说出口。</p></div>
+      </div>
+      <div class="sliders">
+        <div class="sl"><span>温柔</span><span class="bar"><i style="width:82%"></i></span><b>82</b></div>
+        <div class="sl"><span>直说</span><span class="bar"><i style="width:38%"></i></span><b>38</b></div>
+        <div class="sl"><span>克制</span><span class="bar"><i style="width:70%"></i></span><b>70</b></div>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<script>
+(function(){
+  var app = document.querySelector('.app');
+  if (location.search.indexOf('raw') > -1) { document.body.style.overflow='auto'; return; }
+  var s = Math.min(window.innerWidth/1440, window.innerHeight/900);
+  app.style.transform = 'scale('+s+')';
+  app.style.transformOrigin = 'top left';
+  document.body.style.width = Math.round(1440*s)+'px';
+  document.body.style.height = Math.round(900*s)+'px';
+  document.body.style.overflow='hidden';
+})();
+</script>
+</body>
+</html>

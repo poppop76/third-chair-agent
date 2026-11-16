@@ -1,0 +1,479 @@
+# 第三把椅子 · 插件化 API 契约
+
+> 版本 v1.0 · 对应 `tc.plugin` v0.3.0
+> 这份文档是**公开契约**。里面的类名、参数名、返回字段就是宿主项目依赖的东西，
+> 改动它们等于破坏兼容；新增能力只往后加，不改已有形状。
+
+---
+
+## 1. 这是什么
+
+`tc.plugin` 把「第三把椅子」整套产品能力（陪伴对话、冲突翻译、分层记忆、
+门控主动消息、模型审稿）封装成一个**可以塞进任何宿主项目的库**。
+
+它不是：
+
+- 不是 SDK 包装层（底层引擎还是原来那套，没有另起炉灶）；
+- 不是框架（不引入 LangChain / LlamaIndex 之类的东西，也不要求宿主引入它们）；
+- 不是「把整个项目塞进去」——宿主只需要引用一个包。
+
+它**是**：
+
+- 一层稳定的外观（facade）：把引擎的对象图藏起来，只暴露几组能力入口；
+- 一层可替换的接缝：模型端点、存储、时钟都能换；
+- 一层可验证的边界：隐私隔离、调解硬门这些红线在插件层同样成立。
+
+---
+
+## 2. 三十秒上手
+
+```python
+from pathlib import Path
+from tc.plugin import ThirdChair, openai_compatible
+
+chair = ThirdChair(
+    provider=openai_compatible(
+        base_url="https://api.minimaxi.com/v1",
+        model="MiniMax-M2.7-highspeed",
+        api_key=MY_API_KEY,          # 密钥从宿主自己的密钥管理里取
+    ),
+    root=Path("./data"),             # 记忆落在这里；不给就用内存存储
+)
+
+reply = chair.chat("今天做了红烧肉")
+print(reply.text)                    # 一段陪伴式回应
+
+result = chair.translate(
+    a_said="你每次都说下次，结果呢。",
+    b_said="我最近真的很忙，不是不想回你。",
+)
+print(result.for_user("A"))          # 给 A 看的那一份
+```
+
+接进一个 Web 后端：
+
+```python
+from tc.plugin import AsyncThirdChair
+
+chair = AsyncThirdChair.create(
+    provider=openai_compatible(base_url=..., model=..., api_key=...),
+    root=Path("./data"),
+)
+reply = await chair.chat("今天做了红烧肉")
+```
+
+---
+
+## 2.5  终端是这个插件的第一个用户
+
+这不是修辞——`tc/cli.py`（终端）**只调用本文件列出的公开 API**，
+不直接碰引擎内部（`orchestrator` / `mediation` / `memory` / `proactive`）。
+项目自己的 `tc/app.py` 也从「自己装配一套引擎」改成了
+「读 config.toml → 构造一个 `ThirdChair`」。
+
+为什么值得这么做：
+
+- **能力只有一份实现。** 终端与插件各写一遍，
+  迟早会在某一边修好、另一边还坏着。
+  本项目已经吃过一次亏：调解状态机少一步 `TRANSLATED`，
+  终端那侧的翻译正文就一次都没显示出来。
+- **终端验证的就是插件用户拿到的东西。** 终端跑通了，插件才算跑通；
+  不需要再问「终端能跑是不是就等于插件能跑」。
+- **不靠自觉，靠守卫。** `tests/test_plugin.py` 里有三条用例扫源码：
+  终端只许 import `app` / `config` / `plugin`；
+  终端不许出现 `app.orchestrator` 这类属性访问；
+  `App` 不许自己 `new` `Orchestrator` / `Client` / `VectorIndex` 等引擎对象。
+
+---
+
+## 3. 装进宿主项目：为什么不用改核心代码
+
+宿主项目要做的只有三件事：
+
+| 宿主要做的事 | 插件给的接口 |
+|---|---|
+| 决定用哪个模型 | `provider=` / `target=` / `local=` + `remote=` |
+| 决定记忆存在哪 | `root=` / `storage=` |
+| 在自己的流程里调用能力 | `chair.chat()` / `chair.translate()` / `chair.memory.*` … |
+
+宿主项目的**核心代码不需要改**：AI 只是一个被调用的对象，
+不是一条被侵入的业务链路。所有跨层约束（私密不外泄、翻译前必须收齐陈述）
+都由插件内部保证，宿主不需要、也不应该重复实现。
+
+---
+
+## 4. 公开 API
+
+### 4.1 入口
+
+| 名字 | 说明 |
+|---|---|
+| `ThirdChair` | 同步外观。所有能力的主入口。 |
+| `AsyncThirdChair` | 异步外观。方法与同步版一一对应，返回 awaitable。 |
+
+### 4.2 能力
+
+| 方法 | 作用 | 备注 |
+|---|---|---|
+| `chair.chat(message, *, user=None, mode=None, history=None)` | 一次陪伴对话 | 返回 `ChatReply` |
+| `chair.confirm(pending, *, confirmed=True)` | 确认/拒绝待写入的记忆 | 层由门禁裁决，不由调用方决定 |
+| `chair.translate(a_said, b_said, *, user="A")` | 冲突翻译 | 返回 `TranslationResult` |
+| `chair.critique_reply(user_message, reply, *, mood)` | 审一段陪伴回复 | 返回 `CritiqueResult` |
+| `chair.critique(system, payload)` | 通用审稿 | 返回 `CritiqueResult` |
+| `chair.memory.*` | 记忆能力 | 见 4.3 |
+| `chair.mediation.*` | 调解会话 | 见 4.4 |
+| `chair.proactive.*` | 门控主动消息 | 见 4.5 |
+| `chair.drain()` | 取走引擎排队的输出块 | 队列有界（只留最近 32 块），长驻进程不会因为它涨内存 |
+| `chair.sync()` | 重建派生索引 | 文件后端才需要 |
+| `chair.close()` | 释放资源 | 建议用 `with` 或 `async with` |
+
+### 4.2b 唤起：@它的名字
+
+在群聊里 AI 是**在场**的一个角色，不是唯一对话方。于是有两种状态必须分清：
+
+| 状态 | 判定 | AI 该做什么 |
+|---|---|---|
+| **被唤起** | 消息里有 `@<名字>` | 回应 |
+| **在场** | 没有 `@` | **不插话** |
+
+判定在**代码**里做，不交给模型——「模型看到了但忍住不说」不可靠，
+「模型没看到但说了」更糟。
+
+```python
+chair = ThirdChair(provider=..., name="第三把椅子", aliases=("小椅",))
+
+chair.is_addressed("@第三把椅子 今天做了红烧肉")   # True
+chair.is_addressed("今天做了红烧肉")                # False
+
+reply = chair.observe("@第三把椅子 在吗")          # ChatReply
+chair.observe("在吗")                              # None —— 不该插话
+```
+
+`observe()` 是群聊场景的入口：没被 @ 到就返回 `None`，
+宿主把它当成「这条不用回应」处理。
+
+`chat()` 仍然是无条件回应的入口（终端、私聊场景），
+但它会**自动剥掉称呼**——模型不该看到「@第三把椅子」这几个字。
+
+#### 判定规则
+
+| 规则 | 为什么 |
+|---|---|
+| 名字前不能是词字符 | 否则 `abc@第三把椅子`（邮箱）会误命中 |
+| 名字后不能是词字符 | 否则 `@第三把椅子们` 会命中「第三把椅子」——中文没有词边界 |
+| 只认前缀 + 完整名字 | 否则 `@三把椅子` 也命中，唤起变得不可预测 |
+| 名字内部允许空格 | 「第三 把椅子」是排版差异，不是另一个名字 |
+
+中文的「词字符」不能只用 `isalnum()` 判断——「椅」不是字母，
+要单独判 CJK 码位。
+
+#### 唤起之后的三条指令
+
+`chair.dispatch(text)` 识别跟在称呼后面的三个指令，其余按闲聊处理：
+
+| 指令 | 行为 |
+|---|---|
+| `记一下 / 记下 / 记住 <内容>` | 显式写入一条记忆 |
+| `忘一下 / 删掉 / 忘记 <内容>` | 显式删除一条记忆（按内容找，不要求用户知道 id） |
+| `翻译` | 翻译当前调解会话 |
+
+「记一下」里，**用户已经替你做完了确认**这一步；
+但「这条属于什么类型、是关于谁的」仍由模型判，
+**写到哪一层仍由门禁裁决**：
+
+```
+@第三把椅子 记一下 11 月 20 号一起去看展   -> 约定 -> shared
+@第三把椅子 记一下 我在考虑要不要换工作     -> 情绪 -> p_A
+```
+
+命令面故意很窄：误触发一次「记一下」就把闲聊写进记忆了。
+
+### 4.3 记忆 `chair.memory`
+
+| 方法 | 说明 |
+|---|---|
+| `remember(text, *, fact_type, subject, promote, confirmed, user, mode)` | 按门禁写入。层由代码裁决。 |
+| `write(scope, text, *, fact_type)` | 显式写进 `shared` / `p_A` / `p_B`。宿主已替用户做完决定时用。 |
+| `search(query, *, user, mode, top_k)` | 检索。**只会**返回当前形态允许读取的层。 |
+| `list(*, user, mode)` | 列出当前形态可见的全部记忆。 |
+| `shared()` | 共享层的全部记忆。 |
+| `forget(content_hash, scope=None)` | 按内容哈希删除。 |
+
+### 4.3b 转达 `chair.carry`
+
+把私下说的话，悄悄带给对方。这是 v4.0 定位修订带来的新能力。
+
+| 方法 | 说明 |
+|---|---|
+| `carry.request(text, *, to, user, relay=None)` | 请求转达。不给 `relay` 就由模型改写；给了就跳过改写，但**审稿照跑**。 |
+| `carry.list(user, incoming=False)` | 账本。`outgoing` 是我转出去的；`incoming` 是送到我这里来的（**不显示来源**）。 |
+| `carry.withdraw(carry_id)` | 撤回一条还没送达的转达。 |
+| `proactive.deliver(carry_id)` | 把待送达的转达做成主动消息送给对方。 |
+
+#### 三层承诺
+
+| 层 | 内容 | 对方能看到吗 | 怎么保证 |
+|---|---|---|---|
+| 原话层 | 你说过的原话、你的具体烦恼 | **看不到** | 结构性保证：原话只写进私密层 |
+| 改写层 | 由原话改写出的、对方能接收的一句 | 能（经你同意） | 改写器不照抄 + 独立审稿 + n-gram 机械兜底，三道 |
+| 来源层 | 「这句话是谁说的」 | **看不到** | 审稿查「指明来源」；送达时正文不含归属 |
+
+#### 为什么必须同意
+
+转达是唯一一条「从 A 的私密到 B 那里」的通道。没有同意，
+它就是 AI 在**操纵**两个人——而操纵是这个产品最不能沾的东西。
+
+#### 账本为什么不能少
+
+没有账本，这套机制就是「AI 在背着我传话」——那种信任一旦坏掉，产品就没了。
+转出方随时能看到送出去的原文与状态，也可以撤回。
+
+#### 送达时为什么没有依据行
+
+转达的出处是「某人托我带的」，写出来就等于把来源点破，隐蔽直接失效。
+转达链的透明性由**账本**保证。代价是：对方可能注意到有些主动消息没有出处标注。
+我们接受这个代价——点破来源会让这个能力完全失效。
+
+### 4.4 调解 `chair.mediation`
+
+| 方法 | 说明 |
+|---|---|
+| `create(members=("A","B"), *, timeout_minutes=30)` | 建会话，返回 `SessionInfo`（含 `session_id`）。 |
+| `join(session_id, user)` | 加入会话。 |
+| `submit(session_id, user, text)` | 提交本方陈述。**收齐前不能翻译**（硬门）。 |
+| `translate(session_id, *, user="A")` | 生成翻译，并把会话推进到 `HANDSOFF`。 |
+| `get(session_id)` / `list()` | 查会话。 |
+
+### 4.5 主动消息 `chair.proactive`
+
+| 方法 | 说明 |
+|---|---|
+| `compose(text, *, fact_type, user)` | 基于一条共享层事实写一条主动消息（必带依据）。 |
+| `plan(user)` | 完整判定：`(ok, reason, candidates, weight, threshold)`。**宿主跑调度循环用这个。** |
+| `state(user)` / `set_quiet(user, hours)` / `feedback(level, user)` | 门控数值状态。 |
+| `should_send(user)` | 现在该不该开口。返回 `(该发, 原因)`。 |
+| `candidates(user)` | 可用来触发主动消息的共享层事实。 |
+| `mark_sent(key, user)` | 记一条已发出的消息（去重 + 频率统计）。**发完必须调用。** |
+
+#### 这里没有「思念值」
+
+> 早期版本有一个 `missing_value`（思念值），每分钟无条件 +0.5，
+> 语义是「你不理我，我就想你」。它与本产品的三条硬约束直接冲突：
+> 站队感知（AI 想 A 就偏向 A）、不诱导情感依赖（「我等你好久了」是依赖钩子）、
+> 以及「被惦记 = 有具体的事在惦记你」而不等于「它想我」。
+>
+> 现在是 `pending_weight`（**待说出的分量**），由候选的紧迫度推导：
+>
+> | 紧迫度 | 条件 | 分量 |
+> |---|---|---|
+> | 100 | 约定 ≤ 3 天 | 够 |
+> | 60 | ≤ 7 天 | 够 |
+> | 35 | ≤ 30 天 | 够（默认门槛 30） |
+> | 20 | 更远 / 没日期 | 不够 |
+>
+> **沉默不产生任何分量。** 没有未发的共同记忆 → 分量 0 → AI 永远闭嘴。
+> 真正的上限是频率：每天 2 条、每周 2 条，加上「刚聊过 30 分钟不主动」。
+
+#### 主动消息的正文要过审稿
+
+`compose()` 生成的正文会走一次**独立的模型审稿**，查的是翻译审稿查不到的东西：
+
+- **把 AI 写进关系里**——「我们说好的」「咱还去不」「我来订」。
+  实测 4 组草稿里有 3 组出现这个问题：它没偏向谁，但它站进了关系里。
+- 施压（「你多久没理我了」）、编造、替对方表态、泛泛的关心。
+
+审稿员一次给出「结论 + 改写」，有改写则复审一次；
+仍不过才降级成 `你们约好的：<事实>` 的纯客观模板（`ProactiveMessage.degraded == True`）。
+
+**依据行由代码拼**，不由模型写——这样它一定可核对，也不含任何第一人称。
+
+### 4.6 返回类型
+
+全部在 `tc.plugin.results` 里：
+
+| 类型 | 关键字段 |
+|---|---|
+| `ChatReply` | `text` `state` `wants_continue` `addressing_partner` `tools_used` `wrote` `pending` `degraded` `elapsed_ms` |
+| `PendingMemory` | `text` `scope` `fact_type` |
+| `TranslationResult` | `text_for_a` `text_for_b` `degraded` `reason` `attempts` `critique`；方法 `for_user(user)` |
+| `CritiqueResult` | `passes` `ok` `summary` `issues`；属性 `blocking` |
+| `SessionInfo` | `session_id` `phase` `members` `submitted` `statements` `translation`；属性 `ready` |
+| `ProactiveMessage` | `body` `basis` `key` `ok` |
+
+`MemoryItem`（记忆条目）复用 `tc.memory.store.MemoryItem`：
+`text` `fact_type` `content_hash` `scope` `file` `key` `score` `owner` `metadata`。
+
+### 4.7 存储与端点
+
+| 名字 | 说明 |
+|---|---|
+| `Provider` / `openai_compatible(...)` / `ollama(...)` | 模型端点描述。`Provider.build()` 产出 `Target`。 |
+| `Storage` | 存储协议。宿主可实现。 |
+| `FileStorage(root, *, embedder, top_k, cosine_floor)` | 文件后端：MD 真相源 + 向量分片。 |
+| `InMemoryStorage(*, top_k)` | 内存后端：零磁盘、零 numpy。 |
+| `SessionStore` / `FileSessionStore` / `InMemorySessionStore` | 调解会话存储。 |
+
+---
+
+## 5. 八条设计约束（每一条都对应一个真实的嵌入事故）
+
+| # | 约束 | 不这么做会怎样 |
+|---|---|---|
+| 1 | **零布局依赖**——不读 `config.toml` | 嵌进别的项目时，"这个项目的配置在哪"根本不是插件该管的事；硬读会读到宿主完全无关的配置 |
+| 2 | **零全局副作用**——不改 `os.environ` | 插件改宿主的环境变量，会污染宿主自己的密钥管理与子进程 |
+| 3 | **零工作目录写入**——路径全由调用方给 | 往 CWD 写是嵌入时最容易出事的默认行为（污染仓库、覆盖别人的同名目录） |
+| 4 | **同步 + 异步双 API** | 塞进 web 后端时同步调用会阻塞事件循环 |
+| 5 | **可插拔存储** | 宿主的记忆可能本来就在自己的数据库里，插件不该强迫它再存一份 |
+| 6 | **可插拔端点** | 换供应商应该只是换个参数，不该改引擎 |
+| 7 | **惰性依赖**——只用翻译时不需要 numpy | 让"只要一句话翻译"的主机也得装 numpy 是没必要的硬依赖 |
+| 8 | **契约稳定**——公开类型集中在 `results.py`，`__all__` 明确列出 | 宿主项目升级时不知道什么会坏 |
+
+前七条都有对应的单元测试（`tests/test_plugin.py`），
+第八条由 `docs/plugin-api.md` 这份文档 + `__all__` 共同保证。
+
+---
+
+## 6. 存储后端怎么选
+
+| | `FileStorage` | `InMemoryStorage` | 自定义 |
+|---|---|---|---|
+| 落盘 | 是（MD + 向量分片） | 否 | 宿主决定 |
+| 需要 numpy | 是 | 否 | 宿主决定 |
+| 检索质量 | 向量 + 关键词混合 | 仅关键词兜底 | 宿主决定 |
+| 多进程共享 | 是（文件锁 + 原子写） | 否 | 宿主决定 |
+| 适合 | 正式使用、需要记住 | 测试、演示、一次性会话 | 记忆已经在自己的 DB 里 |
+
+**目录结构**（`root` 下面，不碰工作目录）：
+
+```
+root/
+  memories/
+    shared/*.md          双方可见
+    p_A/*.md             A 私密
+    p_B/*.md             B 私密
+    index/*.npy          向量分片（派生，可随时重建）
+  state/users/*.json     主动消息状态
+  .mediation/*.json      调解会话
+```
+
+MD 是唯一真相源，向量分片只是派生索引——删了索引不会丢记忆。
+
+---
+
+## 7. 隐私边界：不可绕过的红线
+
+三条规则在插件层与终端层完全一致，**不是配置项，宿主关不掉**：
+
+1. **私密内容不出网。** 检索工具只读 `ctx.allowed_scopes` 里的层；
+   若某次请求注入了私密层而目标是远端模型，`Client` 直接抛 `PrivacyViolation`。
+   —— 模型能自由决定「查什么」，**不能**决定「能查什么」。
+
+2. **层由代码裁决。** 模型只能建议写什么、写不写；
+   写到 `shared` 还是 `p_A` 由 `tc/memory/gate.py` 决定。
+
+3. **翻译前必须收齐双方陈述。** `assert_translatable` 是硬门，
+   状态不对直接抛 `MediationProtocolError`。
+
+4. **审稿是独立的第二次调用。** 不是同一次生成里的自我检查——
+   同一个模型在同一次生成里既当作者又当审稿人，倾向于给自己的输出放行。
+
+---
+
+## 8. 换模型端点
+
+```python
+from tc.plugin import ThirdChair, openai_compatible
+
+chair = ThirdChair(
+    provider=openai_compatible(
+        base_url="https://api.deepseek.com/v1",
+        model="deepseek-chat",
+        api_key=DEEPSEEK_KEY,
+        supports_json_schema=True,      # 真正支持 response_format 的端点可以打开
+        max_output_tokens=2400,         # 推理模型的思维链也占这个额度
+        timeout_s=90,
+    ),
+)
+```
+
+也可以完全自己实现端点，只要满足 `Target` 的形状：
+
+```python
+class MyTarget:
+    name = "my-target"
+    is_local = False
+    supports_json_schema = False
+
+    def chat(self, messages, *, schema=None, temperature=0.35, max_tokens=400,
+             timeout_s=30.0, purpose="chat", tools=None, tool_choice=None):
+        ...   # 返回 {"content": str, "usage": dict, "tool_calls": [...], "finish_reason": str}
+
+chair = ThirdChair(target=MyTarget())
+```
+
+端点只要满足形状，**同步还是异步都行**——引擎不关心。
+
+---
+
+## 9. 同步还是异步
+
+引擎是同步的（HTTP 层用标准库 `urllib`），所以：
+
+- `AsyncThirdChair` 把调用放进工作线程（`asyncio.to_thread`），
+  **不阻塞事件循环**；
+- 需要真正的非阻塞传输（同时压几百个请求）时，
+  自己实现一个异步 `Target` 传给同步接口即可——引擎只认形状。
+
+```python
+async def handle(req):
+    reply = await chair.chat(req.text, user=req.user)
+    return {"reply": reply.text, "state": reply.state}
+```
+
+三个能力入口在异步版里也是**异步的**——不需要 `await` 之外再写一遍线程池：
+
+```python
+item   = await chair.memory.remember("10 月 25 号一起去看展", fact_type="约定")
+hits   = await chair.memory.search("看展", user="B")
+s      = await chair.mediation.create(("A", "B"))
+res    = await chair.mediation.translate(s.session_id)
+st     = await chair.proactive.state("A")
+```
+
+（同步版 `ThirdChair` 的能力入口是同步方法——本地磁盘 I/O，
+不需要每次都绕线程。）
+
+---
+
+## 10. 版本与兼容
+
+- `tc.plugin.__version__` 是插件层自己的版本号，与产品版本解耦。
+- 公开类型集中在 `tc.plugin.results`；新增能力只往后加。
+- `__all__` 里列出的名字就是契约。没列出的（下划线开头、或模块内部类）
+  可能随时变。
+
+---
+
+## 11. 验证
+
+```bash
+# 147 个单元测试（含插件层的嵌入契约、隔离、硬门）
+python -m unittest discover -s tests -t tests
+
+# 端到端：真起进程、真的敲命令（对着真实模型）
+python tools/terminal_test.py
+
+# 全场景语义实测
+python tools/scenario_test.py
+```
+
+`tests/test_plugin.py` 里最要紧的几条：
+
+- `test_import_plugin_does_not_pull_numpy` —— 惰性依赖；
+- `test_construction_does_not_mutate_environ` —— 零全局副作用；
+- `test_construction_does_not_write_to_cwd` —— 零工作目录写入；
+- `test_plugin_never_reads_config_toml` —— 零布局依赖（扫源码）；
+- `test_private_layer_is_invisible_to_the_other_side` —— 隔离；
+- `test_cannot_translate_before_both_submitted` —— 调解硬门；
+- `test_cli_only_imports_public_layers` —— 终端只走公开 API；
+- `test_app_assembles_through_the_plugin` —— 装配只有一条路径。

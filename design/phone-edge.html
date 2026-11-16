@@ -1,0 +1,52 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>手机样机 · 边界修复</title><style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#17171b;color:#eee;font-family:"PingFang SC","Microsoft YaHei",sans-serif;padding:26px}
+h3{font-size:15px;margin-bottom:6px}
+p.sub{font-size:12px;color:#8e88a6;margin-bottom:18px}
+.wrap{display:flex;gap:34px}
+.col h4{font-size:13px;color:#a9a3be;margin-bottom:10px;font-weight:600}
+.board{background:#232231;border-radius:12px;padding:26px 26px 10px;width:300px}
+.board.old{background:#1b1a26}
+.cap{font-size:11px;color:#8e88a6;text-align:center;margin-top:9px}
+.phone{width:248px;height:470px;margin:0 auto;border-radius:26px;overflow:hidden;display:flex;flex-direction:column}
+.phone.new{background:#121118;border:1px solid #4A4762}
+.phone.old{background:#1b1a26}
+.bar{height:26px;display:flex;align-items:center;justify-content:space-between;padding:0 14px;font-size:10px;color:#a9a3be}
+.msgs{flex:1;padding:12px;display:flex;flex-direction:column;gap:9px}
+.bub{max-width:74%;padding:7px 10px;border-radius:4px 13px 13px 13px;background:#1f1d2b;border:1px solid #33313f;font-size:11px;color:#f2f0f7;line-height:1.5}
+.bub.me{align-self:flex-end;background:#b8395c;border-color:transparent;border-radius:13px 4px 13px 13px;color:#fff}
+.input{height:46px;display:flex;align-items:center;padding:0 12px;gap:8px}
+.input.new{background:#232131;border-top:1px solid #4A4762}
+.input.old{background:#1b1a26}
+.pill{width:24px;height:24px;border-radius:8px;background:#2a2536;border:1px solid #3a3752;flex:0 0 24px}
+.field{flex:1;height:30px;border-radius:15px;background:#1f1d2b;border:1px solid #33313f}
+.note{margin-top:22px;font-size:12px;line-height:1.9;color:#a9a3be;background:#1f1d2b;border:1px solid #33313f;border-radius:12px;padding:14px 16px;max-width:640px}
+.note b{color:#f2f0f7}
+.note code{background:#2a2536;color:#e0708f;padding:1px 6px;border-radius:5px;font-size:11px}
+</style></head><body>
+<h3>手机端样机 · 边界修复前后</h3>
+<p class="sub">左：之前（屏与板同色 → 轮廓和底板边界消失）　右：现在</p>
+<div class="wrap">
+ <div class="col"><h4>修复前</h4>
+  <div class="board old"><div class="phone old">
+   <div class="bar"><span>9:41</span><span>●●●</span></div>
+   <div class="msgs"><div class="bub">你今天好忙呀，我等到有些困了。</div><div class="bub me">我在赶方案，不是故意不理你。</div><div class="bub">你连一句「我忙一下」都没有…</div></div>
+   <div class="input old"><span class="pill"></span><span class="field"></span></div>
+  </div><div class="cap">① 情侣聊天 · 主界面</div></div>
+ </div>
+ <div class="col"><h4>修复后</h4>
+  <div class="board"><div class="phone new">
+   <div class="bar"><span>9:41</span><span>●●●</span></div>
+   <div class="msgs"><div class="bub">你今天好忙呀，我等到有些困了。</div><div class="bub me">我在赶方案，不是故意不理你。</div><div class="bub">你连一句「我忙一下」都没有…</div></div>
+   <div class="input new"><span class="pill"></span><span class="field"></span></div>
+  </div><div class="cap">① 情侣聊天 · 主界面</div></div>
+ </div>
+</div>
+<div class="note">
+<b>改了什么</b><br>
+① 手机屏底色 <code>#1B1A26</code> → <code>#121118</code>，加 1px 描边 <code>#4A4762</code>，机身轮廓从"看不见"变成"看得见"<br>
+② 底部输入板 <code>无填充</code> → <code>#232131</code>，顶部 1px 分隔线 <code>#4A4762</code>，板与屏幕分开<br>
+③ 总览板底色 <code>#1B1A26</code> → <code>#232231</code>，再提一档，与手机屏拉开<br>
+④ 另外 6 处"和父容器同色且无描边"的板（全文件扫描出来的）统一补 1px 描边 <code>#3A3752</code>
+</div>
+</body></html>

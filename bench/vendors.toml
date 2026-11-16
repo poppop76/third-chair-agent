@@ -1,0 +1,83 @@
+# 供应商清单：填上 key 就能跑评测，不需要改代码。
+#
+# 每个供应商只描述「怎么调它」与「怎么算钱」，其余逻辑在 llm/providers/ 里。
+# 想加一家，就在这里加一段 —— 这就是 4.4.8「供应商是可配置项」的兑现方式。
+#
+# 密钥只从环境变量读，不写在这里（这里会被提交进版本库）。
+# Windows PowerShell：$env:TC_MINIMAX_API_KEY = "sk-..."
+# bash/zsh：        export TC_MINIMAX_API_KEY="sk-..."
+
+[[vendor]]
+name = "minimax"
+label = "MiniMax-M2.7-highspeed"
+base_url = "https://api.minimaxi.com/v1"
+model = "MiniMax-M2.7-highspeed"
+api_key_env = "TC_MINIMAX_API_KEY"
+keyring_service = "minimax"
+supports_json_schema = false      # 实测：不支持 response_format，走行式协议
+max_output_tokens = 2000          # 推理模型的思维链也占这个额度
+timeout_s = 90
+temperature = 0.2
+price_in_per_mtok = 0.30          # 美元 / 百万输入 token
+price_out_per_mtok = 1.20         # 美元 / 百万输出 token
+note = "在线翻译默认档：实测三个变体里延迟最优、质量全绿"
+
+[[vendor]]
+name = "minimax_flash"
+label = "MiniMax-M3.1-Flash"
+base_url = "https://api.minimaxi.com/v1"
+model = "MiniMax-M3.1-Flash"
+api_key_env = "TC_MINIMAX_API_KEY"
+keyring_service = "minimax"
+supports_json_schema = false
+max_output_tokens = 2000
+timeout_s = 90
+temperature = 0.2
+price_in_per_mtok = 0.30
+price_out_per_mtok = 1.20
+note = "同代 Flash 版；备用档"
+
+[[vendor]]
+name = "minimax_m3"
+label = "MiniMax-M3"
+base_url = "https://api.minimaxi.com/v1"
+model = "MiniMax-M3"
+api_key_env = "TC_MINIMAX_API_KEY"
+keyring_service = "minimax"
+supports_json_schema = false
+max_output_tokens = 2000
+timeout_s = 90
+temperature = 0.2
+price_in_per_mtok = 0.30
+price_out_per_mtok = 1.20
+note = "离线档：整轮 P95 32 秒，不适合在线请求"
+
+[[vendor]]
+name = "deepseek"
+label = "DeepSeek-V3"
+base_url = "https://api.deepseek.com/v1"
+model = "deepseek-chat"
+api_key_env = "TC_DEEPSEEK_API_KEY"
+keyring_service = "deepseek"
+supports_json_schema = true
+max_output_tokens = 2000
+timeout_s = 90
+temperature = 0.2
+price_in_per_mtok = 0.27
+price_out_per_mtok = 1.10
+note = "国内直连；中文强；价格最低"
+
+[[vendor]]
+name = "gpt"
+label = "GPT-4.1-mini"
+base_url = "https://api.openai.com/v1"
+model = "gpt-4.1-mini"
+api_key_env = "TC_OPENAI_API_KEY"
+keyring_service = "gpt"
+supports_json_schema = true
+max_output_tokens = 2000
+timeout_s = 40
+temperature = 0.2
+price_in_per_mtok = 0.40
+price_out_per_mtok = 1.60
+note = "需代理；structured outputs 最严格；作为质量基准"
