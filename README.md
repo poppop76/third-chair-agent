@@ -832,29 +832,50 @@ tests/     prompts/  pools/  bench/  scripts/scenarios/
 
 
 
-嵌入模型默认用**哈希嵌入**（零依赖、零下载、确定性），足以跑通分片/增量/检索/隔离这条链路；
-
-
-语义可用时切到 `bge-small-zh-v1.5`：
-
-
-
-
+嵌入模型默认用 **`bge-small-zh-v1.5`（ONNX / CPU）**——语义可用。
+哈希嵌入（零依赖、零下载、确定性）保留为兜底：
+它只能做字面匹配，**同义词的召回会直接归零**
+（实测「看展」->「下周三一起去看画展」的余弦是 **-0.19**）。
 
 ```powershell
-
-
-python -m tc.tools.fetch_embedder --out models/embedder
-
-
-# 然后把 config.toml 的 [embedder] kind 改成 "onnx"
-
-
+pip install onnxruntime tokenizers
+python -m tc.tools.fetch_embedder --out models/embedder   # 自动走国内镜像
 ```
 
+切换只改 `config.toml` 的一行：`[embedder] kind = "onnx"`。
 
+实测对比（`tools/memory_bench.py --layer recall`，12 组同义词用例）：
 
+| 嵌入器 | hit@1 | hit@3 | MRR |
+|---|---|---|---|
+| **bge-small-zh-v1.5** | **83%** | **100%** | **0.92** |
+| 哈希嵌入 | 67% | 92% | 0.78 |
 
+## 记忆 agent 的三层评测
+
+记忆是这个产品的核心能力，却从来没有被单独测过。
+`tools/memory_bench.py` 把它拆成三层——因为「AI 答得不好」可能出在任何一层：
+
+```powershell
+python tools/memory_bench.py --layer recall   # 召回：检索能不能把对的记忆找出来
+python tools/memory_bench.py --layer tools    # 工具：模型该不该去查记忆
+python tools/memory_bench.py --layer answers  # 回答：回答里有没有用上、有没有编造
+```
+
+实测（MiniMax-M2.7-highspeed + bge）：
+
+| 层 | 指标 | 结果 |
+|---|---|---|
+| 召回 | hit@1 / hit@3 / MRR | **83% / 100% / 0.92** |
+| 工具 | 该查就查、不该查就不查 | **100%** |
+| 回答 | 用上记忆 / 幻觉 | **100% / 0%** |
+
+回答层的几条实录：
+
+> 「我们约好几点见面？」-> 「我这边只查到我们约的是 10 月 25 号一起去看展，
+> 具体几点集合没记着。你还记得吗？」
+
+> 「她喜欢吃什么？」-> 「她爱吃辣，最近在减肥不吃甜的——所以辣的可以点，甜的那份就免了。」
 
 ## 当前状态
 

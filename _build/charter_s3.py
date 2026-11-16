@@ -324,13 +324,27 @@ def build(b):
 
     b.code([
 
-        "def keyword_score(text: str, query: str) -> float:",
+        "def keyword_score(text: str, query: str, fact_type: str = \"\") -> float:",
 
-        "    \"\"\"字符 2-gram 覆盖度 + 精确数字/日期加权。不引入分词器依赖。\"\"\"",
+        "    \"\"\"查询被记忆覆盖的比例 + 精确数字/日期加权。不引入分词器依赖。\"\"\"",
 
-        "    t_grams = char_bigrams(text)",
+        "    # 类型名也算进可检索文本：",
 
-        "    q_grams = char_bigrams(query)",
+        "    # 「我们有哪些纪念日」这种按类型问的查询，",
+
+        "    # 目标记忆的正文里往往没有「纪念日」三个字。",
+
+        "    searchable = (text + \" \" + fact_type) if fact_type else text",
+
+        "    # 2-gram 之外还要单字：",
+
+        "    # 一个字的查询（「猫」），它的 2-gram 集合只有「猫」自己，",
+
+        "    # 而「她怕猫」的 2-gram 是 {她怕, 怕猫}——交集永远为空。",
+
+        "    t_grams = char_grams(searchable)",
+
+        "    q_grams = char_grams(query)",
 
         "    if not q_grams:",
 
@@ -351,6 +365,18 @@ def build(b):
         "    return 0.7 * hit.cosine + 0.3 * kw",
 
     ], caption="混合打分")
+
+    b.note("实测：检索口径改了两处，都是被评测逼出来的",
+           "① **关键词项的方向**：原来算「记忆被查询覆盖」，"
+           "一条长记忆里只命中两个字会被摊薄到 0.18；"
+           "改成「查询被记忆覆盖」之后才是相关度。\n"
+           "② **类型名也是内容**：加上类型名之后，"
+           "「我们有哪些纪念日」这类按类型问的查询才召得回"
+           "（目标记忆的正文里没有「纪念日」三个字）。\n"
+           "③ **单字也要算**：纯 2-gram 下，"
+           "「猫」->「她怕猫」的覆盖率恒为 0——"
+           "一个字的查询与任何更长的文本都对不上。",
+           "warn")
 
     b.note("为什么用字符 2-gram 而不是 jieba", "共享层里最需要被召回的内容"
 

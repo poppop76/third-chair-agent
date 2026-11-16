@@ -81,7 +81,11 @@ class OnnxEmbedder:
         ids = np.array([e.ids for e in enc], dtype=np.int64)
         mask = np.array([e.attention_mask for e in enc], dtype=np.int64)
         feed = {"input_ids": ids, "attention_mask": mask}
-        if "token_type_ids" in self._ort.get_inputs()[0].name:
+        # 要看**全部**输入的名字，不是第一个——
+        # bge 的 ONNX 导出里 token_type_ids 不是第一个输入，
+        # 只看 [0].name 会漏判，然后 onnxruntime 直接抛
+        # "Required inputs (['token_type_ids']) are missing"。
+        if "token_type_ids" in {i.name for i in self._ort.get_inputs()}:
             feed["token_type_ids"] = np.zeros_like(ids)
         out = self._ort.run(None, feed)[0]
         # CLS pooling
@@ -110,12 +114,21 @@ def _sha256_file(path: Path) -> str:
 
 
 def load_embedder(cfg) -> Embedder:
-    """按配置选择嵌入器；ONNX 不可用时退回哈希嵌入并说明原因。"""
+    """按配置选择嵌入器；ONNX 不可用时退回哈希嵌入并说明原因。
+
+    模型路径按**项目根**解析，不按当前工作目录——
+    否则换个目录启动就找不到模型，静默退回哈希嵌入，
+    检索质量悄悄掉一个档（实测：同义词的召回直接归零）。
+    """
     kind = getattr(cfg.embedder, "kind", "hash")
     if kind == "onnx":
+        model_path = Path(cfg.embedder.model_path)
+        if not model_path.is_absolute():
+            model_path = Path(getattr(cfg, "root", Path.cwd())) / model_path
         try:
-            return OnnxEmbedder(Path(cfg.embedder.model_path))
+            return OnnxEmbedder(model_path)
         except Exception as e:
             print(f"[warn] ONNX 嵌入器不可用（{e}），退回 HashEmbedder；"
-                  f"检索语义会很弱，仅用于跑通管道")
+                  f"检索语义会很弱，仅用于跑通管道。"
+                  f"（模型路径 {model_path}）")
     return HashEmbedder(dim=getattr(cfg.embedder, "dim", 512))

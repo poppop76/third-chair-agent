@@ -212,7 +212,11 @@ class InMemoryStorage:
         out: list[MemoryItem] = []
         for scope in sorted(ctx.allowed_scopes):
             for item in self._scopes.get(scope, []):
-                score = overlap_ratio(query, item.text)
+                # 类型名也算进可检索文本（与文件后端一致）：
+                # 「我们有哪些纪念日」这类按类型问的查询，
+                # 目标记忆的正文里往往没有「纪念日」三个字。
+                searchable = item.text + " " + item.fact_type
+                score = overlap_ratio(searchable, query)
                 if score <= 0.0:
                     continue
                 out.append(replace(item, score=round(score, 4)))

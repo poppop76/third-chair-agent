@@ -28,8 +28,8 @@ zero_retention = false              # 待向 MiniMax 确认其留存策略
 supports_json_schema = false        # 实测：不支持 response_format，走行式协议
 
 [embedder]
-kind = "hash"            # hash（零依赖，语义弱）| onnx（bge-small-zh-v1.5，需先下载权重）
-model_path = "models/embedder"
+kind = "onnx"            # onnx（bge-small-zh-v1.5，语义可用） | hash（零依赖、语义弱）
+model_path = "models/embedder"   # 相对项目根解析
 model_name = "bge-small-zh-v1.5"
 dim = 512
 

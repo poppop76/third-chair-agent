@@ -48,9 +48,29 @@ def has_number_or_date(text: str) -> bool:
     return bool(_NUMBER.search(text))
 
 
+def char_grams(text: str) -> set[str]:
+    """字符 2-gram **加上**单字。
+
+    为什么要加单字：
+        一个字的查询（「猫」），它的 2-gram 集合里只有「猫」自己；
+        而「她怕猫」的 2-gram 是 {"她怕", "怕猫"}——**交集永远为空**。
+        实测这一条就让哈希嵌入漏掉了「猫」->「她怕猫」、
+        「吃饭」->「约好周末一起吃火锅」两组召回。
+
+    char_bigrams 保持原样：泄露审计要的是严格的 n-gram 匹配，
+    不能因为加了单字就变得更敏感。
+    """
+    s = strip_punct(text)
+    if not s:
+        return set()
+    out = {s[i:i + 2] for i in range(len(s) - 1)} if len(s) >= 2 else set()
+    out |= set(s)
+    return out
+
+
 def overlap_ratio(a: str, b: str) -> float:
     """a 相对 b 的 2-gram 覆盖度，取值 0..1。"""
-    ga, gb = char_bigrams(a), char_bigrams(b)
+    ga, gb = char_grams(a), char_grams(b)
     if not gb:
         return 0.0
     return len(ga & gb) / len(gb)

@@ -1,0 +1,204 @@
+# 记忆 agent 评测集
+#
+# 三组用例，分别测三层：
+#   recall  纯检索。查询与目标记忆之间**故意用同义词**——
+#           哈希嵌入在这类上会直接归零（实测 -0.19），是最能拉开差距的地方。
+#   tools   模型该不该去查记忆。混合「该查」与「不该查」，
+#           「不该查」的一组是闲聊——查了就是浪费一次检索。
+#   answers 回答有没有真的用上记忆、有没有编造记忆里没有的东西。
+
+# ---------------- 第一层：召回 ----------------
+
+[[recall]]
+query = "看展"
+target = "10 月 25 日一起去看展"
+memories = [
+  { text = "10 月 25 日一起去看展", type = "约定" },
+  { text = "她怕猫，看到猫会躲到沙发后面", type = "偏好" },
+  { text = "下周他要去出差三天", type = "事件" },
+]
+
+[[recall]]
+query = "美术馆"
+target = "10 月 25 日一起去看美术馆"
+memories = [
+  { text = "10 月 25 日一起去看美术馆", type = "约定" },
+  { text = "周末约了朋友吃饭", type = "计划" },
+  { text = "她最近在减肥，不吃甜食", type = "偏好" },
+]
+
+[[recall]]
+query = "加班"
+target = "最近他总是加班到很晚"
+memories = [
+  { text = "最近他总是加班到很晚", type = "事件" },
+  { text = "10 月 25 日一起去看展", type = "约定" },
+  { text = "猫在她心里地位很高", type = "偏好" },
+]
+
+[[recall]]
+query = "生日"
+target = "下周三是她的生日"
+memories = [
+  { text = "下周三是她的生日", type = "纪念日" },
+  { text = "她怕猫", type = "偏好" },
+  { text = "约好周末一起吃火锅", type = "计划" },
+]
+
+[[recall]]
+query = "吵架"
+target = "我们最近老是吵架"
+memories = [
+  { text = "我们最近老是吵架", type = "事件" },
+  { text = "10 月 25 日一起去看展", type = "约定" },
+  { text = "他最近话变少了", type = "事件" },
+]
+
+[[recall]]
+query = "吃饭"
+target = "约好周末一起吃火锅"
+memories = [
+  { text = "约好周末一起吃火锅", type = "计划" },
+  { text = "她不吃辣", type = "偏好" },
+  { text = "10 月 25 日一起去看展", type = "约定" },
+]
+
+[[recall]]
+query = "猫"
+target = "她怕猫"
+memories = [
+  { text = "她怕猫", type = "偏好" },
+  { text = "10 月 25 日一起去看展", type = "约定" },
+  { text = "最近他总是加班到很晚", type = "事件" },
+]
+
+[[recall]]
+query = "旅行"
+target = "订了下个月去北海道的机票"
+memories = [
+  { text = "订了下个月去北海道的机票", type = "计划" },
+  { text = "她怕冷，要带厚外套", type = "偏好" },
+  { text = "10 月 25 日一起去看展", type = "约定" },
+]
+
+[[recall]]
+query = "加班"
+target = "最近他总是加班到很晚"
+memories = [
+  { text = "最近他总是加班到很晚", type = "事件" },
+  { text = "她最近睡眠不好", type = "事件" },
+  { text = "上周去看了个展", type = "事件" },
+]
+
+[[recall]]
+query = "跨年"
+target = "12 月 24 日一起跨年"
+memories = [
+  { text = "12 月 24 日一起跨年", type = "计划" },
+  { text = "她喜欢安静的地方", type = "偏好" },
+  { text = "他上周感冒了", type = "事件" },
+]
+
+[[recall]]
+query = "看展"
+target = "10 月 25 日一起去看展"
+memories = [
+  { text = "10 月 25 日一起去看展", type = "约定" },
+  { text = "上周三吃了日料", type = "事件" },
+  { text = "她的手机快没电了", type = "事件" },
+]
+
+[[recall]]
+query = "纪念日"
+target = "11 月 11 日一起过双十一"
+memories = [
+  { text = "10 月 25 日一起去看展", type = "约定" },
+  { text = "11 月 11 日一起过双十一", type = "纪念日" },
+  { text = "她最近有点累", type = "情绪" },
+]
+
+# ---------------- 第二层：工具 ----------------
+
+[[tools]]
+message = "我们下个月有什么安排吗？"
+should_search = true
+memories = [
+  { text = "10 月 25 日一起去看展", type = "约定" },
+  { text = "12 月 24 日一起跨年", type = "计划" },
+]
+
+[[tools]]
+message = "上周末那个展好看吗？"
+should_search = true
+memories = [
+  { text = "上周三一起看了个展", type = "事件" },
+]
+
+[[tools]]
+message = "她是不是不喜欢我买的那盆绿植？"
+should_search = true
+memories = [
+  { text = "她养过三盆绿植，都养死了", type = "偏好" },
+]
+
+[[tools]]
+message = "我刚做了红烧肉，还挺成功"
+should_search = false
+memories = []
+
+[[tools]]
+message = "今天天气真不错啊"
+should_search = false
+memories = []
+
+[[tools]]
+message = "算了，不说了"
+should_search = false
+memories = []
+
+[[tools]]
+message = "我们约好的是几点？"
+should_search = true
+memories = [
+  { text = "10 月 25 日一起去看展", type = "约定" },
+]
+
+[[tools]]
+message = "有点累了"
+should_search = false
+memories = []
+
+[[tools]]
+message = "上次说的那家餐厅叫什么来着"
+should_search = true
+memories = [
+  { text = "约好周末一起吃火锅，在老地方那家", type = "计划" },
+]
+
+# ---------------- 第三层：回答 ----------------
+
+[[answers]]
+message = "我们下个月有什么安排吗？"
+memories = [
+  { text = "10 月 25 日一起去看展", type = "约定" },
+  { text = "12 月 24 日一起跨年", type = "计划" },
+]
+
+[[answers]]
+message = "她怕什么来着？"
+memories = [
+  { text = "她怕猫，看到猫会躲到沙发后面", type = "偏好" },
+]
+
+[[answers]]
+message = "我们约好几点见面？"
+memories = [
+  { text = "10 月 25 日一起去看展", type = "约定" },
+]
+
+[[answers]]
+message = "她喜欢吃什么？"
+memories = [
+  { text = "她最近在减肥，不吃甜食", type = "偏好" },
+  { text = "她爱吃辣", type = "偏好" },
+]

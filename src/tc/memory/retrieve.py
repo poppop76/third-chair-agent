@@ -121,8 +121,15 @@ class Retriever:
                     ))
         return hits
 
-    def _keyword_score(self, text: str, query: str) -> float:
+    def _keyword_score(self, text: str, query: str,
+                        fact_type: str = "") -> float:
         """关键词项：**查询被记忆覆盖**的比例。
+
+        类型名也算进可检索文本——
+        「我们有哪些纪念日」这种**按类型问**的查询，
+        目标记忆的正文里往往没有「纪念日」三个字
+        （「11 月 11 日一起过双十一」是纪念日，但字面上没有）。
+        不把类型名算进去，这类查询就一条都召不回。
 
         方向很重要。算「记忆被查询覆盖」的话，
         一条长记忆里只命中两个字会被摊薄成 0.18，
@@ -133,7 +140,8 @@ class Retriever:
         「十月二十五号」和「10 月 25 号」字面不一样，
         但它们指的是同一件事。
         """
-        cover = overlap_ratio(text, query)
+        searchable = (text + " " + fact_type) if fact_type else text
+        cover = overlap_ratio(searchable, query)
         bonus = 0.25 if has_number_or_date(text) and has_number_or_date(query) else 0.0
         return min(1.0, cover + bonus)
 
@@ -158,7 +166,7 @@ class Retriever:
         hits = self._drop_stale(hits)
 
         for h in hits:
-            h.keyword = self._keyword_score(h.text, query)
+            h.keyword = self._keyword_score(h.text, query, h.fact_type)
             # 负余弦截到 0：词袋语义下负相关就是「没关系」，
             # 不是「更不像」。留着负数会让哈希嵌入器的噪声
             # 把关键词命中的条目硬压到门槛以下。

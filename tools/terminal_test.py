@@ -91,9 +91,27 @@ def make_test_root(base: Path) -> Path:
         shutil.rmtree(root, ignore_errors=True)
     root.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "config.toml", root / "config.toml")
+    # 嵌入模型按项目根解析，而这里换成了临时目录 ——
+    # 改成绝对路径，指向真实项目里那一份。
+    _abs_model(root / "config.toml", ROOT / "models" / "embedder")
     for d in ("memories", "state", "logs"):
         (root / d).mkdir(parents=True, exist_ok=True)
     return root
+
+
+def _abs_model(cfg_path: Path, model_dir: Path) -> None:
+    """把配置里的 model_path 改写成绝对路径。"""
+    try:
+        lines = cfg_path.read_text(encoding="utf-8").splitlines()
+        out = []
+        for ln in lines:
+            if ln.strip().startswith("model_path"):
+                out.append(f'model_path = "{model_dir.as_posix()}"')
+            else:
+                out.append(ln)
+        cfg_path.write_text("\n".join(out) + "\n", encoding="utf-8")
+    except Exception as e:
+        print(f"[warn] 没能改写 model_path：{e}")
 
 
 def resolve_key_for_child() -> str:
