@@ -3642,7 +3642,8 @@ def build(b):
 
 
 
-            ["proactive（gate / compose / pool）", "4.9", "~已实现（调度线程未接）", "门控用例"],
+            ["proactive（gate / compose / scheduler）", "4.9", "~已实现",
+             "门控用例 + 4.9.5 审稿用例 + 调度器用例"],
 
 
 
@@ -3666,7 +3667,7 @@ def build(b):
 
 
 
-            ["plugin（facade / provider / storage / results）", "第 12 章",
+            ["plugin（facade / provider / storage / results / mention）", "第 12 章",
 
 
 
