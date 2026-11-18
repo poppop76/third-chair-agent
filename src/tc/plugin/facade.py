@@ -35,6 +35,7 @@ from ..memory.gate import REJECT, decide_scope
 from ..memory.scope import make_context
 from ..memory.store import MemoryItem
 from ..mediation.pipeline import translate_session
+from ..personality import ALL as PERSONAS, get as get_personality
 from ..memory.carry import (
     DELIVERED, KIND_RELAY, PENDING, Carry, relay_leak_ratio,
 )
@@ -178,7 +179,8 @@ class ThirdChair:
             store=self.storage, retriever=self.storage, client=self.client,
             output=self.output, span_log=span_log, clock=self.clock,
             judge=self.judge, critic=self.critic, decider=self.decider,
-            reply_system=reply_system or REPLY_SYSTEM)
+            reply_system=reply_system or REPLY_SYSTEM,
+            persona_of=self._persona_of)
         self.translator = Translator(self.client)
         self.composer = Composer(self.client)
         self.relay_writer = RelayWriter(self.client)
@@ -191,6 +193,42 @@ class ThirdChair:
         self._mediation_api: MediationAPI | None = None
         self._proactive_api: ProactiveAPI | None = None
         self._carry_api: CarryAPI | None = None
+
+    # ---------- 性格 ----------
+
+    def _persona_of(self, user: str):
+        """取某个用户当前的性格。编排层按请求调用它。"""
+        try:
+            st = self.states.load(user)
+        except Exception:
+            return None
+        return get_personality(st.persona)
+
+    @property
+    def persona(self):
+        """当前用户的性格。"""
+        p = self._persona_of(self.user)
+        return p or get_personality("default")
+
+    def set_persona(self, key: str, *, user: str | None = None) -> object:
+        """切换性格。
+
+        认不出的 key 直接报错——静默退回默认会让人以为切了其实没切。
+        """
+        u = user or self.user
+        p = get_personality(key)
+        if p is None:
+            raise KeyError(f"没有这个性格：{key!r}"
+                           f"（可用：{'、'.join(x.key for x in PERSONAS)}）")
+        st = self.states.load(u)
+        st.persona = p.key
+        self.states.save(st)
+        return p
+
+    @staticmethod
+    def list_personas() -> tuple:
+        """全部可选性格。"""
+        return PERSONAS
 
     # ---------- 装配辅助 ----------
 

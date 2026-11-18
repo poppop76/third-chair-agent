@@ -46,6 +46,7 @@ COMMANDS = [
     Command("/moderate", "[join <短码>|submit <文本>|resume]", "调解会话"),
     Command("/quiet", "", "进入勿扰"),
     Command("/carry", "[send <文本>]", "转达账本：看 AI 替你带过什么 / 请求带一句"),
+    Command("/persona", "[<性格>]", "查看 / 切换 AI 的性格"),
 
     Command("/confirm", "<yes|no>", "确认或拒绝待写入的记忆"),
     Command("/f1|/f2|/f3", "", "对最近一条主动消息的反馈：舒服/一般/烦"),
@@ -111,6 +112,7 @@ class Repl:
             "/quiet": self._quiet,
             "/confirm": self._confirm,
             "/carry": self._carry,
+            "/persona": self._persona,
             "/f1": lambda a: self._feedback(1),
             "/f2": lambda a: self._feedback(2),
             "/f3": lambda a: self._feedback(3),
@@ -311,6 +313,30 @@ class Repl:
             self._say("（还没有）")
         for c in incoming:
             self._say(f"[{c.state}]：{c.text}   id={c.id}")
+        return 0
+
+    def _persona(self, arg: str = "") -> int:
+        """查看 / 切换性格。
+
+        /persona          列出全部性格与当前
+        /persona <key>    切换
+        """
+        arg = (arg or "").strip()
+        if not arg:
+            cur = self.chair.persona
+            self._say("可选性格：")
+            for p in self.chair.list_personas():
+                mark = "  <- 当前" if p.key == cur.key else ""
+                self._say(f"  {p.key:<18}{p.name:<8}{p.desc}{mark}")
+            self._say(f"当前：{cur.name}（{cur.desc}）")
+            self._say("切换：/persona <性格>")
+            return 0
+        try:
+            p = self.chair.set_persona(arg)
+        except KeyError as e:
+            self._say(f"参数错误：{e}")
+            return 1
+        self._say(f"性格已切换为「{p.name}」（{p.desc}）")
         return 0
 
     def _confirm(self, arg: str = "") -> int:

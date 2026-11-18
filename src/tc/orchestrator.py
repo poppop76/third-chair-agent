@@ -211,7 +211,8 @@ class Orchestrator:
                  output: OutputQueue, span_log=None, clock=None,
                  reply_system: str = REPLY_SYSTEM,
                  judge: Judge | None = None, critic: Critic | None = None,
-                 decider: MemoryDecider | None = None) -> None:
+                 decider: MemoryDecider | None = None,
+                 persona_of=None) -> None:
         self.store = store
         self.retriever = retriever
         self.client = client
@@ -219,6 +220,9 @@ class Orchestrator:
         self.span_log = span_log
         self.clock = clock
         self.reply_system = reply_system
+        # 性格解析器：按用户取当前性格。
+        # 编排层不自己读状态文件——状态由上层管，这里只拿结果。
+        self.persona_of = persona_of
         self.judge = judge or Judge(client)
         self.critic = critic or Critic(client)
         self.decider = decider or MemoryDecider(client)
@@ -317,8 +321,21 @@ class Orchestrator:
         tools = memory_tools(self.retriever, store=self.store)
         loop = AgentLoop(self.client)
 
+        # 性格：措辞注入提示词，行为参数改写 schema 的句数上限。
+        system = self.reply_system
+        schema = REPLY_SCHEMA
+        persona = None
+        if self.persona_of is not None:
+            try:
+                persona = self.persona_of(ctx.user)
+            except Exception:
+                persona = None
+        if persona is not None:
+            system = persona.apply_to_prompt(self.reply_system)
+            schema = persona.apply_to_schema(REPLY_SCHEMA)
+
         msgs: list[dict[str, Any]] = [
-            {"role": "system", "content": self.reply_system},
+            {"role": "system", "content": system},
         ]
         for h in (history or [])[-6:]:
             msgs.append({"role": h.get("role", "user"),
@@ -326,7 +343,7 @@ class Orchestrator:
         msgs.append({"role": "user", "content": message})
 
         result = loop.run(
-            msgs, tools=tools, ctx=ctx, submit_schema=REPLY_SCHEMA,
+            msgs, tools=tools, ctx=ctx, submit_schema=schema,
             purpose="chat", temperature=0.35,
             budget=LoopBudget(max_turns=4, max_tool_calls=6,
                               deadline_s=60.0, max_tokens=1500),

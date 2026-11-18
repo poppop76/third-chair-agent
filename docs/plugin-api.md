@@ -123,6 +123,9 @@ reply = await chair.chat("今天做了红烧肉")
 | `chair.memory.*` | 记忆能力 | 见 4.3 |
 | `chair.mediation.*` | 调解会话 | 见 4.4 |
 | `chair.proactive.*` | 门控主动消息 | 见 4.5 |
+| `chair.persona` | 当前用户的性格 | 返回 `Personality` |
+| `chair.set_persona(key, *, user=None)` | 切换性格 | 认不出的 key 抛 `KeyError` |
+| `chair.list_personas()` | 全部可选性格 | 返回元组 |
 | `chair.drain()` | 取走引擎排队的输出块 | 队列有界（只留最近 32 块），长驻进程不会因为它涨内存 |
 | `chair.sync()` | 重建派生索引 | 文件后端才需要 |
 | `chair.close()` | 释放资源 | 建议用 `with` 或 `async with` |
@@ -188,6 +191,41 @@ chair.observe("在吗")                              # None —— 不该插话
 
 命令面故意很窄：误触发一次「记一下」就把闲聊写进记忆了。
 
+### 4.2c 性格 `chair.persona`
+
+AI 的说话方式可以按用户口味切。宿主项目里可以直接切，
+也可以把它接到自己的设置页上。
+
+```python
+chair.list_personas()            # 全部预设
+chair.persona                   # 当前性格
+chair.set_persona("playful")    # 切；认不出的 key 抛 KeyError
+chair.set_persona("restrained", user="B")   # 按用户分别记
+```
+
+**性格是行为，不只是措辞。**每个预设同时改四样东西：
+
+| 维度 | 落在哪里 |
+|---|---|
+| 措辞与口吻 | 系统提示（`apply_to_prompt`） |
+| 回复句数上限 | submit 工具的 schema 字段描述（`apply_to_schema`） |
+| 能否追问 / 用不用 emoji | 系统提示 |
+| 主动消息的活跃度 | 门控的分量计算（`proactive_mult`） |
+
+只改措辞不改行为的性格开关是假的——
+「温软」和「温软·直」如果只差用词，回复几乎一样，用户会直接把这功能关掉。
+
+**按用户存。**性格写进状态存储（`state/users/<用户>.json` 的 `persona` 字段），
+进程重启还在，A 和 B 可以是不同性格。
+
+**认不出的 key 抛 `KeyError`，不静默退回默认。**
+静默退回是最阴的一种 bug：用户以为切了，其实没切，
+然后得出「性格开关没用」的错误结论。
+
+宿主如果想加自己的性格，直接改 `src/tc/personality.py` 里的 `ALL` 元组，
+或者用 `with_persona(base, **kw)` 派生一个。
+新增预设时记得同时给 `max_sentences` / `ask_followup` / `emoji` / `proactive_mult` 定值——
+只写 `tone` 的话，这个性格和 `default` 几乎没区别。
 ### 4.3 记忆 `chair.memory`
 
 | 方法 | 说明 |
@@ -457,7 +495,7 @@ st     = await chair.proactive.state("A")
 ## 11. 验证
 
 ```bash
-# 147 个单元测试（含插件层的嵌入契约、隔离、硬门）
+# 246 个单元测试（含插件层的嵌入契约、隔离、硬门、性格注入）
 python -m unittest discover -s tests -t tests
 
 # 端到端：真起进程、真的敲命令（对着真实模型）

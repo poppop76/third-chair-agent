@@ -57,6 +57,8 @@ class UserState:
     last_outbound_at: str | None = None
     last_chat_at: str | None = None
     quiet_until: str | None = None
+    # 当前性格（personality.py 的 key）。默认 default = 产品本来的样子。
+    persona: str = "default"
     sent_keys: list[str] = field(default_factory=list)
     sent_times: list[str] = field(default_factory=list)
     feedback: dict = field(default_factory=lambda: {"comfortable": 0, "neutral": 0,
@@ -79,6 +81,7 @@ class UserState:
             last_outbound_at=d.get("last_outbound_at"),
             last_chat_at=d.get("last_chat_at"),
             quiet_until=d.get("quiet_until"),
+            persona=str(d.get("persona") or "default"),
             sent_keys=list(d.get("sent_keys", [])),
             sent_times=list(d.get("sent_times", [])),
             feedback=dict(d.get("feedback", {"comfortable": 0, "neutral": 0,
@@ -144,7 +147,10 @@ class ProactiveGate:
             # 没有日期，现算会得到最低档，分量永远过不了门槛，
             # 结果是转达**送不出去**。
             best = max(float(c.get("urgency", 0.0)) for c in cand)
-            st.pending_weight = min(100.0, round(best * 100.0, 2))
+            # 性格影响主动消息的活跃度：话多的人设更主动，克制的人设更安静。
+            # 这不是装饰——它是「主动消息打扰率」这个指标的调节阀。
+            mult = self._persona_mult(st)
+            st.pending_weight = min(100.0, round(best * 100.0 * mult, 2))
         else:
             st.pending_weight = 0.0
 
@@ -155,6 +161,16 @@ class ProactiveGate:
         if hours_since is not None and hours_since > 24:
             days = int(hours_since // 24)
             st.threshold = max(p.min_threshold, st.threshold - p.idle_decay_per_day * days)
+
+    @staticmethod
+    def _persona_mult(st: UserState) -> float:
+        """性格的主动消息频率倍率。认不出的性格按 1.0 处理。"""
+        try:
+            from ..personality import get as _get_persona
+            p = _get_persona(st.persona)
+            return float(p.proactive_mult) if p else 1.0
+        except Exception:
+            return 1.0
 
     def urgency_of(self, text: str, now: datetime) -> float:
         """一条共同记忆有多该被想起。
