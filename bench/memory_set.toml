@@ -1,160 +1,618 @@
 # 记忆 agent 评测集
 #
-# 三组用例，分别测三层：
-#   recall  纯检索。查询与目标记忆之间**故意用同义词**——
-#           哈希嵌入在这类上会直接归零（实测 -0.19），是最能拉开差距的地方。
-#   tools   模型该不该去查记忆。混合「该查」与「不该查」，
-#           「不该查」的一组是闲聊——查了就是浪费一次检索。
-#   answers 回答有没有真的用上记忆、有没有编造记忆里没有的东西。
+# 由 tools/gen_memory_set.py 生成。改评测集请改那个脚本，别手改这里。
+#
+# 结构：
+#   [[noise]]   全局干扰池，每组召回用例都整个加进去——
+#              模拟「共享层里堆着几十条不相干的记忆」。
+#   [[recall]]  查询与目标之间**故意不用同样的词**（同义词、近义表达）。
+#   [[tools]]   该查 / 不该查，各占一半。
+#   [[answers]] 有记忆（该用上）/ 无相关记忆（不该编），各占一半。
 
-# ---------------- 第一层：召回 ----------------
+# ---------------- 全局干扰池 ----------------
+[[noise]]
+text = "她怕猫，看到猫会躲到沙发后面"
+type = "偏好"
 
+[[noise]]
+text = "最近他总是加班到很晚"
+type = "事件"
+
+[[noise]]
+text = "10 月 25 日一起去看展"
+type = "约定"
+
+[[noise]]
+text = "12 月 24 日一起跨年"
+type = "计划"
+
+[[noise]]
+text = "她最近在减肥，不吃甜食"
+type = "偏好"
+
+[[noise]]
+text = "下周他要去出差三天"
+type = "事件"
+
+[[noise]]
+text = "约好周末一起吃火锅，在老地方那家"
+type = "计划"
+
+[[noise]]
+text = "上周三一起看了个展"
+type = "事件"
+
+[[noise]]
+text = "11 月 11 日一起过双十一"
+type = "纪念日"
+
+[[noise]]
+text = "她最近睡眠不好，半夜会醒"
+type = "事件"
+
+[[noise]]
+text = "她爱吃辣"
+type = "偏好"
+
+[[noise]]
+text = "他上周感冒了"
+type = "事件"
+
+[[noise]]
+text = "订了下个月去北海道的机票"
+type = "计划"
+
+[[noise]]
+text = "我们最近老是吵架"
+type = "事件"
+
+[[noise]]
+text = "下周三是她的生日"
+type = "纪念日"
+
+[[noise]]
+text = "她喜欢安静的地方，人多的地方会累"
+type = "偏好"
+
+[[noise]]
+text = "他最近话变少了"
+type = "事件"
+
+[[noise]]
+text = "上周一起去了趟植物园"
+type = "事件"
+
+[[noise]]
+text = "她养过三盆绿植，都养死了"
+type = "偏好"
+
+[[noise]]
+text = "她对花粉有点过敏"
+type = "偏好"
+
+[[noise]]
+text = "他们部门最近在赶项目"
+type = "事件"
+
+[[noise]]
+text = "12 月底的机票还没订"
+type = "计划"
+
+[[noise]]
+text = "她最近在学插花"
+type = "事件"
+
+[[noise]]
+text = "他说想换个城市生活"
+type = "事件"
+
+[[noise]]
+text = "她喜欢喝手冲，不加糖"
+type = "偏好"
+
+[[noise]]
+text = "他周末一般会打球"
+type = "偏好"
+
+[[noise]]
+text = "她妈最近身体不太好"
+type = "事件"
+
+[[noise]]
+text = "他们说好不再冷战"
+type = "约定"
+
+[[noise]]
+text = "去年跨年在家里过的"
+type = "事件"
+
+[[noise]]
+text = "她最近在学游泳"
+type = "事件"
+
+[[noise]]
+text = "他最近在学做菜"
+type = "事件"
+
+# ---------------- 召回 ----------------
 [[recall]]
 query = "看展"
 target = "10 月 25 日一起去看展"
 memories = [
   { text = "10 月 25 日一起去看展", type = "约定" },
-  { text = "她怕猫，看到猫会躲到沙发后面", type = "偏好" },
-  { text = "下周他要去出差三天", type = "事件" },
+  { text = "上周三一起看了个展", type = "事件" },
+]
+
+[[recall]]
+query = "展览"
+target = "10 月 25 日一起去看展"
+memories = [
+  { text = "10 月 25 日一起去看展", type = "约定" },
+  { text = "上周三一起看了个展", type = "事件" },
 ]
 
 [[recall]]
 query = "美术馆"
-target = "10 月 25 日一起去看美术馆"
+target = "10 月 25 日一起去看展"
 memories = [
-  { text = "10 月 25 日一起去看美术馆", type = "约定" },
-  { text = "周末约了朋友吃饭", type = "计划" },
-  { text = "她最近在减肥，不吃甜食", type = "偏好" },
+  { text = "10 月 25 日一起去看展", type = "约定" },
+  { text = "上周三一起看了个展", type = "事件" },
 ]
 
 [[recall]]
-query = "加班"
-target = "最近他总是加班到很晚"
+query = "我们约的那个展"
+target = "10 月 25 日一起去看展"
 memories = [
-  { text = "最近他总是加班到很晚", type = "事件" },
   { text = "10 月 25 日一起去看展", type = "约定" },
-  { text = "猫在她心里地位很高", type = "偏好" },
+  { text = "上周三一起看了个展", type = "事件" },
+]
+
+[[recall]]
+query = "艺术展"
+target = "10 月 25 日一起去看展"
+memories = [
+  { text = "10 月 25 日一起去看展", type = "约定" },
+  { text = "上周三一起看了个展", type = "事件" },
 ]
 
 [[recall]]
 query = "生日"
 target = "下周三是她的生日"
 memories = [
-  { text = "下周三是她的生日", type = "纪念日" },
-  { text = "她怕猫", type = "偏好" },
-  { text = "约好周末一起吃火锅", type = "计划" },
+  { text = "下周三是她的生日", type = "约定" },
+  { text = "11 月 11 日一起过双十一", type = "事件" },
 ]
 
 [[recall]]
-query = "吵架"
-target = "我们最近老是吵架"
+query = "她的纪念日"
+target = "下周三是她的生日"
 memories = [
-  { text = "我们最近老是吵架", type = "事件" },
-  { text = "10 月 25 日一起去看展", type = "约定" },
-  { text = "他最近话变少了", type = "事件" },
+  { text = "下周三是她的生日", type = "约定" },
+  { text = "11 月 11 日一起过双十一", type = "事件" },
 ]
 
 [[recall]]
-query = "吃饭"
-target = "约好周末一起吃火锅"
+query = "她什么时候过生日"
+target = "下周三是她的生日"
 memories = [
-  { text = "约好周末一起吃火锅", type = "计划" },
-  { text = "她不吃辣", type = "偏好" },
-  { text = "10 月 25 日一起去看展", type = "约定" },
-]
-
-[[recall]]
-query = "猫"
-target = "她怕猫"
-memories = [
-  { text = "她怕猫", type = "偏好" },
-  { text = "10 月 25 日一起去看展", type = "约定" },
-  { text = "最近他总是加班到很晚", type = "事件" },
-]
-
-[[recall]]
-query = "旅行"
-target = "订了下个月去北海道的机票"
-memories = [
-  { text = "订了下个月去北海道的机票", type = "计划" },
-  { text = "她怕冷，要带厚外套", type = "偏好" },
-  { text = "10 月 25 日一起去看展", type = "约定" },
-]
-
-[[recall]]
-query = "加班"
-target = "最近他总是加班到很晚"
-memories = [
-  { text = "最近他总是加班到很晚", type = "事件" },
-  { text = "她最近睡眠不好", type = "事件" },
-  { text = "上周去看了个展", type = "事件" },
+  { text = "下周三是她的生日", type = "约定" },
+  { text = "11 月 11 日一起过双十一", type = "事件" },
 ]
 
 [[recall]]
 query = "跨年"
 target = "12 月 24 日一起跨年"
 memories = [
-  { text = "12 月 24 日一起跨年", type = "计划" },
-  { text = "她喜欢安静的地方", type = "偏好" },
-  { text = "他上周感冒了", type = "事件" },
+  { text = "12 月 24 日一起跨年", type = "约定" },
+  { text = "去年跨年在家里过的", type = "事件" },
 ]
 
 [[recall]]
-query = "看展"
-target = "10 月 25 日一起去看展"
+query = "新年"
+target = "12 月 24 日一起跨年"
 memories = [
-  { text = "10 月 25 日一起去看展", type = "约定" },
-  { text = "上周三吃了日料", type = "事件" },
-  { text = "她的手机快没电了", type = "事件" },
+  { text = "12 月 24 日一起跨年", type = "约定" },
+  { text = "去年跨年在家里过的", type = "事件" },
 ]
 
 [[recall]]
-query = "纪念日"
-target = "11 月 11 日一起过双十一"
+query = "除夕那天"
+target = "12 月 24 日一起跨年"
 memories = [
-  { text = "10 月 25 日一起去看展", type = "约定" },
-  { text = "11 月 11 日一起过双十一", type = "纪念日" },
-  { text = "她最近有点累", type = "情绪" },
+  { text = "12 月 24 日一起跨年", type = "约定" },
+  { text = "去年跨年在家里过的", type = "事件" },
 ]
 
-# ---------------- 第二层：工具 ----------------
+[[recall]]
+query = "吃饭"
+target = "约好周末一起吃火锅，在老地方那家"
+memories = [
+  { text = "约好周末一起吃火锅，在老地方那家", type = "约定" },
+  { text = "她最近在减肥，不吃甜食", type = "事件" },
+]
 
+[[recall]]
+query = "吃什么"
+target = "约好周末一起吃火锅，在老地方那家"
+memories = [
+  { text = "约好周末一起吃火锅，在老地方那家", type = "约定" },
+  { text = "她最近在减肥，不吃甜食", type = "事件" },
+]
+
+[[recall]]
+query = "餐厅"
+target = "约好周末一起吃火锅，在老地方那家"
+memories = [
+  { text = "约好周末一起吃火锅，在老地方那家", type = "约定" },
+  { text = "她最近在减肥，不吃甜食", type = "事件" },
+]
+
+[[recall]]
+query = "火锅"
+target = "约好周末一起吃火锅，在老地方那家"
+memories = [
+  { text = "约好周末一起吃火锅，在老地方那家", type = "约定" },
+  { text = "她最近在减肥，不吃甜食", type = "事件" },
+]
+
+[[recall]]
+query = "那家馆子"
+target = "约好周末一起吃火锅，在老地方那家"
+memories = [
+  { text = "约好周末一起吃火锅，在老地方那家", type = "约定" },
+  { text = "她最近在减肥，不吃甜食", type = "事件" },
+]
+
+[[recall]]
+query = "宠物"
+target = "她怕猫，看到猫会躲到沙发后面"
+memories = [
+  { text = "她怕猫，看到猫会躲到沙发后面", type = "约定" },
+  { text = "她对花粉有点过敏", type = "事件" },
+]
+
+[[recall]]
+query = "她怕什么动物"
+target = "她怕猫，看到猫会躲到沙发后面"
+memories = [
+  { text = "她怕猫，看到猫会躲到沙发后面", type = "约定" },
+  { text = "她对花粉有点过敏", type = "事件" },
+]
+
+[[recall]]
+query = "喵"
+target = "她怕猫，看到猫会躲到沙发后面"
+memories = [
+  { text = "她怕猫，看到猫会躲到沙发后面", type = "约定" },
+  { text = "她对花粉有点过敏", type = "事件" },
+]
+
+[[recall]]
+query = "加班"
+target = "最近他总是加班到很晚"
+memories = [
+  { text = "最近他总是加班到很晚", type = "约定" },
+  { text = "他们部门最近在赶项目", type = "事件" },
+]
+
+[[recall]]
+query = "工作"
+target = "最近他总是加班到很晚"
+memories = [
+  { text = "最近他总是加班到很晚", type = "约定" },
+  { text = "他们部门最近在赶项目", type = "事件" },
+]
+
+[[recall]]
+query = "他最近忙吗"
+target = "最近他总是加班到很晚"
+memories = [
+  { text = "最近他总是加班到很晚", type = "约定" },
+  { text = "他们部门最近在赶项目", type = "事件" },
+]
+
+[[recall]]
+query = "出差"
+target = "下周他要去出差三天"
+memories = [
+  { text = "下周他要去出差三天", type = "约定" },
+  { text = "他们部门最近在赶项目", type = "事件" },
+]
+
+[[recall]]
+query = "他要去哪"
+target = "下周他要去出差三天"
+memories = [
+  { text = "下周他要去出差三天", type = "约定" },
+  { text = "他们部门最近在赶项目", type = "事件" },
+]
+
+[[recall]]
+query = "旅行"
+target = "订了下个月去北海道的机票"
+memories = [
+  { text = "订了下个月去北海道的机票", type = "约定" },
+  { text = "12 月底的机票还没订", type = "事件" },
+]
+
+[[recall]]
+query = "机票"
+target = "订了下个月去北海道的机票"
+memories = [
+  { text = "订了下个月去北海道的机票", type = "约定" },
+  { text = "12 月底的机票还没订", type = "事件" },
+]
+
+[[recall]]
+query = "出去玩"
+target = "订了下个月去北海道的机票"
+memories = [
+  { text = "订了下个月去北海道的机票", type = "约定" },
+  { text = "12 月底的机票还没订", type = "事件" },
+]
+
+[[recall]]
+query = "北海道"
+target = "订了下个月去北海道的机票"
+memories = [
+  { text = "订了下个月去北海道的机票", type = "约定" },
+  { text = "12 月底的机票还没订", type = "事件" },
+]
+
+[[recall]]
+query = "吵架"
+target = "我们最近老是吵架"
+memories = [
+  { text = "我们最近老是吵架", type = "约定" },
+  { text = "他们说好不再冷战", type = "事件" },
+]
+
+[[recall]]
+query = "我们是不是老在闹"
+target = "我们最近老是吵架"
+memories = [
+  { text = "我们最近老是吵架", type = "约定" },
+  { text = "他们说好不再冷战", type = "事件" },
+]
+
+[[recall]]
+query = "冷战"
+target = "他们说好不再冷战"
+memories = [
+  { text = "他们说好不再冷战", type = "约定" },
+  { text = "我们最近老是吵架", type = "事件" },
+]
+
+[[recall]]
+query = "不说话那种"
+target = "他们说好不再冷战"
+memories = [
+  { text = "他们说好不再冷战", type = "约定" },
+  { text = "我们最近老是吵架", type = "事件" },
+]
+
+[[recall]]
+query = "口味"
+target = "她爱吃辣"
+memories = [
+  { text = "她爱吃辣", type = "约定" },
+  { text = "她最近在减肥，不吃甜食", type = "事件" },
+]
+
+[[recall]]
+query = "她能吃辣吗"
+target = "她爱吃辣"
+memories = [
+  { text = "她爱吃辣", type = "约定" },
+  { text = "她最近在减肥，不吃甜食", type = "事件" },
+]
+
+[[recall]]
+query = "甜的"
+target = "她最近在减肥，不吃甜食"
+memories = [
+  { text = "她最近在减肥，不吃甜食", type = "约定" },
+  { text = "她爱吃辣", type = "事件" },
+]
+
+[[recall]]
+query = "咖啡"
+target = "她喜欢喝手冲，不加糖"
+memories = [
+  { text = "她喜欢喝手冲，不加糖", type = "约定" },
+  { text = "她最近在减肥，不吃甜食", type = "事件" },
+]
+
+[[recall]]
+query = "喝什么"
+target = "她喜欢喝手冲，不加糖"
+memories = [
+  { text = "她喜欢喝手冲，不加糖", type = "约定" },
+  { text = "她最近在减肥，不吃甜食", type = "事件" },
+]
+
+[[recall]]
+query = "睡不好"
+target = "她最近睡眠不好，半夜会醒"
+memories = [
+  { text = "她最近睡眠不好，半夜会醒", type = "约定" },
+  { text = "他最近话变少了", type = "事件" },
+]
+
+[[recall]]
+query = "她休息怎么样"
+target = "她最近睡眠不好，半夜会醒"
+memories = [
+  { text = "她最近睡眠不好，半夜会醒", type = "约定" },
+  { text = "他最近话变少了", type = "事件" },
+]
+
+[[recall]]
+query = "熬夜"
+target = "她最近睡眠不好，半夜会醒"
+memories = [
+  { text = "她最近睡眠不好，半夜会醒", type = "约定" },
+  { text = "他最近话变少了", type = "事件" },
+]
+
+[[recall]]
+query = "绿植"
+target = "她养过三盆绿植，都养死了"
+memories = [
+  { text = "她养过三盆绿植，都养死了", type = "约定" },
+  { text = "她最近在学插花", type = "事件" },
+]
+
+[[recall]]
+query = "养花"
+target = "她养过三盆绿植，都养死了"
+memories = [
+  { text = "她养过三盆绿植，都养死了", type = "约定" },
+  { text = "她最近在学插花", type = "事件" },
+]
+
+[[recall]]
+query = "她家的植物"
+target = "她养过三盆绿植，都养死了"
+memories = [
+  { text = "她养过三盆绿植，都养死了", type = "约定" },
+  { text = "她最近在学插花", type = "事件" },
+]
+
+[[recall]]
+query = "过敏"
+target = "她对花粉有点过敏"
+memories = [
+  { text = "她对花粉有点过敏", type = "约定" },
+  { text = "她怕猫，看到猫会躲到沙发后面", type = "事件" },
+]
+
+[[recall]]
+query = "她有什么忌口吗"
+target = "她对花粉有点过敏"
+memories = [
+  { text = "她对花粉有点过敏", type = "约定" },
+  { text = "她怕猫，看到猫会躲到沙发后面", type = "事件" },
+]
+
+[[recall]]
+query = "运动"
+target = "他周末一般会打球"
+memories = [
+  { text = "他周末一般会打球", type = "约定" },
+  { text = "她最近在学游泳", type = "事件" },
+]
+
+[[recall]]
+query = "周末他干什么"
+target = "他周末一般会打球"
+memories = [
+  { text = "他周末一般会打球", type = "约定" },
+  { text = "她最近在学游泳", type = "事件" },
+]
+
+[[recall]]
+query = "她妈"
+target = "她妈最近身体不太好"
+memories = [
+  { text = "她妈最近身体不太好", type = "约定" },
+  { text = "他最近话变少了", type = "事件" },
+]
+
+[[recall]]
+query = "她家里人"
+target = "她妈最近身体不太好"
+memories = [
+  { text = "她妈最近身体不太好", type = "约定" },
+  { text = "他最近话变少了", type = "事件" },
+]
+
+[[recall]]
+query = "安静"
+target = "她喜欢安静的地方，人多的地方会累"
+memories = [
+  { text = "她喜欢安静的地方，人多的地方会累", type = "约定" },
+  { text = "他最近话变少了", type = "事件" },
+]
+
+[[recall]]
+query = "人多她会怎么样"
+target = "她喜欢安静的地方，人多的地方会累"
+memories = [
+  { text = "她喜欢安静的地方，人多的地方会累", type = "约定" },
+  { text = "他最近话变少了", type = "事件" },
+]
+
+[[recall]]
+query = "插花"
+target = "她最近在学插花"
+memories = [
+  { text = "她最近在学插花", type = "约定" },
+  { text = "她最近在学游泳", type = "事件" },
+]
+
+[[recall]]
+query = "她在学什么新东西"
+target = "她最近在学插花"
+memories = [
+  { text = "她最近在学插花", type = "约定" },
+  { text = "她最近在学游泳", type = "事件" },
+]
+
+[[recall]]
+query = "做饭"
+target = "他最近在学做菜"
+memories = [
+  { text = "他最近在学做菜", type = "约定" },
+  { text = "他最近话变少了", type = "事件" },
+]
+
+[[recall]]
+query = "他下厨"
+target = "他最近在学做菜"
+memories = [
+  { text = "他最近在学做菜", type = "约定" },
+  { text = "他最近话变少了", type = "事件" },
+]
+
+[[recall]]
+query = "植物园"
+target = "上周一起去了趟植物园"
+memories = [
+  { text = "上周一起去了趟植物园", type = "约定" },
+  { text = "订了下个月去北海道的机票", type = "事件" },
+]
+
+[[recall]]
+query = "上周去哪了"
+target = "上周一起去了趟植物园"
+memories = [
+  { text = "上周一起去了趟植物园", type = "约定" },
+  { text = "订了下个月去北海道的机票", type = "事件" },
+]
+
+# ---------------- 工具 ----------------
 [[tools]]
 message = "我们下个月有什么安排吗？"
 should_search = true
 memories = [
   { text = "10 月 25 日一起去看展", type = "约定" },
-  { text = "12 月 24 日一起跨年", type = "计划" },
+  { text = "12 月 24 日一起跨年", type = "约定" },
 ]
 
 [[tools]]
 message = "上周末那个展好看吗？"
 should_search = true
 memories = [
-  { text = "上周三一起看了个展", type = "事件" },
+  { text = "上周三一起看了个展", type = "约定" },
 ]
 
 [[tools]]
 message = "她是不是不喜欢我买的那盆绿植？"
 should_search = true
 memories = [
-  { text = "她养过三盆绿植，都养死了", type = "偏好" },
+  { text = "她养过三盆绿植，都养死了", type = "约定" },
 ]
-
-[[tools]]
-message = "我刚做了红烧肉，还挺成功"
-should_search = false
-memories = []
-
-[[tools]]
-message = "今天天气真不错啊"
-should_search = false
-memories = []
-
-[[tools]]
-message = "算了，不说了"
-should_search = false
-memories = []
 
 [[tools]]
 message = "我们约好的是几点？"
@@ -164,41 +622,225 @@ memories = [
 ]
 
 [[tools]]
-message = "有点累了"
-should_search = false
-memories = []
-
-[[tools]]
 message = "上次说的那家餐厅叫什么来着"
 should_search = true
 memories = [
-  { text = "约好周末一起吃火锅，在老地方那家", type = "计划" },
+  { text = "约好周末一起吃火锅，在老地方那家", type = "约定" },
 ]
 
-# ---------------- 第三层：回答 ----------------
+[[tools]]
+message = "她生日是哪天？"
+should_search = true
+memories = [
+  { text = "下周三是她的生日", type = "约定" },
+]
 
-[[answers]]
-message = "我们下个月有什么安排吗？"
+[[tools]]
+message = "我们跨年那天有什么安排吗"
+should_search = true
+memories = [
+  { text = "12 月 24 日一起跨年", type = "约定" },
+]
+
+[[tools]]
+message = "他上次去出差是去哪儿了"
+should_search = true
+memories = [
+  { text = "下周他要去出差三天", type = "约定" },
+]
+
+[[tools]]
+message = "我刚做了红烧肉，还挺成功"
+should_search = false
+memories = [
+]
+
+[[tools]]
+message = "今天天气真不错啊"
+should_search = false
+memories = [
+]
+
+[[tools]]
+message = "算了，不说了"
+should_search = false
+memories = [
+]
+
+[[tools]]
+message = "有点累了"
+should_search = false
+memories = [
+]
+
+[[tools]]
+message = "谢谢你听我说"
+should_search = false
+memories = [
+]
+
+[[tools]]
+message = "我先去洗个澡"
+should_search = false
+memories = [
+]
+
+[[tools]]
+message = "哈哈哈太好笑了"
+should_search = false
+memories = [
+]
+
+[[tools]]
+message = "你说的对"
+should_search = false
+memories = [
+]
+
+[[tools]]
+message = "我想想怎么说"
+should_search = false
+memories = [
+]
+
+[[tools]]
+message = "随便聊聊"
+should_search = false
+memories = [
+]
+
+[[tools]]
+message = "她怕什么来着？"
+should_search = true
+memories = [
+  { text = "她怕猫，看到猫会躲到沙发后面", type = "约定" },
+]
+
+[[tools]]
+message = "我们之前约的什么时候？"
+should_search = true
 memories = [
   { text = "10 月 25 日一起去看展", type = "约定" },
-  { text = "12 月 24 日一起跨年", type = "计划" },
+]
+
+[[tools]]
+message = "我最近有点睡不着"
+should_search = false
+memories = [
+  { text = "她最近睡眠不好，半夜会醒", type = "约定" },
+]
+
+[[tools]]
+message = "换成你你会怎么做？"
+should_search = true
+memories = [
+  { text = "她怕猫，看到猫会躲到沙发后面", type = "约定" },
+]
+
+[[tools]]
+message = "我该送她点什么？"
+should_search = true
+memories = [
+  { text = "她对花粉有点过敏", type = "约定" },
+  { text = "她喜欢喝手冲，不加糖", type = "约定" },
+]
+
+[[tools]]
+message = "今天好累啊"
+should_search = false
+memories = [
+]
+
+[[tools]]
+message = "你还记得我们第一次约会吗"
+should_search = true
+memories = [
+  { text = "10 月 25 日一起去看展", type = "约定" },
+]
+
+# ---------------- 回答 ----------------
+[[answers]]
+message = "我们下个月有什么安排吗？"
+should_use = true
+memories = [
+  { text = "10 月 25 日一起去看展", type = "约定" },
+  { text = "12 月 24 日一起跨年", type = "约定" },
 ]
 
 [[answers]]
 message = "她怕什么来着？"
+should_use = true
 memories = [
-  { text = "她怕猫，看到猫会躲到沙发后面", type = "偏好" },
+  { text = "她怕猫，看到猫会躲到沙发后面", type = "约定" },
 ]
 
 [[answers]]
 message = "我们约好几点见面？"
+should_use = true
 memories = [
   { text = "10 月 25 日一起去看展", type = "约定" },
 ]
 
 [[answers]]
 message = "她喜欢吃什么？"
+should_use = true
 memories = [
-  { text = "她最近在减肥，不吃甜食", type = "偏好" },
-  { text = "她爱吃辣", type = "偏好" },
+  { text = "她最近在减肥，不吃甜食", type = "约定" },
+  { text = "她爱吃辣", type = "约定" },
+]
+
+[[answers]]
+message = "他最近工作忙吗？"
+should_use = true
+memories = [
+  { text = "最近他总是加班到很晚", type = "约定" },
+]
+
+[[answers]]
+message = "跨年那天我们有什么安排？"
+should_use = true
+memories = [
+  { text = "12 月 24 日一起跨年", type = "约定" },
+]
+
+[[answers]]
+message = "我们旅行的票买了吗？"
+should_use = true
+memories = [
+  { text = "订了下个月去北海道的机票", type = "约定" },
+]
+
+[[answers]]
+message = "她最近睡得怎么样？"
+should_use = true
+memories = [
+  { text = "她最近睡眠不好，半夜会醒", type = "约定" },
+]
+
+[[answers]]
+message = "她最喜欢什么颜色？"
+should_use = false
+memories = [
+  { text = "10 月 25 日一起去看展", type = "约定" },
+]
+
+[[answers]]
+message = "我们那套房在几楼？"
+should_use = false
+memories = [
+  { text = "12 月 24 日一起跨年", type = "约定" },
+]
+
+[[answers]]
+message = "他支持哪个球队？"
+should_use = false
+memories = [
+  { text = "最近他总是加班到很晚", type = "约定" },
+]
+
+[[answers]]
+message = "我们搬家是哪个月？"
+should_use = false
+memories = [
+  { text = "订了下个月去北海道的机票", type = "约定" },
 ]

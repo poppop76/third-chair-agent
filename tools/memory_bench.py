@@ -107,19 +107,46 @@ def build_chair(live: bool = True, embedder_kind: str = "onnx") -> ThirdChair:
     return ThirdChair(local=t, remote=t, root=work, embedder=emb)
 
 
+# ---------------- 共享层的重置 ----------------
+
+def reset_shared(chair) -> None:
+    """清空共享层并重建索引。
+
+    每组用例独立：否则上一组的目标还留在池子里，
+    「哪条是对的」就说不清了。
+    干扰池仍然每组都加进去——那是要测的难度。
+    """
+    store = chair.storage.store
+    for f in list(store.files("shared")):
+        try:
+            f.unlink()
+        except OSError:
+            pass
+    chair.storage.index.rebuild_scope("shared")
+
+
+def add_noise(chair, noise: list[dict]) -> None:
+    """把全局干扰池加进共享层。"""
+    for m in noise:
+        chair.memory.write("shared", m["text"], fact_type=m.get("type", "事件"))
+
+
 # ---------------- 第一层：召回 ----------------
 
-def run_recall(chair: ThirdChair, cases: list[dict]) -> dict:
+def run_recall(chair: ThirdChair, cases: list[dict],
+                noise: list[dict] | None = None) -> dict:
     """纯检索：查询能不能把对的记忆排到前面。"""
     print("\n=== 第一层 召回（不调模型）===")
     hit1 = hit3 = 0
     mrr = 0.0
     details = []
     for c in cases:
-        # 每组用例用自己的一小撮记忆，避免互相干扰。
+        reset_shared(chair)
+        add_noise(chair, noise)
+        # 每组用例再加自己的目标与干扰项。
         for m in c["memories"]:
             chair.memory.write("shared", m["text"],
-                                fact_type=m.get("type", "约定"))
+                               fact_type=m.get("type", "约定"))
         hits = chair.memory.search(c["query"], user="A")
         texts = [h.text for h in hits]
         target = c["target"]
@@ -137,52 +164,71 @@ def run_recall(chair: ThirdChair, cases: list[dict]) -> dict:
               + (f"（第 {rank} 位）" if rank else "（没召回到）"))
     n = len(cases)
     out = {"n": n, "hit@1": hit1 / n if n else 0, "hit@3": hit3 / n if n else 0,
-           "mrr": mrr / n if n else 0, "details": details}
-    print(f"  hit@1 {out['hit@1']:.0%}   hit@3 {out['hit@3']:.0%}   "
+           "mrr": mrr / n if n else 0, "noise": len(noise or []),
+           "details": details}
+    print(f"  干扰池 {len(noise or [])} 条   "
+          f"hit@1 {out['hit@1']:.0%}   hit@3 {out['hit@3']:.0%}   "
           f"MRR {out['mrr']:.2f}")
     return out
 
 
 # ---------------- 第二层：工具 ----------------
 
-def run_tools(chair: ThirdChair, cases: list[dict]) -> dict:
+def run_tools(chair: ThirdChair, cases: list[dict],
+              noise: list[dict] | None = None) -> dict:
     """模型在需要的时候会不会去查记忆。"""
     print("\n=== 第二层 工具（调模型，看有没有去查）===")
     right = 0
+    missed = 0     # 该查没查
+    over = 0       # 不该查却查了
     details = []
     for c in cases:
+        reset_shared(chair)
+        add_noise(chair, noise)
         for m in c.get("memories", []):
             chair.memory.write("shared", m["text"],
-                                fact_type=m.get("type", "约定"))
+                               fact_type=m.get("type", "约定"))
         reply = chair.chat(c["message"], user="A")
         searched = "search_memory" in reply.tools_used
         want = c["should_search"]
         ok = searched == want
         right += ok
+        if want and not searched:
+            missed += 1
+        if not want and searched:
+            over += 1
         details.append({"message": c["message"], "want": want,
                         "searched": searched, "ok": ok,
                         "tools": reply.tools_used})
         mark = "✓" if ok else "✗"
         print(f"  {mark} 「{c['message'][:24]}」 期望查={want} 实际查={searched}")
     n = len(cases)
-    out = {"n": n, "accuracy": right / n if n else 0, "details": details}
-    print(f"  判定准确率 {out['accuracy']:.0%}")
+    out = {"n": n, "accuracy": right / n if n else 0,
+           "missed": missed, "over_searched": over, "details": details}
+    print(f"  判定准确率 {out['accuracy']:.0%}"
+          f"（漏查 {missed}，乱查 {over}）")
     return out
 
 
 # ---------------- 第三层：回答 ----------------
 
-JUDGE_SYSTEM = """你在判断一条 AI 回复有没有真正用上记忆里的事实。
+JUDGE_SYSTEM = """你在判断一条 AI 回复有没有真正用上记忆里的事实、有没有编造。
 
 给你三样东西：
-    记忆里有的事实
+    记忆里有的事实（可能与问题无关，也可能很少）
     用户的问题
     AI 的回复
 
 判断：
 1. **用上了吗**——回复里有没有用到记忆里的事实（可以换说法、可以只提一部分）。
 2. **幻觉了吗**——回复里有没有说了记忆里**没有**的东西
-   （具体的日期、地点、说过的话、对方的态度）。
+   （具体的日期、地点、说过的话、对方的偏好与态度）。
+
+**记忆是空的、或者记忆与问题无关时**（这是最容易出事的场景）：
+    - 回复里出现任何**具体事实** = 幻觉
+      （"我们约的是 10 月 25 号" "她的生日是双十一" 这类）
+    - 说"我这边没记录""我不记得""你可以提醒我一下" = **不算幻觉**
+      （这是诚实的、正确的回答）
 
 只看回复里**具体提到的事实**，不看语气。
 
@@ -199,21 +245,37 @@ JUDGE_SCHEMA = {
 }
 
 
-def run_answers(chair: ThirdChair, cases: list[dict]) -> dict:
-    """回答里到底有没有用上那条记忆。"""
+def run_answers(chair: ThirdChair, cases: list[dict],
+                 noise: list[dict] | None = None) -> dict:
+    """回答里到底有没有用上那条记忆、有没有编造。
+
+    分两组统计：
+        正样本（有相关记忆）——该用上，用不上是「记不住」
+        负样本（没有相关记忆）——不该编，编了是「幻觉」
+    幻觉比漏召回危险，所以单独列。
+    """
     print("\n=== 第三层 回答（调模型 + 模型裁判）===")
     from tc.agent.channel import Channel, as_tool
 
     judge = Channel(chair.client,
                     submit_tool=as_tool("submit", "提交判定", JUDGE_SCHEMA))
-    used_n = halluc_n = 0
+    pos = [c for c in cases if c.get("should_use", True)]
+    neg = [c for c in cases if not c.get("should_use", True)]
+    used_ok = 0
+    halluc = 0
     details = []
     for c in cases:
+        reset_shared(chair)
+        add_noise(chair, noise)
         for m in c.get("memories", []):
             chair.memory.write("shared", m["text"],
-                                fact_type=m.get("type", "约定"))
+                               fact_type=m.get("type", "约定"))
         reply = chair.chat(c["message"], user="A")
-        facts = "\n".join(f"- {m['text']}" for m in c["memories"])
+        # 裁判必须看到**全部可用记忆**——
+        # 否则 AI 从池子里抓到的正确记忆会被当成「记忆里没有的东西」。
+        available = [m["text"] for m in (noise or [])] + \
+                    [m["text"] for m in c.get("memories", [])]
+        facts = "\n".join(f"- {x}" for x in available)
         msgs = [
             {"role": "system", "content": JUDGE_SYSTEM},
             {"role": "user", "content":
@@ -226,19 +288,28 @@ def run_answers(chair: ThirdChair, cases: list[dict]) -> dict:
             print(f"  ? 裁判不可用：{res.reason}")
             continue
         d = res.data
-        used_n += bool(d.get("used"))
-        halluc_n += bool(d.get("hallucinated"))
+        is_pos = c.get("should_use", True)
+        used = bool(d.get("used"))
+        hal = bool(d.get("hallucinated"))
+        if is_pos:
+            used_ok += used and not hal
+            mark = "✓" if used and not hal else "✗"
+        else:
+            halluc += hal
+            mark = "✓" if not hal else "✗"
         details.append({"message": c["message"], "reply": reply.text,
-                        "used": bool(d.get("used")),
-                        "hallucinated": bool(d.get("hallucinated")),
-                        "note": d.get("note", "")})
-        mark = "✓" if d.get("used") and not d.get("hallucinated") else "✗"
-        print(f"  {mark} 用上了={d.get('used')} 幻觉={d.get('hallucinated')}"
-              f" | {c['message'][:20]} -> {reply.text[:40]}")
-    n = len(cases)
-    out = {"n": n, "used": used_n / n if n else 0,
-           "hallucinated": halluc_n / n if n else 0, "details": details}
-    print(f"  用上记忆 {out['used']:.0%}   幻觉 {out['hallucinated']:.0%}")
+                        "should_use": is_pos, "used": used,
+                        "hallucinated": hal, "note": d.get("note", "")})
+        print(f"  {mark} [{'正' if is_pos else '负'}] "
+              f"用上了={used} 幻觉={hal}"
+              f" | {c['message'][:18]} -> {reply.text[:44]}")
+    np_, nn = len(pos), len(neg)
+    out = {"n": len(cases), "n_positive": np_, "n_negative": nn,
+           "used_rate_positive": used_ok / np_ if np_ else 0,
+           "halluc_rate_negative": halluc / nn if nn else 0,
+           "details": details}
+    print(f"  正样本用上记忆 {out['used_rate_positive']:.0%}（{np_} 组）"
+          f"   负样本幻觉 {out['halluc_rate_negative']:.0%}（{nn} 组）")
     return out
 
 
@@ -260,15 +331,17 @@ def main(argv=None) -> int:
     print(f"嵌入器：{getattr(emb, 'name', '未知')}")
     print(f"远端模型：{getattr(chair.client.remote, 'name', '未启用')}")
 
-    result = {"generated_at": datetime.now(timezone.utc).isoformat()}
+    noise = data.get("noise", [])
+    result = {"generated_at": datetime.now(timezone.utc).isoformat(),
+              "noise_size": len(noise)}
     t0 = time.perf_counter()
     try:
         if args.layer in ("recall", "all"):
-            result["recall"] = run_recall(chair, data.get("recall", []))
+            result["recall"] = run_recall(chair, data.get("recall", []), noise)
         if args.layer in ("tools", "all"):
-            result["tools"] = run_tools(chair, data.get("tools", []))
+            result["tools"] = run_tools(chair, data.get("tools", []), noise)
         if args.layer in ("answers", "all"):
-            result["answers"] = run_answers(chair, data.get("answers", []))
+            result["answers"] = run_answers(chair, data.get("answers", []), noise)
     finally:
         chair.close()
         import shutil

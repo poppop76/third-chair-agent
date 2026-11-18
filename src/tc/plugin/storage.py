@@ -75,6 +75,7 @@ class FileStorage:
 
     def __init__(self, root: str | Path, *, embedder=None, top_k: int = 8,
                  cosine_floor: float = 0.35,
+                 strong_floor: float = 0.52,
                  embedder_dir: str | Path | None = None,
                  memories_dir: str | Path | None = None,
                  state_dir: str | Path | None = None) -> None:
@@ -101,7 +102,8 @@ class FileStorage:
             else self.root / "models" / "embedder")
         self.index = VectorIndex(self.store, self.embedder)
         self.retriever = Retriever(self.store, self.index, self.embedder,
-                                   floor=cosine_floor, top_k=top_k)
+                                   floor=cosine_floor, top_k=top_k,
+                                   strong_floor=strong_floor)
         # 转达账本：单独一份 JSON，不进记忆层（理由见 memory/carry.py）。
         self.carries = CarryLedger(self.state_dir / "carries.json")
 
@@ -184,8 +186,13 @@ class InMemoryStorage:
     检索是关键词兜底，没有向量语义。要语义检索请用 FileStorage。
     """
 
-    def __init__(self, *, top_k: int = 8) -> None:
+    def __init__(self, *, top_k: int = 8,
+                 strong_floor: float = 0.52) -> None:
         self.top_k = top_k
+        self.floor = 0.35            # 对外检索的宽松线
+        # 强相关线：低于它的记忆不给 agent 看（与文件后端同口径）。
+        # 理由见 memory/retrieve.py 的 Retriever.strong_floor。
+        self.strong_floor = strong_floor
         self._scopes: dict[str, list[MemoryItem]] = {}
         # 转达账本（内存版）
         self.carries = InMemoryCarryLedger()
@@ -205,10 +212,14 @@ class InMemoryStorage:
         return len(keep) != len(items)
 
     def search(self, query: str, ctx: Context,
-               top_k: int | None = None) -> list[MemoryItem]:
+               top_k: int | None = None,
+               floor: float | None = None) -> list[MemoryItem]:
         # 隔离在代码里：只遍历 ctx.allowed_scopes 的层，
         # 不存在「模型看到了但忍住没说」的可能。
+        #
+        # floor 覆盖过滤线；agent 的检索工具传 strong_floor。
         k = top_k or self.top_k
+        floor = self.floor if floor is None else floor
         out: list[MemoryItem] = []
         for scope in sorted(ctx.allowed_scopes):
             for item in self._scopes.get(scope, []):
@@ -217,7 +228,7 @@ class InMemoryStorage:
                 # 目标记忆的正文里往往没有「纪念日」三个字。
                 searchable = item.text + " " + item.fact_type
                 score = overlap_ratio(searchable, query)
-                if score <= 0.0:
+                if score <= 0.0 or score < floor:
                     continue
                 out.append(replace(item, score=round(score, 4)))
         out.sort(key=lambda i: (-i.score, i.key))

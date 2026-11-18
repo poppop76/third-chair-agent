@@ -64,6 +64,11 @@ class MemoryCfg:
     format_version: int = 2
     top_k: int = 8
     cosine_floor: float = 0.35
+    # 强相关线：低于它的记忆**不给 agent 看**。
+    # 实测：噪声记忆的相似度中位 0.467、最高 0.514，
+    # 宽松线（0.35）拦不住——模型会从召回里抓一条不相干的当答案。
+    # 0.52 是量出来的分界点（负样本误召 0/4）。
+    strong_floor: float = 0.52
     hybrid_cos: float = 0.60
     hybrid_kw: float = 0.25
     type_prior: float = 0.15

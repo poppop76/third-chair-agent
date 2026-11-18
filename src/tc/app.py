@@ -73,6 +73,7 @@ class App:
                 embedder=load_embedder(cfg),
                 top_k=cfg.memory.top_k,
                 cosine_floor=cfg.memory.cosine_floor,
+                strong_floor=cfg.memory.strong_floor,
                 memories_dir=self.memories,
                 state_dir=self.state_dir,
             ),

@@ -64,12 +64,26 @@ class Retriever:
     """按 allowed_scopes 硬过滤的检索器。"""
 
     def __init__(self, store: MemoryStore, index: VectorIndex, embedder,
-                 *, floor: float = 0.35, top_k: int = 8) -> None:
+                 *, floor: float = 0.35, top_k: int = 8,
+                 strong_floor: float = 0.52) -> None:
         self.store = store
         self.index = index
         self.embedder = embedder
         self.floor = floor
         self.top_k = top_k
+        # 强相关线：低于它的记忆**不给 agent 看**。
+        #
+        # 为什么需要两条线：
+        #   floor        —— 对外检索的宽松线。宿主自己用、调试用，
+        #                   召回多一点没关系，宿主能自己看分数。
+        #   strong_floor —— 给 agent 的严格线。
+        #                   实测：噪声记忆的相似度中位 0.467、最高 0.514，
+        #                   宽松线 0.35 之下噪声全都过了线，
+        #                   于是模型看到一串「都挺相关」的记忆，
+        #                   问什么它都能抓一条来回答——包括问一个
+        #                   记忆里根本没有答案的问题。
+        #                   0.52 是量出来的分界点（负样本误召 0/4）。
+        self.strong_floor = strong_floor
 
     # ---------- 朴素检索（向量不可用时的回退，垂直切片阶段用） ----------
     def _naive(self, ctx: Context, top_k: int) -> list[Hit]:
@@ -154,8 +168,15 @@ class Retriever:
         """
         return [h.to_document() for h in self.search(query, ctx, top_k)]
 
-    def search(self, query: str, ctx: Context, top_k: int | None = None) -> list[Hit]:
+    def search(self, query: str, ctx: Context, top_k: int | None = None,
+               floor: float | None = None) -> list[Hit]:
+        """检索。
+
+        floor 参数覆盖过滤线。agent 的检索工具传 strong_floor，
+        只把**够相关**的记忆给模型；对外的 memory.search() 用默认的宽松线。
+        """
         top_k = top_k or self.top_k
+        floor = self.floor if floor is None else floor
         try:
             qvec = self.embedder.encode([query])[0]
             hits = self._vector_hits(ctx, qvec, top_k * 3)
@@ -185,7 +206,7 @@ class Retriever:
         # 那就该问「有没有一条证据够强」，而不是「加权后够不够高」。
         # 排序仍然用加权和，两个通道都强的东西排在前面。
         best = max(max(h.cosine, h.keyword) for h in hits)
-        if best < self.floor:
+        if best < floor:
             return []
         hits.sort(key=lambda h: -h.score)
         return hits[:top_k]

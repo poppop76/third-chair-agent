@@ -37,7 +37,9 @@ dim = 512
 root = "memories"
 format_version = 2
 top_k = 8
-cosine_floor = 0.35
+cosine_floor = 0.35       # 对外检索的宽松线
+strong_floor = 0.52       # 强相关线：低于它的记忆不给 agent 看
+                            # （实测噪声中位 0.467/最高 0.514，宽松线拦不住）
 hybrid_cos = 0.6
 hybrid_kw = 0.25
 type_prior = 0.15

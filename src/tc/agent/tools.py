@@ -47,11 +47,21 @@ def memory_tools(retriever, *, store=None, top_k: int = 6) -> list[ToolSpec]:
         if ctx is None:
             return "没有可用的会话上下文。"
         try:
-            hits = retriever.search(query, ctx, top_k=top_k)
+            # 用**强相关线**：不够相关的记忆根本不给模型看。
+            #
+            # 理由（实测）：宽松线下，问一个记忆里没有答案的问题，
+            # 模型也会从召回结果里抓一条不相干的来回答——
+            # 噪声的相似度中位 0.467、最高 0.514，宽松线拦不住。
+            # 强相关线 0.52 是量出来的分界点（负样本误召 0/4）。
+            floor = getattr(retriever, "strong_floor", None)
+            hits = retriever.search(query, ctx, top_k=top_k, floor=floor)
         except Exception as e:
             return f"检索失败：{type(e).__name__}: {e}"
         if not hits:
-            return f"没有找到与「{query}」相关的记忆。"
+            # 说得明确一点，让模型知道「真的没有」而不是「可能没查到」。
+            return (f"没有找到与「{query}」足够相关的记忆。"
+                    f"如果用户问的就是这件事，就说你这边没有记录，"
+                    f"不要从别的记忆里挑一条相近的来回答。")
         lines = []
         for h in hits:
             scope_label = "共享" if h.scope == "shared" else "仅自己可见"
@@ -59,16 +69,38 @@ def memory_tools(retriever, *, store=None, top_k: int = 6) -> list[ToolSpec]:
         return "\n".join(lines)
 
     def list_shared(args: dict[str, Any], ctx: Context | None) -> str:
-        """列出共享层里最近的事实（双方都知道的那些）。"""
+        """列出共享层的事实（双方都知道的那些）。
+
+        可选地传 query：**传了就按相关性过滤**（强相关线），
+        不传才是「概览」语义（最近 20 条）。
+
+        为什么要有这个区分：之前它不看问题，直接返回最近 20 条——
+        模型拿到的可能全是与问题无关的记录，然后把它们当答案列出来
+        （实测：「我们下个月有什么安排」-> 列了一堆不相干的）。
+        """
         if ctx is None or store is None:
             return "没有可用的会话上下文。"
         if "shared" not in ctx.allowed_scopes:
             return "当前情境不允许读取共享层。"
+
+        query = str(args.get("query", "") or "").strip()
+        if query and retriever is not None:
+            try:
+                floor = getattr(retriever, "strong_floor", None)
+                hits = retriever.search(query, ctx, top_k=top_k, floor=floor)
+            except Exception:
+                hits = []
+            if not hits:
+                return f"共享层里没有与「{query}」足够相关的记录。"
+            return "\n".join(f"[{h.fact_type}] {h.text}" for h in hits)
+
         try:
             entries = store.list_scope_entries("shared")
         except Exception:
             return "读取共享记忆失败。"
-        rows = [f"[{e.fact_type}] {e.text}" for e in entries[-20:]]
+        rows = []
+        for e2 in entries[-20:]:
+            rows.append(f"[{e2.fact_type}] {e2.text}")
         if not rows:
             return "共享层目前没有记录。"
         return "\n".join(rows[-20:])
@@ -100,8 +132,18 @@ def memory_tools(retriever, *, store=None, top_k: int = 6) -> list[ToolSpec]:
             description=(
                 "列出共享层里双方都知道的记录（约定、计划、纪念日等）。"
                 "当需要确认「我们共同知道些什么」时调用。"
+                "只想看与某件事相关的记录时，把关键词放进 query。"
             ),
-            parameters={"type": "object", "properties": {}},
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "可选。只想看与某件事相关的记录时传它；"
+                                       "不传就是列出共享层最近的记录。",
+                    },
+                },
+            },
             handler=list_shared,
         ),
     ]

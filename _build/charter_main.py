@@ -1,128 +1,128 @@
-# -*- coding: utf-8 -*-
-
-
-
-import os, sys, glob
-
-
-
-HERE = os.getcwd()
-
-
-
-sys.path.insert(0, HERE)
-
-
-
-from charter_lib import Builder, CN, Pt
-
-
-
-from docx.shared import Cm
-
-
-
-import charter_s1, charter_s2, charter_s3, charter_s4, charter_s5
-
-
-
-import charter_s4a, charter_s4b, charter_s6
-
-
-
-OUT = os.path.join(os.path.dirname(HERE), "第三把椅子-项目立项书-v4.0.docx")
-
-
-
-def main():
-
-
-
-    b = Builder()
-
-
-
-    sec = b.doc.sections[0]
-
-
-
-    sec.different_first_page_header_footer = True
-
-
-
-    b.header_footer("第三把椅子 · 项目立项书 v4.0")
-
-
-
-    charter_s1.build(b)
-
-
-
-    charter_s2.build(b)
-
-
-
-    charter_s3.build(b)
-
-
-
-    charter_s4a.build(b)
-
-
-
-    charter_s4b.build(b)
-
-
-
-    charter_s4.build(b)
-
-
-
-    charter_s6.build(b)      # 第 12 章 插件化
-
-
-
-    charter_s5.build(b)
-
-
-
-    # core properties
-
-
-
-    cp = b.doc.core_properties
-
-
-
-    cp.title = "第三把椅子 项目立项书"
-
-
-
-    cp.subject = "关系辅助型 AI 中间伴侣 · 立项与验证决策文档"
-
-
-
-    cp.author = "项目发起人"
-
-
-
-    cp.comments = "版本 v4.0 / 2026-11-16 / 状态：待评审 / 产品定位修订：单方倾诉 + 转达；第 12 章插件化 + @ 唤起"
-
-
-
-    b.save(OUT)
-
-
-
-    print("SAVED:", OUT)
-
-
-
-if __name__ == "__main__":
-
-
-
-    main()
-
-
-
+# -*- coding: utf-8 -*-
+
+
+
+import os, sys, glob
+
+
+
+HERE = os.getcwd()
+
+
+
+sys.path.insert(0, HERE)
+
+
+
+from charter_lib import Builder, CN, Pt
+
+
+
+from docx.shared import Cm
+
+
+
+import charter_s1, charter_s2, charter_s3, charter_s4, charter_s5
+
+
+
+import charter_s4a, charter_s4b, charter_s6
+
+
+
+OUT = os.path.join(os.path.dirname(HERE), "第三把椅子-项目立项书-v4.1.docx")
+
+
+
+def main():
+
+
+
+    b = Builder()
+
+
+
+    sec = b.doc.sections[0]
+
+
+
+    sec.different_first_page_header_footer = True
+
+
+
+    b.header_footer("第三把椅子 · 项目立项书 v4.1")
+
+
+
+    charter_s1.build(b)
+
+
+
+    charter_s2.build(b)
+
+
+
+    charter_s3.build(b)
+
+
+
+    charter_s4a.build(b)
+
+
+
+    charter_s4b.build(b)
+
+
+
+    charter_s4.build(b)
+
+
+
+    charter_s6.build(b)      # 第 12 章 插件化
+
+
+
+    charter_s5.build(b)
+
+
+
+    # core properties
+
+
+
+    cp = b.doc.core_properties
+
+
+
+    cp.title = "第三把椅子 项目立项书"
+
+
+
+    cp.subject = "关系辅助型 AI 中间伴侣 · 立项与验证决策文档"
+
+
+
+    cp.author = "项目发起人"
+
+
+
+    cp.comments = "版本 v4.1 / 2026-11-18 / 状态：待评审 / 记忆强相关线与幻觉率；v4.0 定位修订 + 第 12 章插件化"
+
+
+
+    b.save(OUT)
+
+
+
+    print("SAVED:", OUT)
+
+
+
+if __name__ == "__main__":
+
+
+
+    main()
+
+
+

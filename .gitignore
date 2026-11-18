@@ -34,3 +34,9 @@ state/keyring.bin
 第三把椅子-*v2.*.pdf
 第三把椅子-*v3.*.docx
 第三把椅子-*v3.*.pdf
+
+# 构建中间产物
+_build/*.txt
+_build/qa/
+_build/qa2/
+_build/旧版/
