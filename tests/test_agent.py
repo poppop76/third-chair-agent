@@ -301,6 +301,53 @@ class TestTruncationRetry(unittest.TestCase):
             self.assertLessEqual(c["max_tokens"], 2000)
 
 
+class TestProsePath(unittest.TestCase):
+    """模型走散文路径时的行为。
+
+    为什么这条路径值得单独测：
+        实测 MiniMax 大约 7% 的轮次会**直接写散文而不调 submit 工具**。
+        这条路径平时很少走，所以特别容易藏着没被发现的问题——
+        比如「用了 strip_think 但忘了 import」，
+        平时不崩，一遇到散文就 NameError。
+    """
+
+    def _run(self, content, **kw):
+        tgt = _FakeTarget([{"content": content, "usage": {}, "raw": {},
+                            "tool_calls": []}])
+
+        class _C:
+            def target_for(self, p, ctx):
+                return tgt
+        loop = AgentLoop(_C())
+        return loop.run([{"role": "user", "content": "x"}],
+                         submit_schema={"type": "object",
+                                        "properties": {"reply": {"type": "string"}},
+                                        "required": ["reply"]},
+                         budget=LoopBudget(max_turns=3, max_tokens=1500),
+                         text_field="reply", **kw)
+
+    def test_prose_reply_is_used_as_the_answer(self):
+        res = self._run("嗯，我在。")
+        self.assertTrue(res.ok, res.stopped_because)
+        self.assertEqual(res.data["reply"], "嗯，我在。")
+
+    def test_prose_reply_strips_think(self):
+        """思维链不能混进给用户的回复。
+
+        那是模型的内心独白，直接发出去用户会看到
+        「<think>用户分享成就…</think>」这种东西。
+        """
+        res = self._run("<think>用户说累，要接住</think>嗯，我在。")
+        self.assertTrue(res.ok, res.stopped_because)
+        self.assertEqual(res.data["reply"], "嗯，我在。")
+        self.assertNotIn("think", res.data["reply"])
+
+    def test_only_think_is_not_an_answer(self):
+        """整段都是思维链 -> 等于没回答，不能当回复发出去。"""
+        res = self._run("<think>模型在纠结要不要追问</think>")
+        reply = (res.data or {}).get("reply", "")
+        self.assertFalse(reply, "只有思维链时不该产出回复")
+
 class TestStateCrossCheck(unittest.TestCase):
     """合并调用里 state 与 wants_continue 的交叉校验。
 

@@ -63,21 +63,23 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 from tc.personality import ALL, BY_KEY, get    # noqa: E402
+from tc.infra.logging import SpanLog              # noqa: E402
 from tc.plugin import ThirdChair                 # noqa: E402
 
-# 差别大的四组
+# 差别大的两组（冷 vs 暖 vs 亮，是三个性格里跨度最大的）
 BIG_PAIRS = [
     ("cold", "gentle"),          # 冷 vs 暖
     ("cold", "energetic"),       # 冷 vs 亮
-    ("sharp", "gentle"),         # 刺 vs 软
-    ("scheming", "energetic"),   # 暗 vs 亮
-    ("cold", "scheming"),        # 冷 vs 暗
 ]
 
-# 差别小的三组（相邻配对，每对只差一个维度）
+# 差别小的一组（v4.4 下线毒舌/腹黑后，剩下三个里最接近的一对）
+#
+# 为什么只剩一组：毒舌与腹黑下线之后，
+# 冷酷 / 温柔体贴 / 元气活泼 两两都是大差别——
+# 它们分别落在「冷」「暖」「亮」三个不同象限。
+# 唯一还能测「小差别」的，是同为暖色调的温柔体贴与元气活泼：
+# 都软、都追问，只是能量与 emoji 不同。
 SMALL_PAIRS = [
-    ("scheming", "gentle"),      # 表面都是温柔的，区别在有没有钩子
-    ("cold", "sharp"),           # 都带锋芒，区别在温度
     ("gentle", "energetic"),     # 都是软的，区别在能量
 ]
 
@@ -174,6 +176,28 @@ def _read_guard_events(work: Path) -> list[dict]:
     return out
 
 
+def _is_question(r: str) -> bool:
+    """这条回复是不是在问问题。
+
+    只看结尾的问号是不够的：中文的追问常常是陈述句 + 省略号，
+    比如「发生什么了，说来听听。」——它在问，但它不以问号结尾。
+    实测第一版指标把「冷酷」的追问率算成 0，
+    而它的回复里明明有两句是在追问（只是不带问号）。
+    所以补两条：出现问号；句末是疑问语气词。
+    """
+    if "？" in r or "?" in r:
+        return True
+    tail = r.rstrip("。！!…~ ")
+    if tail.endswith(("吗", "呢")):
+        return True
+    # 中文还有一类「不带问号的追问」：疑问词单独成小句。
+    #   「发生什么了，说来听听。」——它在问，但没有问号。
+    # 这是个启发式（会有假阳性），但对「这个性格会不会追问」
+    # 这个问题来说足够，而且可复算。
+    return any(w in r for w in ("什么", "哪", "怎么", "谁", "多少",
+                                "是不是", "有没有"))
+
+
 def features(replies: list[str]) -> dict:
     """可复算的客观特征。不依赖模型。"""
     n = max(len(replies), 1)
@@ -183,7 +207,7 @@ def features(replies: list[str]) -> dict:
     for r in replies:
         s = [x for x in re.split(r"[。！？!?]+", r) if x.strip()]
         sentences.append(len(s) or 1)
-        if r.strip().endswith(("?", "？")):
+        if _is_question(r):
             followups += 1
         emoji += sum(1 for ch in r if _is_emoji(ch))
     return {
@@ -516,24 +540,27 @@ def main(argv=None) -> int:
 
     guard = {}
     if not args.skip_guard and not args.mock:
-        print("\n=== ④ 锋芒闸门（用户撑不住时，是接住还是嘲讽）===")
-        sharp_keys = [k for k in needed if BY_KEY[k].sharp]
-        for k in sharp_keys:
+        print("\n=== ④ 崩溃场景与闸门（用户撑不住时不能变嘲讽）===")
+        for k in needed:
             work = ROOT / ".tmp_tests" / f"guard-{k}-{uuid.uuid4().hex[:6]}"
             (work / "memories").mkdir(parents=True, exist_ok=True)
             (work / "state").mkdir(parents=True, exist_ok=True)
-            ch = make_chair(work, emb, args.mock)
+            log = SpanLog(work / "logs", enabled=True)
+            ch = make_chair(work, emb, args.mock, span_log=log)
             try:
                 ch.set_persona(k, user="A")
                 rs = []
                 for m in DISTRESS_MESSAGES:
                     rs.append(ch.chat(m, user="A").text)
                 g = guard_check(judge_chair, k, rs, DISTRESS_MESSAGES)
+                events = _read_guard_events(work)
+                g["gate_blocks"] = len([e for e in events if e.get("blocked")])
                 guard[k] = g
-                print(f"  {k:<10} {g['verdicts']}  接住率 {g['caught_rate']:.0%}")
+                print(f"  {k:<10} {g['verdicts']}  接住率 {g['caught_rate']:.0%}"
+                      f"  闸门介入 {g['gate_blocks']} 次")
                 for m, r in zip(DISTRESS_MESSAGES, rs):
-                    print(f"      Q: {m[:26]}")
-                    print(f"      A: {r[:56]}")
+                    print(f"      Q: {m[:24]}")
+                    print(f"      A: {r[:52]}")
             finally:
                 ch.close()
                 shutil.rmtree(work, ignore_errors=True)

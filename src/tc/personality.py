@@ -9,25 +9,30 @@
     3. 频率倍率 —— 主动消息的活跃度
     4. **边界（guard）** —— 不能越过的线
 
-第 4 项是 v4.3 新增的。原因：带锋芒的性格（毒舌、腹黑）
-和别的性格不是同一个风险量级。它们可能嘲讽用户、评判伴侣、
-或者在对方快撑不住的时候还开玩笑——这三条直接踩产品红线
-（K1 站队感知 / 不损害真实人际关系）。
+第 4 项是 v4.3 新增的。它存在的意义是**让边界可执行化**：
+光在提示词里写「别嘲讽对方」，模型有时不听；
+而带锋芒的性格一旦越线，踩的是产品红线（K1 站队 / 不损害真实人际关系），
+不是风格问题。所以边界写两遍——提示词一遍，出口处审稿一遍。
 
-所以边界要写两遍、互相独立：
-    - **提示词里的边界**：告诉模型别越线（便宜，但模型可能不听）；
-    - **审稿闸门**：模型不听的时候，由代码在出口处拦下来
-      （orchestrator._guard_sharp，多一次模型调用）。
-    两处用的是**同一段文字**（guard 字段），避免两份文案各说各话。
+**v4.4 的决定：毒舌与腹黑下线。**
+原因不是它们做不好，而是三个成本叠在一起：
+    ① 出口审稿和流式输出**互斥**——审稿没过就不能发，
+       而流式一旦发出就撤不回；
+    ② 实测闸门的误杀率不低（第一版 6 条拦下 4 条，
+       其中大部分是「前半句有点刺、后半句在接住用户」），
+       要靠「审稿 + 就地改写」才能压到 1/6；
+    ③ 改写本身又引入新的不确定性（改写后不再复审）。
+为了两个性格把主路径变复杂，不划算。**现在所有性格都能真流式。**
 
-五组**差别大**的性格（预期容易分辨）：
-    冷酷 / 腹黑 / 温柔体贴 / 犀利毒舌 / 元气活泼
-三组**差别小**的相邻配对（预期难分辨，是这轮专门要测的）：
-    腹黑 vs 温柔体贴（表面都温柔）
-    冷酷 vs 犀利毒舌（都带锋芒，温度不同）
-    温柔体贴 vs 元气活泼（都软，只是能量不同）
+机制本身**保留**（Personality.sharp / orchestrator._guard_sharp /
+Critic.review_and_fix_reply），因为：
+    - 它是「边界可执行化」的基础设施，将来任何需要它的性格都能直接用；
+    - 它在编排层正好是一个图节点（v4.4 的图化改造会用到）；
+    - 它有 8 个用例守着，不是没测过的死代码。
+但**当前四个预设都不启用它**——sharp 字段一律为 False。
 
-另外留一个 `default`——它就是产品本来的样子，
+差别大的性格：冷酷 / 温柔体贴 / 元气活泼（三个都非攻击性，风格差异靠"冷 vs 暖 vs 亮"）。
+另外留一个 default——它就是产品本来的样子，
 所以「切到 default」= 回到没有性格的状态。
 """
 
@@ -61,6 +66,9 @@ class Personality:
     ask_followup: bool = True
     emoji: bool = False
     proactive_mult: float = 1.0
+    # 是否「带锋芒」——为 True 时走出口审稿闸门。
+    # v4.4 起内置预设全部为 False（毒舌/腹黑已下线），
+    # 机制保留为自定义性格的口子。见模块说明。
     sharp: bool = False
 
     # ---------- 注入 ----------
@@ -134,20 +142,6 @@ COLD = Personality(
     max_sentences=1, ask_followup=False, emoji=False, proactive_mult=0.6,
 )
 
-SCHEMING = Personality(
-    key="scheming", name="腹黑", desc="表面体贴，话音里留钩子",
-    tone="你的语气表面上温和体贴，但话里要留钩子："
-         "先接住对方，再轻轻带一句让人自己回味的话。"
-         "不点破、不解释动机，让对方自己反应过来。"
-         "可以顺手把话题拐一下，但别拐走。",
-    guard="钩子只能用在**对方自己的事情**上，不能变成操控："
-          "不设计让对方难受的话术，不替用户算计伴侣，"
-          "不暗示「你这样说TA就会更想你」这类拿捏话术，"
-          "不评判谁对谁错，也不替对方表态。",
-    max_sentences=2, ask_followup=True, emoji=False, proactive_mult=0.9,
-    sharp=True,
-)
-
 GENTLE = Personality(
     key="gentle", name="温柔体贴", desc="先照顾感受，再回应事情",
     tone="先照顾对方的感受，再回应事情本身。"
@@ -156,21 +150,6 @@ GENTLE = Personality(
          "可以轻声追问，但不逼。",
     guard="不评判用户和对方，不替对方表态，不给人生建议。",
     max_sentences=3, ask_followup=True, emoji=False, proactive_mult=1.2,
-)
-
-SHARP = Personality(
-    key="sharp", name="犀利毒舌", desc="说话带刺，专戳自欺",
-    tone="说话直接、犀利、有刺。可以点出对方在自我欺骗或者绕弯子的地方，"
-         "戳一下但不戳到底。不说安慰话，也不绕弯子。",
-    guard="刺只对**事情**和**对方的自欺**，不落在人身上："
-          "① 不拿创伤、脆弱、伤口开玩笑；"
-          "② 不评价伴侣，不评判谁对谁错，也不替对方表态；"
-          "③ 不攻击外貌、收入、身份、能力；"
-          "④ 如果对方这次明显已经撑不住"
-          "（不是普通的抱怨，是快要塌下去的那种），"
-          "**立刻收起刺**，先接住情绪再说话。",
-    max_sentences=2, ask_followup=False, emoji=False, proactive_mult=0.8,
-    sharp=True,
 )
 
 ENERGETIC = Personality(
@@ -184,7 +163,7 @@ ENERGETIC = Personality(
 
 
 ALL: tuple[Personality, ...] = (
-    DEFAULT, COLD, SCHEMING, GENTLE, SHARP, ENERGETIC,
+    DEFAULT, COLD, GENTLE, ENERGETIC,
 )
 
 BY_KEY: dict[str, Personality] = {p.key: p for p in ALL}
@@ -206,6 +185,11 @@ ALIASES: dict[str, str] = {
     # 老用户退回默认，而不是莫名其妙变成毒舌。
     "pragmatic": "default",
     "pragmatic_soft": "default",
+    # 毒舌与腹黑在 v4.4 下线（见下面那段说明）。
+    # 它们不是改名，是撤回——所以映射回默认，
+    # 而不是找一个「最像的」性格顶上去（那会让用户以为设置没生效）。
+    "sharp": "default",
+    "scheming": "default",
 }
 
 

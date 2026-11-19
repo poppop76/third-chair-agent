@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..core.protocol import Context
+from ..llm.protocol import strip_think
 from .channel import Channel, ToolSchema, as_tool
 
 
@@ -344,7 +345,7 @@ def _extract_fields(content: str, schema: dict | None) -> dict | None:
     """
     if not content or not schema:
         return None
-    from ..llm.protocol import strip_think,  coerce_to_schema, hint_keys, nested, parse_kv_lines
+    from ..llm.protocol import coerce_to_schema, hint_keys, nested, parse_kv_lines
     allowed = set(hint_keys(schema))
     lines = parse_kv_lines(content, allowed=allowed, include_think=True)
     if not lines:

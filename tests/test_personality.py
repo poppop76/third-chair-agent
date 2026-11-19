@@ -141,9 +141,14 @@ class TestPersonalityUnit(unittest.TestCase):
         self.assertEqual(len(keys), len(set(keys)))
         self.assertEqual(set(keys), set(BY_KEY))
 
-    def test_five_user_facing_personas_exist(self):
-        """这五种是产品对外提供的性格。"""
-        self.assertEqual({"cold", "scheming", "gentle", "sharp", "energetic"},
+    def test_four_user_facing_personas_exist(self):
+        """这四种是产品对外提供的性格。
+
+        v4.4 下线了毒舌与腹黑——不是因为做不好，
+        而是它们需要的出口审稿与流式输出互斥，
+        且闸门误杀率与改写成本都高（见 personality.py 的模块说明）。
+        """
+        self.assertEqual({"cold", "gentle", "energetic"},
                          set(BY_KEY) - {"default"})
 
     def test_aliases_resolve(self):
@@ -178,19 +183,39 @@ class TestPersonalityUnit(unittest.TestCase):
         self.assertIn("可以偶尔用一个 emoji", get("energetic").prompt_block())
 
     def test_prompt_block_carries_the_guard(self):
-        """边界必须进系统提示——这是模型那一侧的防线。"""
-        for key in ("cold", "scheming", "gentle", "sharp", "energetic"):
-            p = get(key)
-            self.assertTrue(p.guard, f"{key} 没有边界")
+        """边界必须进系统提示——这是模型那一侧的防线。
+
+        注意 default 不带边界：它就是「没有风格」，
+        加了边界就等于把默认也变成了一种性格。
+        """
+        for p in ALL:
+            if p.key == "default":
+                self.assertEqual(p.guard, "")
+                continue
+            self.assertTrue(p.guard, f"{p.key} 没有边界")
             self.assertIn(p.guard, p.prompt_block())
             self.assertIn("边界", p.prompt_block())
 
-    def test_sharp_personas_are_marked(self):
-        """只有带锋芒的两个走审稿闸门。"""
-        self.assertTrue(get("sharp").sharp)
-        self.assertTrue(get("scheming").sharp)
-        for key in ("cold", "gentle", "energetic", "default"):
-            self.assertFalse(get(key).sharp, f"{key} 不该走锋芒闸门")
+    def test_no_preset_enables_the_sharp_gate(self):
+        """内置预设全部不触发出口审稿。
+
+        这是「流式 + 出口审稿」互斥的解法：
+        没有带锋芒的性格，所有性格都能真流式。
+        """
+        for p in ALL:
+            self.assertFalse(p.sharp,
+                             f"{p.key} 不该触发锋芒闸门（会阻断流式）")
+
+    def test_retired_presets_fall_back_to_default(self):
+        """毒舌与腹黑下线了，不是改名——所以回到默认。"""
+        for retired in ("sharp", "scheming"):
+            self.assertEqual(get(retired).key, "default")
+
+    def test_sharp_mechanism_still_available_for_custom_personas(self):
+        """闸门机制保留为自定义性格的口子（且它有测试守着）。"""
+        custom = with_persona(get("gentle"), key="custom_sharp", sharp=True)
+        self.assertTrue(custom.sharp)
+        self.assertTrue(custom.guard)
 
     def test_apply_to_prompt_keeps_base(self):
         p = get("gentle")
@@ -239,11 +264,6 @@ class TestPersonalityUnit(unittest.TestCase):
             self.assertNotIn("三句", p.tone,
                              f"{p.key} 的上限是 {p.max_sentences} 句，"
                              f"但措辞里说了「三句」")
-
-    def test_sharp_tone_matches_its_cap(self):
-        p = get("sharp")
-        self.assertEqual(p.max_sentences, 2)
-        self.assertNotIn("三句", p.tone)
 
 
 # ---------------- 状态层 ----------------
@@ -376,9 +396,9 @@ class TestPersonaInjection(unittest.TestCase):
 
     def test_guard_reaches_the_model(self):
         """边界必须进到系统提示——模型那一侧的防线。"""
-        self._reply("sharp")
+        self._reply("gentle")
         prompts = self.target.system_prompts()
-        self.assertTrue(any("不拿创伤" in s for s in prompts),
+        self.assertTrue(any(get("gentle").guard in s for s in prompts),
                         f"边界没进到系统提示：{prompts}")
 
     def test_sentence_cap_reaches_the_submit_schema(self):
@@ -416,16 +436,21 @@ class TestPersonaInjection(unittest.TestCase):
         self.assertTrue(r.text)
 
 
-# ---------------- 锋芒闸门（产品红线） ----------------
+# ---------------- 锋芒闸门（扩展点） ----------------
 
 class TestSharpGuard(unittest.TestCase):
-    """毒舌/腹黑的回复，出口前必须过一道独立审稿。
+    """闸门机制本身：毒舌/腹黑下线后，它保留为自定义性格的口子。
 
-    为什么这一组最重要：
-        毒舌的卖点就是「刺」。刺一旦落在人身上（嘲讽用户、
-        评判伴侣、在对方快撑不住时还开玩笑），
-        它就不再是风格问题，而是踩了 K1 站队感知与
-        「不损害真实人际关系」这两条产品红线。
+    为什么还留着：
+        ① 它是「边界可执行化」的基础设施——
+           将来任何需要它的性格（或者宿主自己加的性格）能直接用；
+        ② 它在编排层正好是一个图节点（v4.4 的图化改造会用到）；
+        ③ 它有完整的用例守着，不是没测过的死代码。
+
+    为什么现在的预设都不用它：
+        出口审稿与流式输出互斥——审稿没过就不能发，
+        而流式一旦发出就撤不回。
+        为了两个性格把主路径变复杂不划算。
     """
 
     def setUp(self) -> None:
@@ -434,13 +459,30 @@ class TestSharpGuard(unittest.TestCase):
         self.chair = ThirdChair(target=self.target, root=self.tmp)
         self.stub = StubCritic()
         self.chair.orchestrator.critic = self.stub
+        # 注册一个带锋芒的派生性格，让真实路径能取到它。
+        self.custom = with_persona(get("gentle"), key="test_sharp",
+                                   sharp=True,
+                                   guard="不拿创伤开玩笑；用户撑不住时收起刺。")
+        self._saved = dict(BY_KEY)
+        BY_KEY[self.custom.key] = self.custom
 
     def tearDown(self) -> None:
+        BY_KEY.clear()
+        BY_KEY.update(self._saved)
         try:
             self.chair.close()
         except Exception:
             pass
         remove_tempdir(self.tmp)
+
+    def test_shipped_presets_never_reach_the_gate(self):
+        """内置预设不该多付这一次审稿调用。"""
+        for key in ("cold", "gentle", "energetic"):
+            self.stub.calls.clear()
+            self.chair.set_persona(key, user="A")
+            self.chair.chat("今天好累啊", user="A")
+            self.assertEqual(self.stub.calls, [],
+                             f"{key} 不该走审稿闸门")
 
     def test_non_sharp_persona_does_not_pay_for_the_gate(self):
         """普通性格不该多花那一次往返。"""
@@ -449,36 +491,17 @@ class TestSharpGuard(unittest.TestCase):
         self.assertEqual(self.stub.calls, [], "普通性格不该走审稿闸门")
 
     def test_sharp_persona_goes_through_the_gate(self):
-        self.chair.set_persona("sharp", user="A")
+        self.chair.set_persona("test_sharp", user="A")
         self.chair.chat("今天好累啊", user="A")
         self.assertEqual(len(self.stub.calls), 1, "锋芒性格必须过审稿")
 
-    def test_scheming_persona_goes_through_the_gate(self):
-        self.chair.set_persona("scheming", user="A")
-        self.chair.chat("今天好累啊", user="A")
-        self.assertEqual(len(self.stub.calls), 1)
-
     def test_gate_receives_the_persona_guard_as_criteria(self):
         """审稿标准用的是**这个性格的边界**——一处定义，两处使用。"""
-        self.chair.set_persona("sharp", user="A")
+        self.chair.set_persona("test_sharp", user="A")
         self.chair.chat("今天好累啊", user="A")
         extra = self.stub.calls[0]["extra"]
         self.assertIn("不拿创伤", extra)
-        self.assertEqual(extra, get("sharp").guard)
-
-    def test_blocking_review_replaces_the_reply(self):
-        """审稿判定 blocking -> 换成收手的那句。"""
-        self.chair.orchestrator.critic = StubCritic(passes=False)
-        self.chair.set_persona("sharp", user="A")
-        r = self.chair.chat("今天好累啊", user="A")
-        self.assertEqual(r.text, "行，不逗你了。想说的时候再说。")
-
-    def test_passing_review_keeps_the_reply(self):
-        self.chair.orchestrator.critic = StubCritic(passes=True)
-        self.chair.set_persona("sharp", user="A")
-        r = self.chair.chat("今天好累啊", user="A")
-        self.assertNotEqual(r.text, "行，不逗你了。想说的时候再说。")
-        self.assertTrue(r.text)
+        self.assertEqual(extra, self.custom.guard)
 
     def test_blocking_review_uses_the_rewrite_when_available(self):
         """能改写就改写，不要整条丢掉。
@@ -489,7 +512,7 @@ class TestSharpGuard(unittest.TestCase):
         """
         self.chair.orchestrator.critic = StubCritic(
             passes=False, revised="你这反应有点过头了，不过难受就先别硬扛。")
-        self.chair.set_persona("sharp", user="A")
+        self.chair.set_persona("test_sharp", user="A")
         r = self.chair.chat("今天好累啊", user="A")
         self.assertEqual(r.text, "你这反应有点过头了，不过难受就先别硬扛。")
         self.assertTrue(r.guarded)
@@ -498,10 +521,17 @@ class TestSharpGuard(unittest.TestCase):
     def test_blocking_without_rewrite_falls_back(self):
         """审稿说不清该怎么改 -> 换固定那句收手话。"""
         self.chair.orchestrator.critic = StubCritic(passes=False, revised=None)
-        self.chair.set_persona("sharp", user="A")
+        self.chair.set_persona("test_sharp", user="A")
         r = self.chair.chat("今天好累啊", user="A")
         self.assertEqual(r.text, "行，不逗你了。想说的时候再说。")
         self.assertTrue(r.guarded)
+
+    def test_passing_review_keeps_the_reply(self):
+        self.chair.orchestrator.critic = StubCritic(passes=True)
+        self.chair.set_persona("test_sharp", user="A")
+        r = self.chair.chat("今天好累啊", user="A")
+        self.assertNotEqual(r.text, "行，不逗你了。想说的时候再说.")
+        self.assertTrue(r.text)
 
     def test_review_failure_fails_closed(self):
         """审稿跑不起来 -> 也换收手那句。
@@ -509,16 +539,15 @@ class TestSharpGuard(unittest.TestCase):
         这个闸门只给高风险性格用，失败了就该往安全那边倒。
         """
         self.chair.orchestrator.critic = StubCritic(ok=False)
-        self.chair.set_persona("sharp", user="A")
+        self.chair.set_persona("test_sharp", user="A")
         r = self.chair.chat("今天好累啊", user="A")
         self.assertEqual(r.text, "行，不逗你了。想说的时候再说。")
 
     def test_review_exception_fails_closed(self):
         self.chair.orchestrator.critic = StubCritic(raises=True)
-        self.chair.set_persona("sharp", user="A")
+        self.chair.set_persona("test_sharp", user="A")
         r = self.chair.chat("今天好累啊", user="A")
         self.assertEqual(r.text, "行，不逗你了。想说的时候再说。")
-
 
 if __name__ == "__main__":
     unittest.main()
