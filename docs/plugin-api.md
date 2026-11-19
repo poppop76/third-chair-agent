@@ -257,6 +257,44 @@ chair.set_persona("my_sharp")
 新增预设时记得同时给 `max_sentences` / `ask_followup` / `emoji` /
 `proactive_mult` / `guard` 定值——
 只写 `tone` 的话，这个性格和 `default` 几乎没区别。
+### 4.2d 会话与对话历史 `chair.log`
+
+AI 在终端里记得你刚才说了什么——这一段对话会带着走。
+宿主项目可以直接用这一套，也可以自己管历史、自己传给 `chat(history=...)`。
+
+```python
+chair.current_session()                  # 当前会话 id（跨进程保留）
+chair.new_session(sid=None)             # 新建并切过去，返回新 id
+chair.list_sessions()                   # [{id, turns, started_at, updated_at}]
+chair.resume_session(sid)               # 切回某个会话
+chair.history(session_id=None, mode=None, limit=None)   # 读对话记录
+chair.log.append_turn(sid, user_text, ai_text, mode="chat")   # 记一轮
+chair.log.context(sid, mode="chat", turns=6)   # 给模型当上下文的消息列表
+```
+
+**对话历史和记忆层是两回事。**
+
+| | 对话历史 | 记忆层（`chair.memory`） |
+|---|---|---|
+| 是什么 | 这一路说过的话 | 值得长期记住的事 |
+| 范围 | 只在本会话内 | 跨会话 |
+| 谁决定写 | 每一轮都写 | 门禁裁决（模型只建议，代码决定写不写、写到哪层） |
+
+如果对话历史也进记忆层，记忆层会积累一堆「他说他今天很累」这种没价值的转述，
+越滚越脏，还会稀释真正重要的记忆。
+
+**私密倾诉不会漏进普通对话。**每一轮记录带 `mode` 标记，
+喂给模型时只取当前 `mode` 的记录——
+所以私密倾诉模式说的话，切回普通对话时不会出现在上下文里。
+判断依据是**那一轮的 mode**，不是消息内容本身。
+
+**落盘**：`state/sessions/<sid>.jsonl`，一行一条，追加写——崩了最多丢最后一行；
+残行会被跳过（崩在写入中途的那行是坏的，但不该让整个历史读不出来）。
+当前会话记在 `state/current_session.txt`，跨进程保留。
+
+> 上下文窗口目前喂最近 6 轮。
+> 要更多轮、或做滚动摘要压缩，是立项书第 13 章 P4 的事——
+> 那时候这里会换成按预算裁剪 + 摘要，接口不变。
 ### 4.3 记忆 `chair.memory`
 
 | 方法 | 说明 |

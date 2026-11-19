@@ -36,6 +36,7 @@ from ..memory.scope import make_context
 from ..memory.store import MemoryItem
 from ..mediation.pipeline import translate_session
 from ..personality import ALL as PERSONAS, get as get_personality
+from ..session_log import ChatLog
 from ..memory.carry import (
     DELIVERED, KIND_RELAY, PENDING, Carry, relay_leak_ratio,
 )
@@ -153,6 +154,10 @@ class ThirdChair:
         self.storage = self._resolve_storage(storage, root, embedder,
                                             top_k, cosine_floor)
         self.sessions = session_store or self._resolve_sessions(self.storage)
+        # 对话历史（会话内）。和记忆层是两回事：
+        # 记忆层记的是值得长期记住的事实，跨会话；
+        # 对话历史记的是这一路说过的话，只在本会话内有效。
+        self.log = ChatLog(getattr(self.storage, 'root', None))
         self.states = state_store or self._resolve_states(self.storage)
 
         # ---------- 引擎 ----------
@@ -229,6 +234,44 @@ class ThirdChair:
     def list_personas() -> tuple:
         """全部可选性格。"""
         return PERSONAS
+
+    # ---------- 会话与对话历史 ----------
+
+    def current_session(self) -> str:
+        """当前会话 id（跨进程保留）。"""
+        return self.log.current_id()
+
+    def new_session(self, sid: str | None = None) -> str:
+        """新建会话并切过去。返回新会话 id。
+
+        旧会话不会被删——它还在 sessions 列表里，
+        随时可以 resume 回去接着聊。
+        """
+        sid = self.log.create(sid)
+        self.log.set_current(sid)
+        return sid
+
+    def list_sessions(self) -> list[dict]:
+        """列出所有会话：id / 开始时间 / 最后活动时间 / 轮数。"""
+        return self.log.sessions()
+
+    def resume_session(self, sid: str) -> str:
+        """切回某个会话，继续聊。"""
+        if not self.log.exists(sid):
+            raise KeyError(f"会话不存在: {sid}")
+        self.log.set_current(sid)
+        return sid
+
+    def history(self, *, session_id: str | None = None,
+                mode: str | None = None,
+                limit: int | None = None) -> list[dict]:
+        """读对话历史。
+
+        mode 给了就只返回那个 mode 的记录——
+        私密倾诉的内容不会因为切到普通对话就被带进上下文。
+        """
+        sid = session_id or self.current_session()
+        return self.log.read(sid, mode=mode, limit=limit)
 
     # ---------- 装配辅助 ----------
 

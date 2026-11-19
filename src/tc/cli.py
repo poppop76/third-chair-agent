@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import sys
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from .app import App
@@ -26,6 +27,30 @@ from .config import load_config
 from .plugin import MediationProtocolError
 
 PROMPT = "> "
+
+
+def _local_time(ts: str) -> str:
+    """时间戳转本地时间显示。
+
+    存的是 UTC（跨时区不出错），但给人看要本地时间——
+    不然「09:09」和墙上的「17:09」对不上，很别扭。
+    """
+    if not ts:
+        return ""
+    try:
+        dt = datetime.fromisoformat(ts)
+    except ValueError:
+        return ts[:19].replace("T", " ")
+    if dt.tzinfo is not None:
+        dt = dt.astimezone()
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+def _one_line(text: str, limit: int = 46) -> str:
+    """压成一行、限长——历史记录要一眼扫得完。"""
+    s = " ".join((text or "").split())
+    if len(s) > limit:
+        s = s[:limit] + "…"
+    return s
 
 
 @dataclass
@@ -47,6 +72,10 @@ COMMANDS = [
     Command("/quiet", "", "进入勿扰"),
     Command("/carry", "[send <文本>]", "转达账本：看 AI 替你带过什么 / 请求带一句"),
     Command("/persona", "[<性格>]", "查看 / 切换 AI 的性格"),
+    Command("/history", "[<轮数>]", "看当前会话的最近几轮对话"),
+    Command("/sessions", "", "列出所有会话"),
+    Command("/new", "[<名字>]", "新建一个会话（旧的留着，可 /resume 回去）"),
+    Command("/resume", "<会话id>", "切回某个会话，继续聊"),
 
     Command("/confirm", "<yes|no>", "确认或拒绝待写入的记忆"),
     Command("/f1|/f2|/f3", "", "对最近一条主动消息的反馈：舒服/一般/烦"),
@@ -55,6 +84,11 @@ COMMANDS = [
 
 
 class Repl:
+    # 喂给模型的最近几轮对话。
+    # 6 轮 = 12 条消息，是「上下文够用」与「提示词别太长」之间的折中。
+    # 要更多轮、或要做摘要压缩，是第 13 章 P4 的事。
+    HISTORY_TURNS = 6
+
     def __init__(self, app: App) -> None:
         self.app = app
         self.chair = app.chair
@@ -113,6 +147,10 @@ class Repl:
             "/confirm": self._confirm,
             "/carry": self._carry,
             "/persona": self._persona,
+            "/history": self._history,
+            "/sessions": self._sessions,
+            "/new": self._new,
+            "/resume": self._resume,
             "/f1": lambda a: self._feedback(1),
             "/f2": lambda a: self._feedback(2),
             "/f3": lambda a: self._feedback(3),
@@ -339,6 +377,84 @@ class Repl:
         self._say(f"性格已切换为「{p.name}」（{p.desc}）")
         return 0
 
+    def _history(self, arg: str = "") -> int:
+        """看当前会话的最近几轮对话。"""
+        n = 10
+        if arg.strip():
+            try:
+                n = max(0, int(arg.strip()))
+            except ValueError:
+                self._say("用法：/history [轮数]")
+                return 1
+        sid = self.chair.current_session()
+        recs = self.chair.log.read(sid, mode=self.app.mode)
+        turns = []
+        i = 0
+        while i + 1 < len(recs):
+            if recs[i].get("role") == "user" and recs[i + 1].get("role") == "assistant":
+                turns.append((recs[i].get("text", ""), recs[i + 1].get("text", "")))
+                i += 2
+            else:
+                i += 1
+        if not turns:
+            self._say(f"会话 {sid} 还没有对话记录")
+            return 0
+        shown = turns[-n:] if n > 0 else []
+        self._say(f"会话 {sid}（{self.app.mode} 形态，共 {len(turns)} 轮）")
+        for u, a in shown:
+            self._say(f"  你：{_one_line(u)}")
+            self._say(f"  AI：{_one_line(a)}")
+        return 0
+
+    def _sessions(self, arg: str = "") -> int:
+        """列出所有会话。"""
+        items = self.chair.list_sessions()
+        if not items:
+            self._say("还没有任何会话")
+            return 0
+        cur = self.chair.current_session()
+        self._say(f"会话（当前：{cur}）")
+        for s in items:
+            mark = "  <- 当前" if s["id"] == cur else ""
+            when = _local_time(s.get("updated_at") or "")
+            self._say(f"  {s['id']:<26}{s['turns']} 轮   {when}{mark}")
+        self._say("切换：/resume <会话id>（可以只写前缀）")
+        return 0
+
+    def _new(self, arg: str = "") -> int:
+        """新建一个会话。旧的留着，随时 /resume 回去。"""
+        sid = self.chair.new_session(arg.strip() or None)
+        self._say(f"新会话 {sid}。之前的对话还在，/sessions 可以看到。")
+        return 0
+
+    def _resume(self, arg: str = "") -> int:
+        """切回某个会话，继续聊。"""
+        want = arg.strip()
+        if not want:
+            self._say("用法：/resume <会话id>")
+            return 1
+        items = self.chair.list_sessions()
+        ids = [s["id"] for s in items]
+        if want in ids:
+            sid = want
+        else:
+            hits = [i for i in ids if i.startswith(want)]
+            if len(hits) == 1:
+                sid = hits[0]
+            elif len(hits) > 1:
+                self._say("匹配到多个会话：")
+                for h in hits:
+                    self._say(f"  {h}")
+                return 1
+            else:
+                self._say(f"没有匹配「{want}」的会话")
+                return 2
+        self.chair.resume_session(sid)
+        recs = self.chair.log.read(sid, mode=self.app.mode)
+        turns = sum(1 for r in recs if r.get("role") == "user")
+        self._say(f"已切到会话 {sid}（{turns} 轮）。继续聊就行，AI 记得前面的。")
+        return 0
+
     def _confirm(self, arg: str = "") -> int:
         if not self.pending:
             self._say("没有待确认的记忆")
@@ -359,7 +475,21 @@ class Repl:
     # ---------- 对话 ----------
 
     def _chat(self, text: str) -> int:
-        reply = self.chair.chat(text, user=self.app.user, mode=self.app.mode)
+        # 把这一会话之前的对话带进去——不带的话 AI 看不见上一轮，
+        # 「我最喜欢什么颜色？」这种追问只能靠记忆层碰运气。
+        sid = self.chair.current_session()
+        if not self.chair.log.exists(sid):
+            # 第一次说话：把这个会话建出来并记下指针，
+            # 这样下次启动会接着这个会话聊。
+            sid = self.chair.new_session(sid)
+        hist = self.chair.log.context(sid, mode=self.app.mode,
+                                      turns=self.HISTORY_TURNS)
+        reply = self.chair.chat(text, user=self.app.user, mode=self.app.mode,
+                                history=hist or None)
+        # 这一轮落进会话历史。
+        # mode 跟着这一轮走：私密倾诉的话只在 private 的上下文里出现。
+        self.chair.log.append_turn(sid, text,
+                                   reply.text, mode=self.app.mode)
         self._flush()
         if reply.pending:
             self.pending = list(reply.pending)
