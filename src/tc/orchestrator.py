@@ -24,6 +24,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -124,6 +125,8 @@ REPLY_SYSTEM = """你是「第三把椅子」——一段关系里的第三个�
    也不要在回复里展开。
 5. 口语化，不要用心理学术语或列表。
 6. 不要在回复里承诺你做不到的事（记住、提醒、联系对方）。
+   尤其不要用「我记下来」「我帮你记着」代替记忆字段——
+   那会让用户以为记住了，而实际上系统什么都没存。
 
 关于 addressing_partner：
 这句话是在**对伴侣说**，还是在对自己说、对 AI 说？
@@ -154,7 +157,15 @@ REPLY_SYSTEM = """你是「第三把椅子」——一段关系里的第三个�
 - 只记值得长期记住的：约定与承诺、具体计划、纪念日、稳定偏好、
   反复出现且会影响关系的事。
 - 不记：寒暄、闲聊、当下情绪的随口一句、一次性的抱怨。
-- 拿不准时倾向不记。
+- 拿不准时倾向不记。**但你已经认出它是约定/计划/纪念日，就要记下来**——
+  「时间 + 动作」已经构成一条完整记忆，
+  不知道是哪个展、约在几点，不影响「11 月 20 号一起去看展」这条约定本身。
+  不要因为细节不全而放弃。
+- **要说记下来，就写进 memory_content**（worth_remembering=true 并填内容）。
+  反之，**不要在回复里说「我记下来」「我帮你记」「我给你存着」这类话**——
+  记忆的确认与保存由系统负责，你只管把值得记的事写进 memory_content。
+  口头承诺了却没填字段，用户会以为记住了、其实没记住，
+  **这比没记更糟**。
 - memory_promote 只有在用户**明确说了**「这个要让她知道」「帮我跟 TA 说一声」
   这类话时才为 true。没有明确说就是 false——不要替用户决定分享。
 - 说了 true 之后，还要给出 relay_text：**改写后可送达对方的一句话**。
@@ -351,18 +362,36 @@ class Orchestrator:
                          "content": str(h.get("content", ""))})
         msgs.append({"role": "user", "content": message})
 
-        result = loop.run(
-            msgs, tools=tools, ctx=ctx, submit_schema=schema,
-            purpose="chat", temperature=0.35,
-            budget=LoopBudget(max_turns=4, max_tool_calls=6,
-                              deadline_s=60.0, max_tokens=1500),
-            # 陪伴场景的回复本来就是散文。
-            # 模型要是直接写了回复而没调 submit，就把它当回复用，
-            # 而不是判成失败——回复没丢，只是少了状态与记忆判断，
-            # 那两个字段的缺失由默认值兜底（不会误写记忆，也不会误判退出）。
-            text_field="reply",
-        )
+        # **两个调用并发发出**：A 生成回复，B 提取值得记的记忆。
+        #
+        # 为什么拆开（v4.7 实测）：
+        #     记忆提取和对话回复是两种不同的认知任务，挤在一次调用里会互相抢注意力。
+        #     实测带上下文时合并调用的提取漏检率约 1/3，
+        #     而**「回复里说「我记下了」、字段却是空的」是最糟的失败**——
+        #     用户以为记住了，其实没记住，比没记更糟。
+        #
+        # 为什么并行（墙钟不变）：
+        #     提取只需要「用户说了什么」，**不需要 AI 的回复**，
+        #     所以两个调用可以真正同时发出去：墙钟 = max(A, B)，不是 A + B。
+        #
+        # 代价：每轮多一次小调用（temperature 0、输出很短）。
+        #     这是记忆可靠性的价钱——记忆是这个产品的命脉。
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_reply = pool.submit(
+                loop.run, msgs,
+                tools=tools, ctx=ctx, submit_schema=schema,
+                purpose="chat", temperature=0.35,
+                budget=LoopBudget(max_turns=4, max_tool_calls=6,
+                                  deadline_s=60.0, max_tokens=1500),
+                text_field="reply",
+            )
+            f_fact = pool.submit(self.decider.decide, message,
+                                 ctx=ctx, history=history)
+            result = f_reply.result()
+            fact = f_fact.result()
 
+        # 合并记忆判断。
+        self._merge_fact(result, fact)
         # agent 用了工具 -> 注入的层要记下来（隐私闸门靠它）
         injected = {t["name"] for t in result.tool_calls}
         if injected:
@@ -449,6 +478,51 @@ class Orchestrator:
         if revised:
             return revised, True, "已改写:" + reason
         return self.SHARP_FALLBACK, True, reason
+
+    # ---------- 记忆判断的合并 ----------
+
+    def _merge_fact(self, result, fact) -> None:
+        """把**专门提取器**的判断合并进合并调用的结果。
+
+        分工（v4.7）：
+
+            内容（content / type）：以**专门提取器**为准。
+                它只干这一件事，注意力不会被对话抢走。
+                实测合并调用带上下文时提取漏检率约 1/3。
+
+            promote / relay_text：仍以**合并调用**为准。
+                promote 是隐私决策（要不要让对方知道），
+                relay_text 是改写版——两者都需要看完整对话才能给准，
+                而且宁可保守：合并调用没说要分享，就不分享。
+
+        提取器不可用时（网络失败、返回不合规）：
+            **退回合并调用自己的判断**，不要因为它挂了就把记忆丢了。
+        """
+        d = result.data if isinstance(result.data, dict) else {}
+        merged_worth = bool(d.get("worth_remembering"))
+        merged_content = str(d.get("memory_content") or "").strip()
+        if fact is None or not getattr(fact, "ok", False):
+            # 提取器不可用：用合并调用自己的判断。
+            result.data = d
+            return
+        if not getattr(fact, "worth", False):
+            # 提取器说不值得，但合并调用说值得 —— **两边都认为值得更可信**，
+            # 所以保留合并调用的结果（此时 merged_content 非空）。
+            result.data = d
+            return
+        content = str(getattr(fact, "content", "") or "").strip()
+        if not content:
+            result.data = d
+            return
+        d["worth_remembering"] = True
+        d["memory_content"] = content
+        ftype = str(getattr(fact, "type", "") or "").strip()
+        if ftype:
+            d["memory_type"] = ftype
+        # promote 保持合并调用那份（隐私决策保守）。
+        # 提取器的 promote 一律忽略——它的 schema 里没有 relay_text，
+        # 拿不出「改写后可送达对方的一句话」。
+        result.data = d
 
     # ---------- 落盘 ----------
     def _write_if_warranted(self, data: dict, ctx: Context):

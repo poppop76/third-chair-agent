@@ -23,14 +23,49 @@ class TestStore(TempAppCase):
         self.assertEqual(entries[0].fact_type, "计划")
         self.assertEqual(entries[0].text, "11 月旅行预算 3000")
 
-    def test_append_same_text_twice_does_not_duplicate_entry(self):
+    def test_append_same_text_twice_folds_into_one_entry(self):
+        """重复陈述会**折叠**，不是建两个文件。
+
+        为什么（v4.7）：
+            用户说三次「我最近很累」，如果落三个文件，
+            检索会召回三条一模一样的、score 完全相同的，
+            而且模型看不出用户说过三次——
+            「你上周也说过」这句话就说不出来了。
+            而次数本身是有价值的信息（提三次 = 这事很重要）。
+
+            折叠做在 MD 层（可见、可控、可审计），
+            不能做在向量层（不可见，会静默丢信息）。
+        """
         self.app.store.append("shared", "约定", "同一个约定")
         self.app.store.append("shared", "约定", "同一个约定")
-        f = self.app.store.files("shared")[0]
-        entries = self.app.store.read_entries(f)
-        self.assertEqual(len(entries), 2)  # 两个文件各一条
-        hashes = {e.content_hash for e in entries}
-        self.assertEqual(len(hashes), 1)  # 但 hash 相同，便于去重
+        self.app.store.append("shared", "约定", "同一个约定")
+        files = self.app.store.files("shared")
+        self.assertEqual(len(files), 1, "折叠后只应该有一个文件")
+        entries = self.app.store.read_entries(files[0])
+        self.assertEqual(len(entries), 1)
+        e = entries[0]
+        self.assertEqual(e.mentions, 3, "提了三次就要记三次")
+        self.assertEqual(len(e.mentioned_at), 3)
+
+    def test_folded_entry_keeps_text_and_dates(self):
+        """折叠不能改内容，也不能丢时间。"""
+        from datetime import datetime, timedelta, timezone
+        base = datetime(2026, 3, 1, tzinfo=timezone.utc)
+        self.app.store.append("p_A", "情绪", "我最近特别累", now=base)
+        self.app.store.append("p_A", "情绪", "我最近特别累",
+                             now=base + timedelta(days=10))
+        files = self.app.store.files("p_A")
+        entries = self.app.store.read_entries(files[0])
+        e = entries[0]
+        self.assertEqual(e.text, "我最近特别累")
+        self.assertTrue(e.created_at.startswith("2026-03-01"))
+        self.assertIn("2026-03-11", e.mentioned_at)
+
+    def test_different_text_creates_separate_entries(self):
+        """不同的内容不受折叠影响。"""
+        self.app.store.append("shared", "约定", "同一个约定")
+        self.app.store.append("shared", "约定", "另一个约定")
+        self.assertEqual(len(self.app.store.files("shared")), 2)
 
     def test_remove_by_content_hash(self):
         e = self.app.store.append("p_A", "情绪", "今天有点难受")

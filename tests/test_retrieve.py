@@ -108,7 +108,8 @@ class TestSearchFilter(unittest.TestCase):
             _Hit(scope=s, fact_type=ft, text=t, content_hash=h)
             for (s, ft, t, h) in items
         ]
-        r._drop_stale = lambda hits: list(hits)
+        # v4.7：_drop_stale 改名为 _enrich（剔除失效 + 贴元数据）
+        r._enrich = lambda hits: list(hits)
         return r
 
     def test_keyword_match_survives_despite_noisy_vector(self):

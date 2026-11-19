@@ -10,6 +10,8 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+import threading
+
 from ..infra.atomicio import atomic_write_json
 
 
@@ -35,6 +37,10 @@ class Budget:
         self.path = Path(path)
         self.daily_calls_limit = daily_calls
         self.monthly_usd_limit = monthly_usd
+        # 预算状态是**读-改-写文件**，并发调用会丢计数。
+        # v4.7 之后每轮会并发发两个模型调用（生成回复 + 提取记忆），
+        # 所以这里必须加锁。
+        self._lock = threading.Lock()
 
     def _load(self, today: str, month: str) -> BudgetState:
         st = BudgetState()
@@ -60,7 +66,25 @@ class Budget:
         atomic_write_json(self.path, st.to_json())
 
     def allow(self, today: str, month: str, est_usd: float = 0.0) -> tuple[bool, str]:
-        st = self._load(today, month)
+        """记一次调用并判断是否超预算。
+
+        整个读-改-写都在锁里——
+        v4.7 之后每轮会并发发两个模型调用（生成回复 + 提取记忆），
+        不加锁会丢计数，超预算了也不知道。
+        """
+        with self._lock:
+            st = self._load(today, month)
+            if st.daily_calls >= self.daily_calls_limit:
+                return False, f"日调用上限 {self.daily_calls_limit} 已达"
+            if st.month_usd >= self.monthly_usd_limit:
+                return False, f"月金额上限 {self.monthly_usd_limit} 美元已达"
+            st.daily_calls += 1
+            st.month_usd += est_usd
+            self._save(st)
+            return True, "ok"
+        with self._lock:
+            st = self._load(today, month)
+
         if st.daily_calls >= self.daily_calls_limit:
             return False, f"日调用上限 {self.daily_calls_limit} 已达"
         if st.month_usd >= self.monthly_usd_limit:

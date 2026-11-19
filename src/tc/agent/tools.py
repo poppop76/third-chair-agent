@@ -33,6 +33,28 @@ from ..core.protocol import Context
 from .loop import ToolSpec
 
 
+def _stamp(h) -> str:
+    """给一条记忆打上时间与频次标签。
+
+    为什么必须有（v4.7）：
+        实测：同一条内容隔 10 天说了 3 次，召回 3 条 score 完全相同、
+        没有日期没有次数。模型拿到的是三行一模一样的话，
+        既说不出「你上周也说过」，也看不出「周一累 → 周五好了」的变化。
+
+        带上日期与次数之后，模型能说出的东西完全不一样：
+        「你 3 月 1 号、11 号都提过这事」——
+        这句才像人话，也是**记忆真正起作用**的样子。
+    """
+    bits = []
+    d = (h.created_at or "")[:10]
+    if d:
+        bits.append(d)
+    if h.mentions and h.mentions > 1:
+        bits.append(f"提过{h.mentions}次")
+    if h.is_neighbor:
+        bits.append("邻近")
+    return (" · " + " · ".join(bits)) if bits else ""
+
 def memory_tools(retriever, *, store=None, top_k: int = 6) -> list[ToolSpec]:
     """构造记忆检索工具。
 
@@ -54,7 +76,8 @@ def memory_tools(retriever, *, store=None, top_k: int = 6) -> list[ToolSpec]:
             # 噪声的相似度中位 0.467、最高 0.514，宽松线拦不住。
             # 强相关线 0.52 是量出来的分界点（负样本误召 0/4）。
             floor = getattr(retriever, "strong_floor", None)
-            hits = retriever.search(query, ctx, top_k=top_k, floor=floor)
+            hits = retriever.search(query, ctx, top_k=top_k, floor=floor,
+                                   expand=True)
         except Exception as e:
             return f"检索失败：{type(e).__name__}: {e}"
         if not hits:
@@ -65,8 +88,9 @@ def memory_tools(retriever, *, store=None, top_k: int = 6) -> list[ToolSpec]:
         lines = []
         for h in hits:
             scope_label = "共享" if h.scope == "shared" else "仅自己可见"
-            lines.append(f"[{scope_label}] {h.text}")
+            lines.append(f"[{scope_label}{_stamp(h)}] {h.text}")
         return "\n".join(lines)
+
 
     def list_shared(args: dict[str, Any], ctx: Context | None) -> str:
         """列出共享层的事实（双方都知道的那些）。

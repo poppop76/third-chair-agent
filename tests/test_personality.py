@@ -411,17 +411,41 @@ class TestPersonaInjection(unittest.TestCase):
         self.assertTrue(any("最多 1 句" in d for d in descs),
                         f"句数上限没进到 schema：{descs}")
 
+    def _reply_schema(self) -> dict:
+        """找出**回复那一次**的 submit schema。
+
+        v4.7 之后每轮并发两个调用，submit 工具也有两个——
+        提取器的 schema 里没有 reply 字段。
+        """
+        for s in reversed(self.target.submit_tools()):
+            if "reply" in (s.get("properties") or {}):
+                return s
+        raise AssertionError("没找到带 reply 字段的 submit schema")
+
+    def _reply_prompt(self, marker: str) -> str:
+        """找出**回复那一次**的系统提示词。
+
+        v4.7 之后每轮会并发发两个调用（生成回复 + 提取记忆），
+        所以 system_prompts() 里有两个系统提示词——
+        取最后一个会拿到提取器的那个。按内容找才稳。
+        """
+        for s in reversed(self.target.system_prompts()):
+            if marker in s:
+                return s
+        raise AssertionError(
+            "没找到含「" + marker + "」的系统提示词：" + str(self.target.system_prompts()))
+
     def test_switching_changes_what_is_sent(self):
         """同一句话，两个性格 -> 发出去的东西必须不同。"""
         self._reply("cold")
-        first = self.target.system_prompts()[-1]
-        first_schema = self.target.submit_tools()[-1]
+        first = self._reply_prompt("【性格：冷酷】")
+        first_schema = self._reply_schema()
         self.target.seen.clear()
 
         self.chair.set_persona("gentle", user="A")
         self.chair.chat("今天好累啊", user="A")
-        second = self.target.system_prompts()[-1]
-        second_schema = self.target.submit_tools()[-1]
+        second = self._reply_prompt("【性格：温柔体贴】")
+        second_schema = self._reply_schema()
 
         self.assertNotEqual(first, second)
         self.assertIn("【性格：温柔体贴】", second)
