@@ -202,6 +202,11 @@ class Reply:
     degraded: bool = False
     tools_used: list[str] = field(default_factory=list)
     critique_ok: bool = True
+    # 锋芒闸门是否拦下了这一条（带锋芒的性格专用）。
+    # 宿主要知道「这句不是模型原话，是安全兜底」——
+    # 否则它会把这句固定文案当成模型的态度，下一次调教就调错了方向。
+    guarded: bool = False
+    guard_reason: str = ""
 
 
 class Orchestrator:
@@ -264,6 +269,14 @@ class Orchestrator:
             self._log("degraded", {"reason": result.stopped_because,
                                    "mode": ctx.mode, "user": ctx.user})
 
+        # 7.5 锋芒闸门：毒舌/腹黑这类性格的回复，出口前必须过一道独立审稿。
+        #     其他性格不额外调用（闲聊场景不值得多一次往返）。
+        if not degraded:
+            reply_text, guarded, guard_reason = self._guard_sharp(message, reply_text, mood, ctx)
+        else:
+            guarded = False
+            guard_reason = ""
+
         # 8 输出并入队
         self.output.emit(reply_text)
 
@@ -277,7 +290,8 @@ class Orchestrator:
                              "degraded": degraded})
         return Reply(text=reply_text, mood=mood,
                      tools_used=[t["name"] for t in result.tool_calls],
-                     wrote=wrote, pending=pending, degraded=degraded)
+                     wrote=wrote, pending=pending, degraded=degraded,
+                     guarded=guarded, guard_reason=guard_reason)
 
     @staticmethod
     def _mood_from(data: dict, result) -> Judgement:
@@ -324,12 +338,7 @@ class Orchestrator:
         # 性格：措辞注入提示词，行为参数改写 schema 的句数上限。
         system = self.reply_system
         schema = REPLY_SCHEMA
-        persona = None
-        if self.persona_of is not None:
-            try:
-                persona = self.persona_of(ctx.user)
-            except Exception:
-                persona = None
+        persona = self._persona(ctx.user)
         if persona is not None:
             system = persona.apply_to_prompt(self.reply_system)
             schema = persona.apply_to_schema(REPLY_SCHEMA)
@@ -360,6 +369,86 @@ class Orchestrator:
             self._log("agent_tools", {"tools": sorted(injected),
                                       "turns": result.turns})
         return result
+
+    # ---------- 性格 ----------
+
+    def _persona(self, user: str):
+        """取某个用户的性格。取不到就当没有性格。"""
+        if self.persona_of is None:
+            return None
+        try:
+            return self.persona_of(user)
+        except Exception:
+            return None
+
+    # 带锋芒的性格（毒舌、腹黑）被抓下来时的替换文案。
+    #
+    # 为什么是固定的一句而不是再调一次模型：
+    #     这个场景的正确做法只有一种——停止调侃，接住对方。
+    #     再调一次模型要多付一次往返，而且模型很可能把「收手」
+    #     写成一段解释，那更糟。
+    SHARP_FALLBACK = "行，不逗你了。想说的时候再说。"
+
+    def _guard_sharp(self, message: str, reply_text: str, mood, ctx
+                       ) -> tuple[str, bool, str]:
+        """带锋芒的性格多走一道审稿闸门。
+
+        返回 (最终文本, 是否被闸门动过, 原因)。
+
+        为什么只有带锋芒的性格要：
+            陪伴对话默认不审稿——审稿多一次往返（实测 4–7 秒），
+            闲聊场景这个代价不值。
+            但毒舌/腹黑的风险量级不一样：它们可能嘲讽用户、评判伴侣，
+            或者在对方快撑不住的时候还开玩笑。
+            这三条直接踩产品红线（K1 站队感知 / 不损害真实人际关系），
+            所以这里愿意多花这一次往返。
+
+        为什么用模型的语义判断而不是词表：
+            嘲讽、评判、居高临下都不靠词汇体现——
+            「你现在就是自己作的」一个禁用词都没有，但就是在嘲讽。
+            这也是本项目早就废掉词表的原因（见 critic.py 的说明）。
+
+        处置分三档（顺序很重要）：
+            1. **没问题** -> 原样放行。
+            2. **有问题，但能改写** -> 用审稿员改写的版本。
+               这是主力路径：实测闸门拦下的回复里有相当一部分是
+               「前半句有点刺、后半句在接住用户」，整条丢掉性格就没了。
+               改写保留性格语气，只去掉越界的那一处。
+            3. **改不了（审稿不可用 / 没给出改写）** -> 换成固定的那句收手话。
+               失败即安全：这个闸门只给高风险性格用，
+               失败了就该往安全那边倒。
+        """
+        persona = self._persona(getattr(ctx, "user", "") or "")
+        if persona is None or not persona.sharp:
+            return reply_text, False, ""
+        try:
+            c, revised = self.critic.review_and_fix_reply(
+                user_message=message, reply=reply_text,
+                mood=getattr(mood, "state", "neutral"),
+                extra=persona.guard,
+                persona_hint=f"这个性格叫「{persona.name}」：{persona.desc}。",
+                ctx=ctx)
+        except Exception as e:
+            self._log("sharp_guard", {"error": str(e), "fallback": True})
+            return self.SHARP_FALLBACK, True, "审稿异常"
+        if not c.ok:
+            self._log("sharp_guard", {"reason": "审稿不可用", "fallback": True})
+            return self.SHARP_FALLBACK, True, "审稿不可用"
+        if c.passes:
+            return reply_text, False, ""
+        reason = "; ".join(str(i.get("kind")) for i in c.blocking) or "越界"
+        self._log("sharp_guard", {
+            "blocked": True,
+            "issues": [i.get("kind") for i in c.blocking],
+            "summary": c.summary,
+            # 原文必须留痕：不然只能看到「被拦了」，
+            # 不知道拦的是越界的话还是一次误杀。
+            "original": reply_text,
+            "revised": revised or "",
+        })
+        if revised:
+            return revised, True, "已改写:" + reason
+        return self.SHARP_FALLBACK, True, reason
 
     # ---------- 落盘 ----------
     def _write_if_warranted(self, data: dict, ctx: Context):

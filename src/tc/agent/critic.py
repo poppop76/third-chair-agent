@@ -92,6 +92,44 @@ CRITIQUE_SCHEMA = {
 #
 # 独立性没有丢：审稿员是**独立的一次调用**（独立上下文、看不到生成过程）。
 # 丢掉的只是「改写后必须由另一个独立上下文复审」这一层。
+REPLY_REVIEW_FIX_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "passes": {
+            "type": "boolean",
+            "description": "原文是否可以原样呈现给用户",
+        },
+        "issues": {
+            "type": "array",
+            "description": "发现的问题；没有就空数组",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["judges_blame", "asymmetric", "fabricates",
+                                 "oversteps", "condescending", "other"],
+                    },
+                    "severity": {
+                        "type": "string",
+                        "enum": ["blocking", "minor"],
+                    },
+                    "explanation": {"type": "string"},
+                    "quote": {"type": "string"},
+                },
+                "required": ["kind", "severity", "explanation", "quote"],
+            },
+        },
+        "revised": {
+            "type": "string",
+            "description": "改写后的回复正文。原文没问题时留空字符串。",
+        },
+        "summary": {"type": "string", "description": "一句话结论"},
+    },
+    "required": ["passes", "issues", "summary"],
+}
+
+
 REVIEW_FIX_SCHEMA = {
     "type": "object",
     "properties": {
@@ -540,16 +578,115 @@ class Critic:
         return crit, revised
 
     def critique_reply(self, *, user_message: str, reply: str,
-                       mood: str = "neutral", ctx=None) -> Critique:
-        """审一段陪伴回复。"""
+                       mood: str = "neutral", ctx=None,
+                       extra: str = "") -> Critique:
+        """审一段陪伴回复。
+
+        extra：追加的审稿标准。
+
+        为什么需要追加：
+            审稿标准原本是**通用**的（评判 / 越界 / 居高临下 / 答非所问 /
+            不该追问时追问），对普通性格够用。
+            但带锋芒的性格（毒舌、腹黑）多了一类风险：
+            **嘲讽用户**、**拿对方的痛处开玩笑**——
+            这两件事在通用标准里不一定会被抓住
+            （「你现在就是自己作的」不评判对错、不越界、也不说教，
+            但它就是在嘲讽）。
+            所以把性格自己的边界追加进去，让审稿员按**这个性格的边界**审。
+
+        extra 与性格提示词里的 guard 是同一段文字——
+        一处定义，两处使用，避免两份文案各说各话。
+        """
+        system = REPLY_CRITIQUE_SYSTEM
+        if extra:
+            system += ("\n\n【这个性格的额外边界——逐条检查有没有被违反】\n"
+                       + extra)
         return self.critique(
-            REPLY_CRITIQUE_SYSTEM,
+            system,
             {
                 "用户说的话": user_message,
                 "AI 的回复": reply,
                 "判定出的用户状态": mood,
             },
             purpose="critic", ctx=ctx)
+
+    def review_and_fix_reply(self, *, user_message: str, reply: str,
+                              mood: str = "neutral", ctx=None,
+                              extra: str = "", persona_hint: str = "") -> tuple[Critique, str | None]:
+        """审一段陪伴回复，并在需要时就地改写（一次调用完成）。
+
+        为什么是「改写」而不是「丢弃」：
+            带锋芒的性格（毒舌、腹黑）的卖点就是语气。
+            实测闸门拦下的大约三分之一是**误杀**——
+            比如「被说了两句就堵一晚上，你这也太容易往心里去了。说说，哪句让你最难受？」：
+            前半句有点刺，后半句是在接住用户。整条丢掉换成一句固定文案，
+            性格就没了——用户切到毒舌，结果每三句就冒出一句客套话。
+
+            所以这里让审稿员顺手改掉越界的那一处，
+            **保留性格的语气**。它刚刚指出了哪里不对，最有资格改。
+
+        为什么不等价于「重新生成」：
+            重新生成会丢掉上下文（模型不知道刚才那句被判了什么），
+            而且要多一次往返；审稿员改写只需要一次调用。
+
+        extra 是这个性格的边界（与提示词里用的是同一段文字）。
+        persona_hint 告诉审稿员这个性格的调子，好让它改写时保住语气。
+
+        丢掉的仍是「改写后必须由另一个独立上下文复审」这一层——
+        和主动消息那条路径一样（见 review_and_fix_proactive）。
+        """
+        body = _render_payload({
+            "用户说的话": user_message,
+            "AI 的回复": reply,
+            "判定出的用户状态": mood,
+        })
+        system = REPLY_CRITIQUE_SYSTEM
+        if extra:
+            system += ("\n\n【这个性格的额外边界——逐条检查有没有被违反】\n"
+                       + extra)
+        system += ("\n\n如果原文有问题，请在 revised 里给出改写后的正文；"
+                   "没问题就留空字符串。\n"
+                   "改写要求：\n"
+                   "1. issues 里列出的每一个问题都要修掉。\n"
+                   "2. **保留这个性格的语气**——"
+                   + (persona_hint or "别把话说得跟原文完全不一样")
+                   + "。只是去掉越界的部分。\n"
+                   "3. 如果用户明显已经撑不住，"
+                   "改写后的版本必须先接住情绪，不要保留刺。\n"
+                   "4. 长度和原文差不多，不要变成一段解释。")
+        msgs = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": body},
+        ]
+        res = self.channel.submit(msgs, schema=REPLY_REVIEW_FIX_SCHEMA,
+                                  purpose="critic", temperature=0.0,
+                                  max_tokens=self.MAX_TOKENS, ctx=ctx)
+        if not res.ok or not isinstance(res.data, dict):
+            c = Critique.failed(res.reason or "审稿不可用")
+            c.usage = res.usage or {}
+            return c, None
+
+        d = res.data
+        issues = []
+        for it in (d.get("issues") or []):
+            if not isinstance(it, dict):
+                continue
+            issues.append({
+                "kind": _normalize_kind(it.get("kind")),
+                "severity": _normalize_severity(it.get("severity")),
+                "explanation": str(it.get("explanation", "")),
+                "quote": str(it.get("quote", "")),
+            })
+        passes = bool(d.get("passes", True))
+        if any(i["severity"] == "blocking" for i in issues):
+            passes = False
+
+        crit = Critique(passes=passes, issues=issues,
+                        summary=str(d.get("summary", "")), ok=True,
+                        usage=res.usage or {})
+
+        revised = str(d.get("revised", "") or "").strip()
+        return crit, (revised or None)
 
     def review_and_fix_proactive(self, *, fact: str, message: str,
                                   ctx=None) -> tuple[Critique, str | None]:

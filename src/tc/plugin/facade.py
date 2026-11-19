@@ -345,6 +345,7 @@ class ThirdChair:
             wrote=[self._to_item(e) for e in reply.wrote],
             pending=pending,
             degraded=reply.degraded,
+            guarded=reply.guarded, guard_reason=reply.guard_reason,
             elapsed_ms=elapsed,
         )
 

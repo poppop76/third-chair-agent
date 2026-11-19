@@ -30,8 +30,17 @@ from __future__ import annotations
 import math
 import re
 
-_THINK_RE = re.compile(r"<think\b[^>]*>.*?</think>", re.S | re.I)
+# 思维链的标签在各家模型上不统一：
+#    <think>...</think>          标准写法
+#    <think>...</think>         MiniMax 某些版本带 mm: 前缀
+#    </think>                   还会夹一个零宽字符（U+200B）
+# 所以闭合标签**不能按字面匹配**——实测漏掉它时，
+# 用户会直接看到「</think>我先不急着给答案」这种东西。
+_THINK_CLOSE = r"</[^<>]{0,16}?think[^<>]{0,16}?>"
+_THINK_RE = re.compile(r"<think\b[^>]*>.*?" + _THINK_CLOSE, re.S | re.I)
 _THINK_OPEN_RE = re.compile(r"<think\b[^>]*>.*\Z", re.S | re.I)
+# 落单的闭合标签（开标签被别的逻辑吃掉了，或者模型只写了闭合那半截）
+_THINK_STRAY_CLOSE_RE = re.compile(_THINK_CLOSE, re.I)
 
 _KV_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_.\-]*)\s*[:：]\s*(.*?)\s*$")
 
@@ -52,6 +61,7 @@ def strip_think(text: str) -> str:
         return ""
     out = _THINK_RE.sub("", text)
     out = _THINK_OPEN_RE.sub("", out)
+    out = _THINK_STRAY_CLOSE_RE.sub("", out)
     return out.strip()
 
 

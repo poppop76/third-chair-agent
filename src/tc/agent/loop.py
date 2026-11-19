@@ -67,6 +67,10 @@ class LoopBudget:
     max_tool_calls: int = 6      # 工具调用总数上限
     deadline_s: float = 45.0     # 总时限
     max_tokens: int = 1500       # 每次生成的 token 上限（含推理模型的思维链）
+    # 截断后重试时的预算天花板。推理模型的思维链和最终结果共用 max_tokens，
+    # 给小了会被截断在思维链里（E33）。重试也不能无限加——
+    # 单轮 6000 足够覆盖实测最长的思维链（约 2500 token）。
+    max_tokens_hard: int = 6000
 
 
 @dataclass
@@ -80,6 +84,8 @@ class AgentResult:
     elapsed_ms: float = 0.0
     stopped_because: str = ""
     ok: bool = True
+    # 是不是被截断过、然后用更大的预算重来了一次
+    retried_after_truncation: bool = False
 
 
 class AgentLoop:
@@ -134,17 +140,51 @@ class AgentLoop:
             else:
                 openai_tools = all_tools
 
-            try:
-                res = target.chat(
-                    msgs,
-                    tools=openai_tools or None,
-                    tool_choice=None,
-                    temperature=temperature,
-                    max_tokens=budget.max_tokens,
-                    purpose=purpose,
-                )
-            except Exception as e:
-                result.stopped_because = f"调用失败: {e}"
+            # 截断重试（E33）。
+            #
+            # 推理模型的思维链和最终结果共用 max_tokens。给小了会出现
+            # finish_reason=length：既没有工具调用，也没有正文——
+            # 而且**看起来像正常返回**（HTTP 200、没有异常，只是内容是空的）。
+            # 实测 chat 这一轮 1500 不够用：模型内部在「要不要追问」上纠结时
+            # 思维链能吃掉一千多 token，结果就是空回复 -> 降级成
+            # 「我这边暂时有点卡」。
+            #
+            # 所以这里不用「截断就放弃」，而是**加倍预算把这一轮重来一次**。
+            # 正常轮次不受影响（max_tokens 是天花板，不是目标），
+            # 只有真的被截断的那一轮多花。
+            turn_tokens = budget.max_tokens
+            truncated_retries = 0
+            call_failed = False
+            while True:
+                try:
+                    res = target.chat(
+                        msgs,
+                        tools=openai_tools or None,
+                        tool_choice=None,
+                        temperature=temperature,
+                        max_tokens=turn_tokens,
+                        purpose=purpose,
+                    )
+                except Exception as e:
+                    result.stopped_because = f"调用失败: {e}"
+                    result.ok = False
+                    call_failed = True
+                    break
+                if (res.get("finish_reason") == "length"
+                        and truncated_retries < 1
+                        and turn_tokens < budget.max_tokens_hard):
+                    truncated_retries += 1
+                    turn_tokens = min(turn_tokens * 2, budget.max_tokens_hard)
+                    result.retried_after_truncation = True
+                    continue
+                break
+
+            if call_failed:
+                break
+
+            # 重试过还是被截断：思维链吃光了预算，模型根本没走到提交那一步。
+            if res.get("finish_reason") == "length":
+                result.stopped_because = "输出被截断（max_tokens 不足）"
                 result.ok = False
                 break
 
@@ -163,12 +203,6 @@ class AgentLoop:
                         result.elapsed_ms = (time.perf_counter() - t0) * 1000
                         return result
 
-            # 被截断：思维链吃光了预算，模型根本没走到提交那一步。
-            # 这时候继续下一轮只会再被截断一次，不如立刻收。
-            if res.get("finish_reason") == "length":
-                result.stopped_because = "输出被截断（max_tokens 不足）"
-                result.ok = False
-                break
 
             if not tool_calls:
                 # 模型直接给散文，没调 submit。
@@ -196,7 +230,30 @@ class AgentLoop:
 
                 if text_field and content.strip():
                     # 散文就是答案本身。
-                    data = {text_field: content.strip()}
+                    #
+                    # **先剥思维链**：模型走散文路径时（实测约 7% 的轮次），
+                    # content 里带着 <think>...</think>。
+                    # 那是模型的内心独白，不是给用户看的内容——
+                    # 直接当回复发出去，用户会看到「<think>用户分享成就…」
+                    # 这种东西。实测元气活泼那一档 6 条回复里有 2 条中招。
+                    prose = strip_think(content)
+                    if not prose:
+                        # 整段都是思维链，等于没回答。
+                        # 再问一次，但要明确说「别写思考过程」。
+                        if submit_schema is not None and text_retries < 1:
+                            text_retries += 1
+                            msgs.append({"role": "assistant", "content": content})
+                            msgs.append({
+                                "role": "user",
+                                "content": "你刚才只写了思考过程，没有给出回答。"
+                                           "请直接给出回复正文，不要写思考过程。"
+                            })
+                            continue
+                        result.content = content
+                        result.stopped_because = "模型只给了思维链，没有正文"
+                        result.elapsed_ms = (time.perf_counter() - t0) * 1000
+                        return result
+                    data = {text_field: prose}
                     result.data = data
                     result.content = content
                     result.stopped_because = "模型以散文作答（按正文采用）"
@@ -287,7 +344,7 @@ def _extract_fields(content: str, schema: dict | None) -> dict | None:
     """
     if not content or not schema:
         return None
-    from ..llm.protocol import coerce_to_schema, hint_keys, nested, parse_kv_lines
+    from ..llm.protocol import strip_think,  coerce_to_schema, hint_keys, nested, parse_kv_lines
     allowed = set(hint_keys(schema))
     lines = parse_kv_lines(content, allowed=allowed, include_think=True)
     if not lines:

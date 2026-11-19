@@ -111,6 +111,21 @@ class TestLineProtocol(unittest.TestCase):
         self.assertNotIn("think", strip_think(text))
         self.assertEqual(parse_kv_lines(text)["valence"], "-0.3")
 
+    def test_strips_think_with_odd_closing_tag(self):
+        # 实测漏掉过：MiniMax 偶尔把闭合标签写成带 mm: 前缀、
+        # 还夹一个零宽字符的样子。用户会直接看到这串东西。
+        zw = chr(0x200B)
+        text = ("先说是什么事。" + "</" + zw + "mm:think>我先不急着给答案")
+        out = strip_think(text)
+        self.assertNotIn("think", out)
+        self.assertNotIn("mm:think", out)
+        self.assertIn("先说是什么事", out)
+
+    def test_strips_standalone_closing_tag(self):
+        text = "</think>你先把事情说清楚。"
+        out = strip_think(text)
+        self.assertNotIn("think", out)
+        self.assertIn("你先把事情说清楚", out)
     def test_nested_roundtrip(self):
         lines = parse_kv_lines("A.feeling: x\nB.need: y")
         self.assertEqual(nested(lines),

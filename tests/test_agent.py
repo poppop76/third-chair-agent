@@ -34,7 +34,8 @@ class _FakeTarget:
 
     def chat(self, messages, *, schema=None, temperature=0.35, max_tokens=400,
              timeout_s=None, purpose="chat", tools=None, tool_choice=None):
-        self.calls.append({"messages": list(messages), "tools": tools})
+        self.calls.append({"messages": list(messages), "tools": tools,
+                          "max_tokens": max_tokens})
         if not self.script:
             return {"content": "", "usage": {}, "raw": {}, "tool_calls": []}
         step = self.script.pop(0)
@@ -226,6 +227,78 @@ class TestLoopBudget(unittest.TestCase):
         tool_msgs = [m for m in last_msgs if m.get("role") == "tool"]
         self.assertTrue(tool_msgs)
         self.assertIn("美术馆", tool_msgs[0]["content"])
+
+
+class TestTruncationRetry(unittest.TestCase):
+    """被截断要重试，不能直接放弃。
+
+    推理模型的思维链和最终结果共用 max_tokens（E33）。
+    给小了会出现 finish_reason=length：既没有工具调用，也没有正文——
+    而且**看起来像正常返回**（HTTP 200、没有异常，只是内容是空的）。
+    实测 1500 不够用时，用户看到的是「我这边暂时有点卡」，
+    而模型其实什么都没说。
+    """
+
+    def test_truncated_response_is_retried_with_bigger_budget(self):
+        tgt = _FakeTarget([
+            {"content": "思考到一半", "usage": {}, "raw": {},
+             "finish_reason": "length", "tool_calls": []},
+            _tool_call("submit", {"reply": "在的"}),
+        ])
+
+        class _C:
+            def target_for(self, p, ctx):
+                return tgt
+        loop = AgentLoop(_C())
+        res = loop.run([{"role": "user", "content": "x"}],
+                       submit_schema={"type": "object",
+                                      "properties": {"reply": {"type": "string"}},
+                                      "required": ["reply"]},
+                       budget=LoopBudget(max_turns=3, max_tokens=1500))
+        self.assertTrue(res.ok, res.stopped_because)
+        self.assertEqual(res.data["reply"], "在的")
+        self.assertTrue(res.retried_after_truncation)
+        self.assertEqual(len(tgt.calls), 2)
+        # 第二次的预算必须更大
+        self.assertGreater(tgt.calls[1]["max_tokens"], tgt.calls[0]["max_tokens"])
+
+    def test_retry_is_bounded(self):
+        """不能无限重试——两次还截断就明确失败。"""
+        trunc = {"content": "", "usage": {}, "raw": {},
+                 "finish_reason": "length", "tool_calls": []}
+        tgt = _FakeTarget([trunc, trunc])
+
+        class _C:
+            def target_for(self, p, ctx):
+                return tgt
+        loop = AgentLoop(_C())
+        res = loop.run([{"role": "user", "content": "x"}],
+                       submit_schema={"type": "object",
+                                      "properties": {"reply": {"type": "string"}},
+                                      "required": ["reply"]},
+                       budget=LoopBudget(max_turns=3, max_tokens=1500))
+        self.assertFalse(res.ok)
+        self.assertIn("截断", res.stopped_because)
+        self.assertLessEqual(len(tgt.calls), 2)
+
+    def test_budget_ceiling_is_respected(self):
+        """重试也不能超过预算天花板。"""
+        trunc = {"content": "", "usage": {}, "raw": {},
+                 "finish_reason": "length", "tool_calls": []}
+        tgt = _FakeTarget([trunc, trunc])
+
+        class _C:
+            def target_for(self, p, ctx):
+                return tgt
+        loop = AgentLoop(_C())
+        loop.run([{"role": "user", "content": "x"}],
+                 submit_schema={"type": "object",
+                                "properties": {"reply": {"type": "string"}},
+                                "required": ["reply"]},
+                 budget=LoopBudget(max_turns=3, max_tokens=1500,
+                                   max_tokens_hard=2000))
+        for c in tgt.calls:
+            self.assertLessEqual(c["max_tokens"], 2000)
 
 
 class TestStateCrossCheck(unittest.TestCase):

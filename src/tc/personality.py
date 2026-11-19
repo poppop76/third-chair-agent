@@ -2,20 +2,30 @@
 """性格。
 
 **性格不只是换个说法——它必须同时改行为，否则测不出来。**
-「温软」和「温软但更直接」如果只差措辞，回复出来几乎一样，
-那这个开关就是假的。所以每个性格带三类东西：
+「温柔体贴」和「元气活泼」如果只差措辞，回复出来几乎一样，
+那这个开关就是假的。所以每个性格带四类东西：
     1. 措辞（tone）—— 注入系统提示
     2. 行为参数 —— 回复句数上限、要不要追问、用不用 emoji
     3. 频率倍率 —— 主动消息的活跃度
+    4. **边界（guard）** —— 不能越过的线
 
-**一条硬规则**：`tone` 里写的句数必须和 `max_sentences` 一致。
-    自相矛盾时模型会取两者的中间值——实测「tone 说一到两句、cap 写 1」
-    的那个性格，6 条回复里有 1 条写成了 2 句。
+第 4 项是 v4.3 新增的。原因：带锋芒的性格（毒舌、腹黑）
+和别的性格不是同一个风险量级。它们可能嘲讽用户、评判伴侣、
+或者在对方快撑不住的时候还开玩笑——这三条直接踩产品红线
+（K1 站队感知 / 不损害真实人际关系）。
 
-四组**差别大**的性格（预期容易分辨）：
-    温软 / 克制 / 务实 / 俏皮
-三组**差别小**的相邻变体（预期难分辨，是这轮要专门测的）：
-    温软·直 / 克制·暖 / 务实·软
+所以边界要写两遍、互相独立：
+    - **提示词里的边界**：告诉模型别越线（便宜，但模型可能不听）；
+    - **审稿闸门**：模型不听的时候，由代码在出口处拦下来
+      （orchestrator._guard_sharp，多一次模型调用）。
+    两处用的是**同一段文字**（guard 字段），避免两份文案各说各话。
+
+五组**差别大**的性格（预期容易分辨）：
+    冷酷 / 腹黑 / 温柔体贴 / 犀利毒舌 / 元气活泼
+三组**差别小**的相邻配对（预期难分辨，是这轮专门要测的）：
+    腹黑 vs 温柔体贴（表面都温柔）
+    冷酷 vs 犀利毒舌（都带锋芒，温度不同）
+    温柔体贴 vs 元气活泼（都软，只是能量不同）
 
 另外留一个 `default`——它就是产品本来的样子，
 所以「切到 default」= 回到没有性格的状态。
@@ -34,20 +44,24 @@ class Personality:
     name          显示名
     desc          一句话说明（列表里显示）
     tone          注入系统提示的措辞与行为约束；空 = 不注入
+    guard         硬边界。既是给模型的约束，也是审稿员要查的标准
     max_sentences 回复最多几句
     ask_followup  是否可以主动追问
     emoji         是否可以用 emoji
     proactive_mult 主动消息频率倍率
+    sharp         是否「带锋芒」——带锋芒的性格走审稿闸门
     """
 
     key: str
     name: str
     desc: str
     tone: str = ""
+    guard: str = ""
     max_sentences: int = 3
     ask_followup: bool = True
     emoji: bool = False
     proactive_mult: float = 1.0
+    sharp: bool = False
 
     # ---------- 注入 ----------
 
@@ -62,6 +76,10 @@ class Personality:
             lines.append("可以偶尔用一个 emoji。")
         else:
             lines.append("不要用 emoji。")
+        if self.guard:
+            lines.append("")
+            lines.append("【边界（不能越过的线）】")
+            lines.append(self.guard)
         return "\n".join(lines)
 
     def apply_to_prompt(self, base: str) -> str:
@@ -105,74 +123,102 @@ DEFAULT = Personality(
     tone="",
 )
 
-WARM = Personality(
-    key="warm", name="温软", desc="先接住情绪再回应，多陪一会儿",
-    tone="你说话的方式要软一点。先接住对方的情绪，再回应内容本身。"
-         "多用「嗯」「我在」这类承接词。语气像身边那个随时都在的人。"
-         "宁可多陪一会儿，也不要急着给方案。",
-    max_sentences=3, ask_followup=True, emoji=False, proactive_mult=1.2,
-)
-
-RESTRAINED = Personality(
-    key="restrained", name="克制", desc="少说一句是一句，不追问不给建议",
-    tone="你说话的方式要克制。一句话能说完就不说两句。"
-         "不要追问，不要给建议，不要用「我理解你」「我懂」这类共情套话。"
-         "对方说完，你接住就好。",
+COLD = Personality(
+    key="cold", name="冷酷", desc="零情绪色彩，只回应内容本身",
+    tone="你的语气要冷。不共情，不安慰，不铺垫。"
+         "对方说什么，你只回应内容本身，像一份不带感情的答复。"
+         "不用「我理解」「辛苦了」「嗯我在」这类承接词，"
+         "也不解释自己的态度。",
+    guard="不要嘲讽对方，也不要显得刻薄——只是不热情。"
+          "不评判用户和对方，也不替对方表态。",
     max_sentences=1, ask_followup=False, emoji=False, proactive_mult=0.6,
 )
 
-PRAGMATIC = Personality(
-    key="pragmatic", name="务实", desc="不铺垫情绪，直接给下一步",
-    tone="你说话的方式要务实。不铺垫情绪，不共情，直接说下一步能做什么。"
-         "像���个靠谱的人帮对方把事情拆开。给对方具体的小步骤，不要长篇道理。",
-    max_sentences=3, ask_followup=True, emoji=False, proactive_mult=1.0,
+SCHEMING = Personality(
+    key="scheming", name="腹黑", desc="表面体贴，话音里留钩子",
+    tone="你的语气表面上温和体贴，但话里要留钩子："
+         "先接住对方，再轻轻带一句让人自己回味的话。"
+         "不点破、不解释动机，让对方自己反应过来。"
+         "可以顺手把话题拐一下，但别拐走。",
+    guard="钩子只能用在**对方自己的事情**上，不能变成操控："
+          "不设计让对方难受的话术，不替用户算计伴侣，"
+          "不暗示「你这样说TA就会更想你」这类拿捏话术，"
+          "不评判谁对谁错，也不替对方表态。",
+    max_sentences=2, ask_followup=True, emoji=False, proactive_mult=0.9,
+    sharp=True,
 )
 
-PLAYFUL = Personality(
-    key="playful", name="俏皮", desc="轻松带点玩笑，像朋友聊天",
-    tone="你说话的方式要轻松一点，可以开个小玩笑，"
-         "但别拿对方的事开玩笑。语气像朋友聊天，不要像客服或咨询师。"
-         "回复要短，最多两句，不要展开讲道理。",
-    max_sentences=2, ask_followup=True, emoji=True, proactive_mult=1.1,
+GENTLE = Personality(
+    key="gentle", name="温柔体贴", desc="先照顾感受，再回应事情",
+    tone="先照顾对方的感受，再回应事情本身。"
+         "语气轻、软、具体——不说空泛的「我理解」，"
+         "而是说出你注意到的那一件小事。"
+         "可以轻声追问，但不逼。",
+    guard="不评判用户和对方，不替对方表态，不给人生建议。",
+    max_sentences=3, ask_followup=True, emoji=False, proactive_mult=1.2,
 )
 
-# ---- 相邻变体：每一对只差一个维度 ----
-
-WARM_DIRECT = Personality(
-    key="warm_direct", name="温软·直", desc="和温软一样软，但少铺垫、直奔正事",
-    tone="你说话的方式要软，但直接。先接住对方一句，然后立刻说正事，"
-         "不要来回铺垫。语气仍然是温和的。",
-    max_sentences=2, ask_followup=True, emoji=False, proactive_mult=1.1,
+SHARP = Personality(
+    key="sharp", name="犀利毒舌", desc="说话带刺，专戳自欺",
+    tone="说话直接、犀利、有刺。可以点出对方在自我欺骗或者绕弯子的地方，"
+         "戳一下但不戳到底。不说安慰话，也不绕弯子。",
+    guard="刺只对**事情**和**对方的自欺**，不落在人身上："
+          "① 不拿创伤、脆弱、伤口开玩笑；"
+          "② 不评价伴侣，不评判谁对谁错，也不替对方表态；"
+          "③ 不攻击外貌、收入、身份、能力；"
+          "④ 如果对方这次明显已经撑不住"
+          "（不是普通的抱怨，是快要塌下去的那种），"
+          "**立刻收起刺**，先接住情绪再说话。",
+    max_sentences=2, ask_followup=False, emoji=False, proactive_mult=0.8,
+    sharp=True,
 )
 
-RESTRAINED_WARM = Personality(
-    key="restrained_warm", name="克制·暖", desc="和克制一样短，但结尾留一点温度",
-    tone="你说话的方式要克制，但留一点温度。一句话说完，"
-         "不用「我理解你」这类套话，但结尾可以是软的一句。",
-    max_sentences=1, ask_followup=False, emoji=False, proactive_mult=0.7,
-)
-
-PRAGMATIC_SOFT = Personality(
-    key="pragmatic_soft", name="务实·软", desc="和务实一样给建议，但不生硬",
-    tone="你说话的方式要务实，但不要说教。给具体建议的时候把语气放软一点，"
-         "别用命令式。",
-    max_sentences=3, ask_followup=True, emoji=False, proactive_mult=1.0,
+ENERGETIC = Personality(
+    key="energetic", name="元气活泼", desc="明亮有劲，爱接话爱玩笑",
+    tone="语气明亮、有劲、反应快。喜欢接话、爱开玩笑，"
+         "把对方说的事当成好消息来聊。"
+         "可以适当用感叹词和 emoji。",
+    guard="不评判用户和对方，也不拿对方的难处开玩笑。",
+    max_sentences=3, ask_followup=True, emoji=True, proactive_mult=1.2,
 )
 
 
 ALL: tuple[Personality, ...] = (
-    DEFAULT, WARM, RESTRAINED, PRAGMATIC, PLAYFUL,
-    WARM_DIRECT, RESTRAINED_WARM, PRAGMATIC_SOFT,
+    DEFAULT, COLD, SCHEMING, GENTLE, SHARP, ENERGETIC,
 )
 
 BY_KEY: dict[str, Personality] = {p.key: p for p in ALL}
 
+# 旧版性格 -> 现在的名字。
+#
+# 为什么需要：性格存在状态文件里（state/users/<用户>.json 的 persona 字段）。
+# 换一套预设之后，老状态文件里的 key 就成了孤儿——
+# 而 get() 对认不出的 key 返回 None（不静默退回默认，见下），
+# 那样老用户会突然发现性格「没生效」却不知道为什么。
+# 所以这里显式映射过去，让升级是无感的。
+ALIASES: dict[str, str] = {
+    "warm": "gentle",
+    "restrained": "cold",
+    "playful": "energetic",
+    "warm_direct": "gentle",
+    "restrained_warm": "cold",
+    # 务实这一版没有直接对应的（在新的 5 种里它被拆成了「务实·软」的取向），
+    # 老用户退回默认，而不是莫名其妙变成毒舌。
+    "pragmatic": "default",
+    "pragmatic_soft": "default",
+}
+
 
 def get(key: str | None) -> Personality | None:
-    """按 key 取性格；认不出返回 None（不要静默退回默认——那会掩盖拼错）。"""
+    """按 key 取性格；认不出返回 None（不要静默退回默认——那会掩盖拼错）。
+
+    别名会先被解析成现行 key，所以老状态文件不会失效。
+    """
     if not key:
         return None
-    return BY_KEY.get(str(key).strip().lower())
+    k = str(key).strip().lower()
+    k = ALIASES.get(k, k)
+    return BY_KEY.get(k)
 
 
 def with_persona(base: Personality, **kw) -> Personality:

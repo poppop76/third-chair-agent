@@ -46,6 +46,11 @@ class ChatReply:
     pending: list[PendingMemory] = field(default_factory=list)
     degraded: bool = False
     elapsed_ms: float = 0.0
+    # 锋芒闸门拦下了这一条（见 docs/plugin-api.md 4.2c）。
+    # 宿主要知道「这句不是模型原话，是安全兜底」，
+    # 否则会把它当成模型的态度去调教。
+    guarded: bool = False
+    guard_reason: str = ""
 
 
 @dataclass
