@@ -168,13 +168,15 @@ class TestToolWiring(TempAppCase):
         所以这里钉的是**结构不变量**：工具还在、返回的是列表。
     """
 
-    def test_memory_tools_returns_both_tools(self):
+    def test_memory_tools_returns_all_tools(self):
         from tc.agent.tools import memory_tools
         tools = memory_tools(self.app.retriever, store=self.app.store)
         self.assertIsInstance(tools, list)
-        self.assertEqual(len(tools), 2, "记忆工具必须有两个")
+        # 三个：检索事实 / 列共享层 / 列印象（v4.8 加了 list_impressions）
+        self.assertEqual(len(tools), 3, "记忆工具必须有三个")
         names = {t.name for t in tools}
-        self.assertEqual(names, {"search_memory", "list_shared"})
+        self.assertEqual(names, {"search_memory", "list_shared",
+                                 "list_impressions"})
 
     def test_agent_gets_the_memory_tools(self):
         """编排层拿到的工具集里必须有记忆工具。

@@ -100,6 +100,8 @@ class App:
         self.embedder = self.storage.embedder
         self.index = self.storage.index
         self.retriever = self.storage.retriever
+        # L2 印象层（v4.8）
+        self.impressions = getattr(self.storage, "impressions", None)
         self.output = self.chair.output
         self.client = self.chair.client
         self.judge = self.chair.judge

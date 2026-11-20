@@ -72,6 +72,7 @@ COMMANDS = [
     Command("/quiet", "", "进入勿扰"),
     Command("/carry", "[send <文本>]", "转达账本：看 AI 替你带过什么 / 请求带一句"),
     Command("/persona", "[<性格>]", "查看 / 切换 AI 的性格"),
+    Command("/impressions", "[deny <主题词>]", "查看我对对方的印象 / 否认一条"),
     Command("/history", "[<轮数>]", "看当前会话的最近几轮对话"),
     Command("/sessions", "", "列出所有会话"),
     Command("/new", "[<名字>]", "新建一个会话（旧的留着，可 /resume 回去）"),
@@ -147,6 +148,7 @@ class Repl:
             "/confirm": self._confirm,
             "/carry": self._carry,
             "/persona": self._persona,
+            "/impressions": self._impressions,
             "/history": self._history,
             "/sessions": self._sessions,
             "/new": self._new,
@@ -376,6 +378,60 @@ class Repl:
             return 1
         self._say(f"性格已切换为「{p.name}」（{p.desc}）")
         return 0
+
+    def _impressions(self, arg: str = "") -> int:
+        """查看 / 否认印象。
+
+        /impressions                列出当前用户的全部印象
+        /impressions <主题词>       看某条印象的详情与证据
+        /impressions deny <主题词>  否认一条印象（用户的否认权最高）
+        """
+        arg = (arg or "").strip()
+        if arg.startswith("deny"):
+            key = arg[4:].strip()
+            if not key:
+                self._say("用法：/impressions deny <主题词>")
+                return 1
+            try:
+                imp = self.chair.deny_impression(key)
+            except KeyError as e:
+                self._say(f"找不到：{e}")
+                return 2
+            self._say(f"已否认「{imp.key}」，它不会再影响 AI 的判断。")
+            self._say(f"原表述：{imp.statement}")
+            return 0
+
+        imps = self.chair.list_impressions()
+        if not imps:
+            self._say("还没有印象。")
+            self._say("印象需要反复出现的证据才成立——一次性情绪不算。")
+            return 0
+        # 状态给中文名：终端是给人看的。
+        label = {"active": "生效", "tentative": "证据不足（暂不生效）",
+                 "stale": "已变淡（自动退场）", "superseded": "已被新版本取代",
+                 "denied": "已否认（你否认过，不再使用）"}
+        if not arg:
+            self._say("我对对方的印象（软判断，会随时间变淡、可以被推翻）：")
+            for i in imps:
+                self._say(f"  [{i.key}] {i.statement}")
+                self._say(f"      置信 {i.confidence:.2f} · "
+                          f"{label.get(i.status, i.status)} · "
+                          f"证据 {len(i.evidence)} 条")
+            self._say("详情：/impressions <主题词>　否认：/impressions deny <主题词>")
+            return 0
+
+        for i in imps:
+            if i.key == arg:
+                self._say(f"[{i.key}] {i.statement}")
+                self._say(f"  状态 {label.get(i.status, i.status)}　"
+                          f"置信 {i.confidence:.2f}　"
+                          f"建立于 {i.first_asserted[:10]}")
+                self._say(f"  证据（{len(i.evidence)} 条）：")
+                for e in i.evidence:
+                    self._say(f"    - {e.observed_at}　{e.ref}")
+                return 0
+        self._say(f"没有这个主题词的印象：{arg}")
+        return 2
 
     def _history(self, arg: str = "") -> int:
         """看当前会话的最近几轮对话。"""

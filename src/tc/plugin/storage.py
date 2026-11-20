@@ -82,6 +82,7 @@ class FileStorage:
         # 延迟导入：numpy 只在真的用文件后端时才加载。
         # 只要「翻译」能力的宿主项目不该被 numpy 拖住。
         from ..infra.embedder import HashEmbedder, OnnxEmbedder
+        from ..memory.impression import ImpressionStore
         from ..memory.index import VectorIndex
         from ..memory.retrieve import Retriever
         from ..memory.store import MemoryStore
@@ -101,9 +102,14 @@ class FileStorage:
             Path(embedder_dir) if embedder_dir
             else self.root / "models" / "embedder")
         self.index = VectorIndex(self.store, self.embedder)
+        # L2 印象层（v4.8）：关于人的**可变**判断。
+        # 按**观察者**分目录（p_A / p_B），没有 shared——
+        # 「B 不喜欢被追问」是 A 的观察，B 不该看到。
+        self.impressions = ImpressionStore(self.memories / "impressions")
         self.retriever = Retriever(self.store, self.index, self.embedder,
                                    floor=cosine_floor, top_k=top_k,
-                                   strong_floor=strong_floor)
+                                   strong_floor=strong_floor,
+                                   impressions=self.impressions)
         # 转达账本：单独一份 JSON，不进记忆层（理由见 memory/carry.py）。
         self.carries = CarryLedger(self.state_dir / "carries.json")
 
@@ -123,18 +129,49 @@ class FileStorage:
         return ok
 
     def search(self, query: str, ctx: Context,
-               top_k: int | None = None) -> list[MemoryItem]:
-        hits = self.retriever.search(query, ctx, top_k=top_k)
+               top_k: int | None = None,
+               floor: float | None = None,
+               expand: bool = False) -> list[MemoryItem]:
+        # **floor / expand 必须在这里也接受**（v4.8）。
+        #
+        # 记忆工具调用的是 retriever.search(query, ctx, floor=..., expand=True)。
+        # 存储层的 search 早就是「检索器 + 存储协议」的双重身份，
+        # 工具层因此直接调它——而它当时只认 (query, ctx, top_k)，
+        # 于是每次工具调用都抛 TypeError。
+        #
+        # 这类「签名少一个可选参数」的故障有一个恶劣性质：
+        #     它不抛到顶层（工具层吞掉了），模型看到的是「检索失败」，
+        #     然后自动改用另一个能用的工具，于是**功能降级但看起来正常**。
+        # 所以存储层的 search 必须与检索器**同签名**。
+        hits = self.retriever.search(query, ctx, top_k=top_k,
+                                     floor=floor, expand=expand)
         out: list[MemoryItem] = []
         for h in hits:
             out.append(MemoryItem(
                 text=h.text, fact_type=h.fact_type,
                 content_hash=h.content_hash, scope=h.scope, file=h.file,
                 key=f"{h.file}#{h.content_hash}", score=float(h.score),
+                line_start=h.line_start,
+                mentions=h.mentions,
+                mentioned_at=list(h.mentioned_at),
+                created_at=h.created_at,
+                last_updated=h.last_updated,
                 metadata={"cosine": round(h.cosine, 4),
-                          "keyword": round(h.keyword, 4)},
+                          "keyword": round(h.keyword, 4),
+                          "is_neighbor": h.is_neighbor,
+                          "is_impression": h.is_impression,
+                          "confidence": round(h.confidence, 4)},
             ))
         return out
+
+    @property
+    def strong_floor(self) -> float:
+        """给 agent 用的严格相关线。
+
+        工具层用 getattr(retriever, "strong_floor", None) 取它，
+        取不到就退回宽松线——那时噪声记忆也会被塞给模型。
+        """
+        return float(getattr(self.retriever, "strong_floor", 0.52))
 
     def list_scope_entries(self, scope: str) -> list[Any]:
         return self.store.list_scope_entries(scope)
@@ -152,10 +189,19 @@ class FileStorage:
     # ---- 内部 ----
     @staticmethod
     def _item(entry) -> MemoryItem:
+        # file / line_start 必须带上（v4.8）：
+        #     印象层的证据要指向「哪个文件第几行」，
+        #     没有行号，「可核对」就只是说说而已。
         return MemoryItem(text=entry.text, fact_type=entry.fact_type,
                           content_hash=entry.content_hash, scope=entry.scope,
-                          file="", key=f"#{entry.content_hash}",
-                          owner=entry.owner)
+                          file=getattr(entry, "path", "") or "",
+                          key=f"#{entry.content_hash}",
+                          owner=entry.owner,
+                          line_start=getattr(entry, "line_start", 0),
+                          mentions=getattr(entry, "mentions", 1),
+                          mentioned_at=list(getattr(entry, "mentioned_at", []) or []),
+                          created_at=getattr(entry, "created_at", ""),
+                          last_updated=getattr(entry, "last_updated", ""))
 
 
 def _pick_embedder(model_dir: Path):
@@ -196,6 +242,9 @@ class InMemoryStorage:
         self._scopes: dict[str, list[MemoryItem]] = {}
         # 转达账本（内存版）
         self.carries = InMemoryCarryLedger()
+        # L2 印象层（内存版，语义与文件版一致）
+        from ..memory.impression import InMemoryImpressionStore
+        self.impressions = InMemoryImpressionStore()
 
     def append(self, scope: str, fact_type: str, text: str) -> MemoryItem:
         h = content_hash(text)
@@ -213,7 +262,12 @@ class InMemoryStorage:
 
     def search(self, query: str, ctx: Context,
                top_k: int | None = None,
-               floor: float | None = None) -> list[MemoryItem]:
+               floor: float | None = None,
+               expand: bool = False) -> list[MemoryItem]:
+        # floor / expand 与文件后端**同签名**（v4.8）。
+        # 记忆工具是按统一签名调用的，签名少一个可选参数就是
+        # 「工具每次调用都失败」——而失败被吞掉，看起来只是效果差一点。
+        # 内存后端没有向量，所以 expand（时间邻居展开）不适用，直接忽略。
         # 隔离在代码里：只遍历 ctx.allowed_scopes 的层，
         # 不存在「模型看到了但忍住没说」的可能。
         #
@@ -232,7 +286,35 @@ class InMemoryStorage:
                     continue
                 out.append(replace(item, score=round(score, 4)))
         out.sort(key=lambda i: (-i.score, i.key))
-        return out[:k]
+        out = out[:k]
+        # L2 印象层：与查询相关的**生效中**印象。
+        #
+        # 两道门：
+        #   1. 可见性——自己的私密层不在允许范围里，就一条都不给
+        #      （调解形态下 allowed_scopes 只有 shared，于是没有印象）；
+        #   2. 状态——只有 active 的（证据够、没过期、没被否认）。
+        # 印象不参与事实的 floor 线：它有自己的相关度门槛。
+        scope = f"p_{ctx.user}"
+        if scope in ctx.allowed_scopes:
+            try:
+                matches = self.impressions.match(query, ctx.user)
+            except Exception:
+                matches = []
+            for m in matches:
+                imp = m.impression
+                out.append(MemoryItem(
+                    text=imp.statement, fact_type="印象",
+                    content_hash=imp.id, scope=scope,
+                    file=f"impressions/{scope}/{imp.key}",
+                    key=f"impressions/{imp.id}",
+                    score=float(m.score),
+                    created_at=imp.first_asserted,
+                    last_updated=imp.last_updated,
+                    metadata={"is_impression": True,
+                              "impression_id": imp.id,
+                              "confidence": round(imp.confidence, 4)},
+                ))
+        return out
 
     def list_scope_entries(self, scope: str) -> list[Any]:
         return list(self._scopes.get(scope, []))

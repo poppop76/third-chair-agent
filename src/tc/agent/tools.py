@@ -33,6 +33,35 @@ from ..core.protocol import Context
 from .loop import ToolSpec
 
 
+def _is_impression(h) -> bool:
+    """这条命中是不是一条印象。
+
+    两种来源都要认：
+        - Hit（编排层直接用检索器时）
+        - MemoryItem（宿主把存储当检索器用时，标记放在 metadata 里）
+
+    为什么两种都要认：工具层拿到的「检索器」可以是宿主给的任何东西，
+    假定形状固定，宿主换个实现就会 AttributeError——
+    而 AttributeError 发生在**工具执行里**，会被 except 吞掉，
+    于是又变成「工具悄悄失效」的那一类故障。
+    """
+    if getattr(h, "is_impression", False):
+        return True
+    meta = getattr(h, "metadata", None) or {}
+    return bool(meta.get("is_impression"))
+
+
+def _confidence(h) -> float:
+    v = getattr(h, "confidence", None)
+    if v is None:
+        meta = getattr(h, "metadata", None) or {}
+        v = meta.get("confidence", 0.0)
+    try:
+        return float(v or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _stamp(h) -> str:
     """给一条记忆打上时间与频次标签。
 
@@ -46,12 +75,13 @@ def _stamp(h) -> str:
         这句才像人话，也是**记忆真正起作用**的样子。
     """
     bits = []
-    d = (h.created_at or "")[:10]
+    d = str(getattr(h, "created_at", "") or "")[:10]
     if d:
         bits.append(d)
-    if h.mentions and h.mentions > 1:
-        bits.append(f"提过{h.mentions}次")
-    if h.is_neighbor:
+    mentions = int(getattr(h, "mentions", 1) or 1)
+    if mentions > 1:
+        bits.append(f"提过{mentions}次")
+    if getattr(h, "is_neighbor", False):
         bits.append("邻近")
     return (" · " + " · ".join(bits)) if bits else ""
 
@@ -87,6 +117,14 @@ def memory_tools(retriever, *, store=None, top_k: int = 6) -> list[ToolSpec]:
                     f"不要从别的记忆里挑一条相近的来回答。")
         lines = []
         for h in hits:
+            if _is_impression(h):
+                # 印象必须**看起来就不像事实**：
+                # 它是模型归纳出来的软判断，会变淡、会被推翻、用户能否认。
+                # 混在事实里印出来，模型就会拿它当结论用——
+                # 那正是「自我实现的偏见回路」的起点。
+                lines.append(f"[印象·软判断·置信{_confidence(h):.2f}·仅自己可见]"
+                             f" {h.text}")
+                continue
             scope_label = "共享" if h.scope == "shared" else "仅自己可见"
             lines.append(f"[{scope_label}{_stamp(h)}] {h.text}")
         return "\n".join(lines)
@@ -129,6 +167,37 @@ def memory_tools(retriever, *, store=None, top_k: int = 6) -> list[ToolSpec]:
             return "共享层目前没有记录。"
         return "\n".join(rows[-20:])
 
+    def list_impressions(args: dict[str, Any], ctx: Context | None) -> str:
+        """列出「我观察到的关于对方的稳定印象」。
+
+        印象是**可变**的软判断：要有反复出现的证据才成立，
+        会随时间变淡，用户也可以否认。
+
+        为什么单独给一个工具：
+            检索是「按问题找事实」；印象是「这个人整体上是什么样」。
+            后者没法靠关键词检索命中，只能显式地问。
+            而且它必须**按需取用**——每轮都塞给模型，
+            模型就会照着印象说话，那正是这个产品要防的失败。
+        """
+        if ctx is None:
+            return "没有可用的会话上下文。"
+        imp_store = getattr(store, "impressions", None)
+        if imp_store is None:
+            return "当前环境没有启用印象层。"
+        try:
+            imps = [i for i in imp_store.list(ctx.user) if i.status == "active"]
+        except Exception as e:
+            return f"读取印象失败：{type(e).__name__}: {e}"
+        if not imps:
+            return ("目前还没有形成稳定的印象。"
+                    "印象需要反复出现的证据才成立，一次性的情绪不算。")
+        lines = [f"- {i.statement}（置信 {i.confidence:.2f}，{len(i.evidence)} 条证据）"
+                 for i in imps[:8]]
+        return ("你观察到的印象（软判断，不是事实）：\n" + "\n".join(lines) +
+                "\n注意：这些会随时间变淡、也可能被推翻，用户还明确否认过就不算。"
+                "可以用来理解对方、调整语气，"
+                "但不要当成「对方就是这样的人」下结论，也不要当成用户说过的话引用。")
+
     return [
         ToolSpec(
             name="search_memory",
@@ -150,6 +219,20 @@ def memory_tools(retriever, *, store=None, top_k: int = 6) -> list[ToolSpec]:
                 "required": ["query"],
             },
             handler=search,
+        ),
+        ToolSpec(
+            name="list_impressions",
+            description=(
+                "列出你观察到的、关于对方的稳定印象（可变的软判断）。"
+                "当你需要了解「对方大致是怎样的人」、要调整说话的分寸，"
+                "或用户问「你了解他/她吗」「你怎么看 TA」时调用。"
+                "闲聊、寒暄、不涉及人的特质时不要调用。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {},
+            },
+            handler=list_impressions,
         ),
         ToolSpec(
             name="list_shared",

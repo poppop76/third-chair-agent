@@ -83,6 +83,12 @@ class MemoryItem:
     created_at: str = ""
     last_updated: str = ""
     topic: list[str] = field(default_factory=list)
+    # 条目在 MD 文件里的行号（1 起）。
+    #
+    # 为什么要有（v4.8）：印象层的证据要指向**原文的具体位置**
+    # （「facts/p_A/xxx.md#L12」），否则「可核对」就是空话——
+    # 用户说「这条印象凭什么这么写」，得能直接翻到那一行。
+    line_start: int = 0
 
 
 @dataclass
@@ -104,6 +110,8 @@ class Entry:
     created_at: str = ""              # 第一次记下来的时间
     last_updated: str = ""            # 最后一次被提起的时间
     topic: list[str] = field(default_factory=list)  # 话题标签
+    # 相对记忆根目录的路径（v4.8）。印象层的证据引用要指向具体文件。
+    path: str = ""
 
     @property
     def line_text(self) -> str:
@@ -149,6 +157,7 @@ class MemoryStore:
         entries: list[Entry] = []
         current_type = "事件"
         created, updated = self._read_front_matter(path)
+        rel = self._rel(path)
         for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if raw.startswith("---"):
                 continue
@@ -165,6 +174,7 @@ class MemoryStore:
                     created_at=created,
                     last_updated=updated,
                     mentioned_at=[created[:10]] if created else [],
+                    path=rel,
                 ))
                 continue
             # 元数据行：挂在**上一条**条目上。
@@ -253,6 +263,7 @@ class MemoryStore:
                     created_at=e.created_at,
                     last_updated=e.last_updated,
                     topic=list(e.topic),
+                    line_start=e.line_start,
                 ))
         return out
 
@@ -315,6 +326,7 @@ class MemoryStore:
             body = header + entry.line_text + "\n" + self._render_meta(entry) + "\n"
             atomic_write_text(path, body)
             entry.line_start = len(header.splitlines()) + 1
+            entry.path = self._rel(path)
             self._hash_cache.setdefault(scope, {})[h] = path
         return entry
 
@@ -432,6 +444,17 @@ class MemoryStore:
         return removed
 
     # ---------- 内部 ----------
+    def _rel(self, path: Path) -> str:
+        """相对记忆根目录的路径（posix 风格）。
+
+        路径要能直接当成「证据引用」用，所以统一用 / 分隔，
+        Windows 上也不会出现反斜杠混进 JSON 的情况。
+        """
+        try:
+            return Path(path).relative_to(self.root).as_posix()
+        except ValueError:
+            return Path(path).name
+
     def _scope_of(self, path: Path) -> str:
         name = path.parent.name
         if name == "shared":

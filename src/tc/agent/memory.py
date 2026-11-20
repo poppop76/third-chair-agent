@@ -61,9 +61,41 @@ FACT_SCHEMA = {
                            "没有明确表达就是 false——不要替用户决定。",
         },
         "reason": {"type": "string", "description": "一句话说明判断依据"},
+        # ---- L2 印象层（v4.8）----
+        "impression": {
+            "type": "string",
+            "description": (
+                "从这次对话里可能看出的一条**关于人**的稳定印象，"
+                "一句软判断（可为空字符串）。\n"
+                "只有**反复出现过的模式**才算：\n"
+                "  - 该填：对方一贯怎样、对某类事一贯什么反应；\n"
+                "  - 不该填：一次性的情绪、单次事件、今天心情不好、随口一句。\n"
+                "措辞必须留余地：用「似乎」「好像」「倾向于」「多半」，"
+                "不要写成「TA 就是……」。"
+            ),
+        },
+        "impression_key": {
+            "type": "string",
+            "description": (
+                "上面那条印象的主题词，3–8 个字。\n"
+                "**同一个主题必须用同一个词**（例如统一写「不喜欢被追问」，"
+                "不要这次写「回避追问」、下次写「不爱被问」），"
+                "这样印象才能被累积证据、被更新、被推翻。\n"
+                "没有印象就填空字符串。"
+            ),
+        },
+        "impression_deny": {
+            "type": "boolean",
+            "description": (
+                "用户是否**明确否认**了某个印象。"
+                "例如「我不是不喜欢被追问」「别把我想成那样的人」。\n"
+                "否认了就填 true，并在 impression_key 里写被否认的那个主题词。"
+            ),
+        },
     },
     "required": ["worth", "type", "content", "subject", "event_date",
-                 "promote", "reason"],
+                 "promote", "reason", "impression", "impression_key",
+                 "impression_deny"],
 }
 
 FACT_SYSTEM = """你在帮一个人管理他的关系记忆。判断刚说的一句话是否值得长期记住。
@@ -83,6 +115,19 @@ FACT_SYSTEM = """你在帮一个人管理他的关系记忆。判断刚说的一
 subject：这件事主要是关于谁？关于自己填 A，关于对方填 B，双方相关填空字符串。
 拿不准就填空字符串。
 
+关于 impression（印象）：
+- 印象是**你观察到的、关于某个人的稳定模式**，不是这件事本身。
+  它会被单独存起来，累积证据、会随时间变淡、可以被推翻、用户可以否认。
+- **只有反复出现过的模式才填。** 一次性的情绪、单次事件、今天状态不好——都不算。
+  宁可留空。空着只是「暂时没印象」，填错了却是给人贴标签。
+- 措辞留余地：用「似乎」「好像」「倾向于」「多半」。
+  写成「TA 就是……」就是给一个人定性了，那不是印象，是判决。
+- impression_key 是**稳定的主题词**，3–8 个字。同一件事每次都要用同一个词，
+  否则印象永远攒不起来证据，也没法被更新或推翻。
+- 用户明确否认某个印象时（「我不是这样」「别把我想成那样」），
+  impression 留空，impression_deny 填 true，impression_key 写被否认的主题词。
+  **用户的否认优先于你的观察**，不要试图反驳或保留。
+
 只调用 submit 提交结果。"""
 
 
@@ -97,6 +142,10 @@ class FactDecision:
     event_date: str = ""
     promote: bool = False
     reason: str = ""
+    # ---- L2 印象层（v4.8）----
+    impression: str = ""        # 一句软判断（空 = 没有）
+    impression_key: str = ""    # 稳定主题词（3–8 字）
+    impression_deny: bool = False  # 用户明确否认了某个印象
     ok: bool = False
 
 
@@ -134,5 +183,8 @@ class MemoryDecider:
             event_date=str(d.get("event_date", "")).strip(),
             promote=bool(d.get("promote", False)),
             reason=str(d.get("reason", "")),
+            impression=str(d.get("impression", "") or "").strip(),
+            impression_key=str(d.get("impression_key", "") or "").strip(),
+            impression_deny=bool(d.get("impression_deny", False)),
             ok=True,
         )

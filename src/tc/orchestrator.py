@@ -38,6 +38,7 @@ from .core.protocol import Context
 from .events import OutputQueue
 from .llm.client import Client
 from .memory.gate import REJECT, decide_scope
+from .memory.impression import Evidence
 from .memory.scope import with_injected
 from .memory.store import Entry, MemoryStore
 
@@ -251,7 +252,7 @@ class Orchestrator:
         #     判定用户状态、决定要不要查记忆、生成回复、判断要不要记。
         #     拆成多次调用会让每轮对话付 3 次远端往返（实测 9–21 秒），
         #     合并后是 3–7 秒。
-        result = self._run_agent(message, ctx, history)
+        result, fact = self._run_agent(message, ctx, history)
 
         data = result.data or {}
         mood = self._mood_from(data, result)
@@ -293,11 +294,18 @@ class Orchestrator:
 
         # 9 落盘与留痕
         wrote, pending = self._write_if_warranted(data, ctx)
+        # 9.5 L2 印象层：把模型归纳出的印象固化成**可核对、可衰减**的记录。
+        #
+        # 为什么放在写事实**之后**：
+        #     印象要指向证据。而证据之一就是「这一轮刚记下的那条事实」——
+        #     先写事实，才拿得到它的文件与行号。
+        imp = self._solidify_impression(fact, ctx, wrote)
         self._log("handle", {"mode": ctx.mode, "user": ctx.user,
                              "mood": mood.state,
                              "tools": [t["name"] for t in result.tool_calls],
                              "turns": result.turns,
                              "wrote": len(wrote), "pending": len(pending),
+                             "impression": (imp.status if imp is not None else ""),
                              "degraded": degraded})
         return Reply(text=reply_text, mood=mood,
                      tools_used=[t["name"] for t in result.tool_calls],
@@ -397,7 +405,10 @@ class Orchestrator:
         if injected:
             self._log("agent_tools", {"tools": sorted(injected),
                                       "turns": result.turns})
-        return result
+        # fact 一并返回：印象字段只在**专门提取器**的结果里，
+        # 合并调用没有这两个字段（合并调用要同时顾着回复与隐私判断，
+        # 让它顺便归纳印象会拉低两边质量）。
+        return result, fact
 
     # ---------- 性格 ----------
 
@@ -478,6 +489,135 @@ class Orchestrator:
         if revised:
             return revised, True, "已改写:" + reason
         return self.SHARP_FALLBACK, True, reason
+
+    # ---------- L2 印象层 ----------
+
+    def _solidify_impression(self, fact, ctx: Context, wrote):
+        """把模型归纳出的印象固化成一条**可核对、可衰减**的记录。
+
+        六个机制（版本化 / 留档 / 证据可增可减 / 衰减 / 自动退场 / 可被否定）
+        都在 memory/impression.py 里；这里只负责**收集证据**并落库。
+
+        为什么证据必须来自读回来的东西：
+            印象如果凭空生成，它就只是模型的猜测。
+            只有当它能指向**具体的记忆条目**（哪个文件第几行），
+            用户才可能核对它、否认它、推翻它；
+            而「印象会自己变淡」这件事，
+            也正是靠这些证据的时间戳**算**出来的，不是靠谁记得改它。
+        """
+        store = getattr(self.store, "impressions", None)
+        if store is None or fact is None or not getattr(fact, "ok", False):
+            return None
+        observer = getattr(ctx, "user", "") or ""
+        if observer not in ("A", "B"):
+            return None
+        key = str(getattr(fact, "impression_key", "") or "").strip()
+        if not key:
+            return None
+
+        # 用户否认 -> 立刻停用。**否认权高于模型的观察。**
+        if getattr(fact, "impression_deny", False):
+            try:
+                imp = store.deny(observer, key, reason="用户否认")
+            except Exception as e:
+                self._log("impression", {"error": str(e), "action": "deny"})
+                return None
+            self._log("impression", {"id": imp.id if imp else "",
+                                      "action": "deny", "key": key})
+            return imp
+
+        statement = str(getattr(fact, "impression", "") or "").strip()
+        if not statement:
+            return None
+        subject = str(getattr(fact, "subject", "") or "").strip().upper()[:1]
+        if subject not in ("A", "B"):
+            # 默认是「关于对方」——印象层记的是「我对另一个人的观察」。
+            subject = "B" if observer == "A" else "A"
+
+        today = ""
+        try:
+            today = self.clock.now().strftime("%Y-%m-%d")
+        except Exception:
+            pass
+
+        evidence: list[Evidence] = []
+        # (a) 本轮刚写下的事实 —— 权重最高（它是**当下**的直接观察）
+        for item in wrote or []:
+            ref = self._evidence_ref(item)
+            if not ref:
+                continue
+            evidence.append(Evidence(
+                ref=ref,
+                observed_at=(str(getattr(item, "created_at", "")) or "")[:10] or today,
+                weight=1.0,
+                mentions=max(1, int(getattr(item, "mentions", 1) or 1)),
+                # 提起的日期：观察次数按**不同日期**算，
+                # 同一天说的三遍是同一件事，不是三个观察。
+                dates=[str(d)[:10] for d in (getattr(item, "mentioned_at", []) or [])],
+            ))
+        # (b) 历史里相关的条目 —— 权重低一些（它们只是**佐证**）
+        for h in self._impression_evidence_hits(statement, ctx):
+            ref = f"{h.file}#L{h.line_start}"
+            evidence.append(Evidence(
+                ref=ref,
+                observed_at=(str(getattr(h, "created_at", "")) or "")[:10] or today,
+                weight=0.6,
+                mentions=max(1, int(getattr(h, "mentions", 1) or 1)),
+                dates=[str(d)[:10] for d in (getattr(h, "mentioned_at", []) or [])],
+            ))
+
+        try:
+            imp = store.upsert(observer, subject=subject, key=key,
+                               statement=statement, evidence=evidence,
+                               # 带上嵌入器：主题词不稳定时按**语义**归并到同一条印象。
+                               # 不带的话印象会碎成一片、永远攒不够观察次数。
+                               embedder=self._embedder())
+        except Exception as e:
+            self._log("impression", {"error": str(e)})
+            return None
+        self._log("impression", {"id": imp.id, "key": imp.key,
+                                  "status": imp.status,
+                                  "confidence": imp.confidence,
+                                  "evidence": len(imp.evidence)})
+        return imp
+
+    def _embedder(self):
+        """取检索器用的嵌入器（印象层语义归并要靠它）。
+
+        宿主自带的存储可能没有嵌入器 —— 那时印象不归并，
+        宁可碎成几条，也不要把两条不同的印象错并成一条。
+        """
+        return getattr(self.retriever, "embedder", None)
+
+    @staticmethod
+    def _evidence_ref(item) -> str:
+        """把一条记忆变成「文件#行号」的证据引用。"""
+        f = str(getattr(item, "file", "") or "")
+        if not f:
+            return ""
+        ln = int(getattr(item, "line_start", 0) or 0)
+        return f"{f}#L{ln}" if ln else f
+
+    def _impression_evidence_hits(self, statement: str, ctx: Context):
+        """找支持这条印象的历史条目。
+
+        用的是**同一个检索器**，所以可见性规则自动生效：
+        检索只读 ctx.allowed_scopes 里的层——
+        调解形态下没有私密层，于是拿不到任何私密证据。
+        """
+        r = self.retriever
+        if r is None:
+            return []
+        try:
+            return list(r.search(statement, ctx, top_k=6, floor=0.40))
+        except TypeError:
+            # 宿主自带的存储可能不支持 floor 参数。
+            try:
+                return list(r.search(statement, ctx, top_k=6))
+            except Exception:
+                return []
+        except Exception:
+            return []
 
     # ---------- 记忆判断的合并 ----------
 

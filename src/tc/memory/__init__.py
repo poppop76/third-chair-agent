@@ -17,6 +17,11 @@ from __future__ import annotations
 from importlib import import_module
 from typing import Any
 
+from .impression import (
+    BaseImpressionStore, Evidence, Impression, ImpressionMatch,
+    ImpressionStore, InMemoryImpressionStore, compute_confidence,
+    decide_status, decay,
+)
 from .scope import (
     ALLOWED, allowed_scopes, contains_private, make_context, private_scope,
     scope_dir, with_injected, with_mode, with_user,
@@ -55,4 +60,7 @@ __all__ = [
     "ALLOWED", "allowed_scopes", "contains_private", "make_context",
     "private_scope", "scope_dir", "with_injected", "with_mode", "with_user",
     "FACT_TYPES", "PROACTIVE_TYPES", "Entry", "MemoryItem", "MemoryStore",
+    "BaseImpressionStore", "Evidence", "Impression", "ImpressionMatch",
+    "ImpressionStore", "InMemoryImpressionStore", "compute_confidence",
+    "decide_status", "decay",
 ]

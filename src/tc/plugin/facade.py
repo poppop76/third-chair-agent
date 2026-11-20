@@ -180,8 +180,29 @@ class ThirdChair:
         self.critic = Critic(self.client)
         self.decider = MemoryDecider(self.client)
         self.output = _BoundedOutput()
+        # **检索器与存储不是一回事**（v4.8 修一个 P0 级故障）。
+        #
+        # 存储负责读写，检索器负责打分 / 过滤 / 邻居展开。
+        # 这里之前传的是 storage，于是 memory_tools 拿到的是一个
+        # **不接受 floor / expand 参数**的 search()——
+        # 工具每次调用都抛 TypeError，被工具层的 except 吞掉，
+        # 模型看到的是一句「检索失败：TypeError: ...」。
+        #
+        # 为什么它没被发现（这是本项目最该记住的一次）：
+        #     1. 它**不报错**——工具层把异常吞了，返回一句失败说明；
+        #     2. 模型会自动改用 list_shared（那个工具是好的，
+        #        它把共享层整层倾倒出来），于是回答照样像是用了记忆；
+        #     3. 「模型会不会去查记忆」这个指标只看**工具被调用了没有**，
+        #     不看**调用结果是不是错的**——所以指标是绿的。
+        #     4. 召回评测走的是 Retriever 直连，绕开了这条路径，也是绿的。
+        #     两条评测都绿，产品却是坏的。
+        #
+        # 修法：编排层拿真正的 Retriever。
+        # 宿主自带存储（没有 .retriever）时退回存储本身——
+        # 那时它至少得自己支持 floor/expand（见 storage.py 的说明）。
+        retriever = getattr(self.storage, "retriever", None) or self.storage
         self.orchestrator = Orchestrator(
-            store=self.storage, retriever=self.storage, client=self.client,
+            store=self.storage, retriever=retriever, client=self.client,
             output=self.output, span_log=span_log, clock=self.clock,
             judge=self.judge, critic=self.critic, decider=self.decider,
             reply_system=reply_system or REPLY_SYSTEM,
@@ -234,6 +255,36 @@ class ThirdChair:
     def list_personas() -> tuple:
         """全部可选性格。"""
         return PERSONAS
+
+    # ---------- L2 印象层 ----------
+
+    def list_impressions(self, *, user: str | None = None,
+                         status: str | None = None) -> list:
+        """当前用户的印象列表。
+
+        印象是**观察者自己的**判断，所以只能列出自己的——
+        宿主没有「看别人的印象」这个入口，这是产品定位决定的，
+        不是接口没做完。
+        """
+        imp = getattr(self.storage, "impressions", None)
+        if imp is None:
+            return []
+        u = user or self.user
+        return list(imp.list(u, status=status))
+
+    def deny_impression(self, key: str, *, user: str | None = None):
+        """否认一条印象（用户的否认权高于模型的观察）。
+
+        否认后它立刻停用，并留档；之后的观察不能自动把它复活。
+        """
+        imp = getattr(self.storage, "impressions", None)
+        if imp is None:
+            raise KeyError("当前环境没有启用印象层")
+        u = user or self.user
+        r = imp.deny(u, key, reason="用户否认")
+        if r is None:
+            raise KeyError(f"没有这条印象：{key!r}")
+        return r
 
     # ---------- 会话与对话历史 ----------
 

@@ -52,6 +52,11 @@ class Hit:
     topic: list[str] = field(default_factory=list)
     # 是不是「时间邻居」展开进来的（不是直接命中）
     is_neighbor: bool = False
+    # ---- L2 印象层（v4.8）----
+    # 这条命中不是 L1 的事实，而是一条**印象**（关于人的软判断）。
+    is_impression: bool = False
+    impression_id: str = ""
+    confidence: float = 0.0
 
     def to_document(self) -> Document:
         return Document(page_content=self.text, metadata={
@@ -69,6 +74,10 @@ class Hit:
             "last_updated": self.last_updated,
             "topic": list(self.topic),
             "is_neighbor": self.is_neighbor,
+            # 印象层：模型必须知道这条是**软判断**，不是事实。
+            "is_impression": self.is_impression,
+            "impression_id": self.impression_id,
+            "confidence": round(self.confidence, 4),
         })
 
 
@@ -98,10 +107,13 @@ class Retriever:
 
     def __init__(self, store: MemoryStore, index: VectorIndex, embedder,
                  *, floor: float = 0.35, top_k: int = 8,
-                 strong_floor: float = 0.52) -> None:
+                 strong_floor: float = 0.52,
+                 impressions=None) -> None:
         self.store = store
         self.index = index
         self.embedder = embedder
+        # L2 印象层（v4.8）。可以是 None（宿主没提供印象存储）。
+        self.impressions = impressions
         self.floor = floor
         self.top_k = top_k
         # 强相关线：低于它的记忆**不给 agent 看**。
@@ -240,8 +252,15 @@ class Retriever:
             h.score = (W_VECTOR * h.cosine + W_KEYWORD * h.keyword
                        + W_PRIOR * TYPE_PRIOR.get(h.fact_type, 0.5))
 
+        # L2 印象：与查询相关的**生效中**印象。
+        #
+        # 顺序上放在这里算、最后拼在结果后面：
+        #     印象是**线索**，事实才是**答案**。
+        #     两者混在一起排序，会让一条印象压过一条确定的事实。
+        imp_hits = self._impression_hits(query, ctx, qvec)
+
         if not hits:
-            return []
+            return imp_hits
         # 过滤用「或」：两个证据通道里至少一个够强就保留。
         #
         # 为什么不能只看总分：先验最多只贡献 0.15，
@@ -252,7 +271,7 @@ class Retriever:
         # 排序仍然用加权和，两个通道都强的东西排在前面。
         best = max(max(h.cosine, h.keyword) for h in hits)
         if best < floor:
-            return []
+            return imp_hits
         hits.sort(key=lambda h: -h.score)
         top = hits[:top_k]
         if expand:
@@ -262,7 +281,57 @@ class Retriever:
             top = top + self.expand_neighbors(top, ctx,
                                               days=neighbor_days,
                                               limit=neighbor_limit)
-        return top
+        return top + imp_hits
+
+    # ---------- L2 印象层 ----------
+
+    def _impression_hits(self, query: str, ctx: Context,
+                         qvec) -> list[Hit]:
+        """把相关的**生效中**印象转成命中。
+
+        三道门（都在代码里，不靠模型自觉）：
+
+        1. **可见性**：只有 ctx.allowed_scopes 里含自己的私密层时才有印象。
+           调解形态的 allowed_scopes 只有 shared —— 所以调解时一条印象都不给。
+           这不是「小心一点」，是结构上取不到。
+        2. **状态**：只有 status=active 的（证据够、没过期、没被否认）。
+        3. **相关度**：语义或字面任一通道够强。
+        """
+        # getattr 而不是 self.impressions：
+        #     有一批测试用 Retriever.__new__(Retriever) 直接造对象（不走 __init__），
+        #     那种对象上没有这个属性。用属性访问会 AttributeError，
+        #     而这条路径只是「没有印象层」，不该炸。
+        if getattr(self, "impressions", None) is None:
+            return []
+        scope = f"p_{ctx.user}"
+        if scope not in ctx.allowed_scopes:
+            return []
+        try:
+            matches = self.impressions.match(query, ctx.user, qvec=qvec,
+                                             embedder=self.embedder)
+        except Exception:
+            return []
+        out: list[Hit] = []
+        for m in matches:
+            imp = m.impression
+            out.append(Hit(
+                scope=scope,
+                file=f"impressions/{scope}/{imp.key}",
+                line_start=0,
+                text=imp.statement,
+                content_hash=imp.id,
+                fact_type="印象",
+                cosine=m.cosine,
+                keyword=m.keyword,
+                score=m.score,
+                is_impression=True,
+                impression_id=imp.id,
+                confidence=imp.confidence,
+                created_at=imp.first_asserted,
+                last_updated=imp.last_updated,
+                topic=[imp.key],
+            ))
+        return out
 
     def _enrich(self, hits: Iterable[Hit]) -> list[Hit]:
         """剔除失效条目，并**把元数据贴上去**。
