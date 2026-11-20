@@ -129,7 +129,8 @@ class UiCfg:
     """
 
     enabled: bool = True       # 像素动效
-    fps: float = 10.0          # 动效帧率
+    fps: float = 14.0          # 动效帧率（横扫速度）
+    color: bool = True         # 光带渐变配色
 
 
 @dataclass

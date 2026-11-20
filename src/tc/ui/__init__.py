@@ -38,7 +38,7 @@ from __future__ import annotations
 
 from .console import can_animate, enable_vt, is_tty
 from .pixel import PixelUI
-from .sprites import PHASES, frame_for, pack
+from .sprites import PHASES, frame_for, ramp_char, sweep_line
 
 __all__ = ["PixelUI", "PHASES", "can_animate", "enable_vt", "frame_for",
-           "is_tty", "pack"]
+           "is_tty", "ramp_char", "sweep_line"]

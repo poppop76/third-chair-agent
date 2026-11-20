@@ -74,3 +74,12 @@ enabled = true
 memories = "memories"
 state = "state"
 logs = "logs"
+
+[ui]
+# 终端像素动效（横扫的光带）。
+#
+# 关掉它不影响任何功能——只是不画了。
+# 脚本、管道、重定向本来就不会画（不是 TTY）。
+enabled = true
+fps = 14.0
+color = true

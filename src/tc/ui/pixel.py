@@ -45,10 +45,12 @@ class PixelUI:
     """
 
     def __init__(self, stream: Any = None, *, enabled: bool = True,
-                 fps: float = 10.0) -> None:
+                 fps: float = 14.0, color: bool = True) -> None:
         self.stream = stream
         self.enabled = can_animate(stream, enabled=enabled)
         self.fps = max(1.0, float(fps))
+        # 颜色：光带本身表示进度，颜色再表示「离头多近」。
+        self.color = bool(color)
         self.phase = DEFAULT_PHASE
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -129,7 +131,7 @@ class PixelUI:
 
     def _draw(self, index: int) -> None:
         with self._lock:
-            line = frame_for(self.phase, index)
+            line = frame_for(self.phase, index, color=self.color)
             try:
                 self.stream.write(CLEAR_LINE + line)
                 self.stream.flush()

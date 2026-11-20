@@ -104,7 +104,8 @@ class Repl:
         # 所以脚本、管道、重定向都不受影响。
         self.ui = ui if ui is not None else PixelUI(
             enabled=getattr(app.cfg.ui, "enabled", True),
-            fps=getattr(app.cfg.ui, "fps", 10.0))
+            fps=getattr(app.cfg.ui, "fps", 14.0),
+            color=getattr(app.cfg.ui, "color", True))
 
     # ---------- 输出 ----------
 

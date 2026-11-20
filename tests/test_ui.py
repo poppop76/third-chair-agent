@@ -17,8 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from tc.ui import PixelUI                      # noqa: E402
-from tc.ui.sprites import frame_for, pack     # noqa: E402
+from tc.ui import PixelUI                           # noqa: E402
+from tc.ui.sprites import frame_for, ramp_char, sweep_line   # noqa: E402
 
 
 class _FakeTTY(io.StringIO):
@@ -29,13 +29,40 @@ class _FakeTTY(io.StringIO):
 
 
 class TestSprites(unittest.TestCase):
-    def test_pack_two_rows_into_one_line(self):
-        # 上行 " ▄▄ " / 下行 "█ █ "  ->  压成 "▄▀█▀"
-        line = pack([" ▄▄ ", "█ █ "])
-        self.assertEqual(len(line), 4)
-        self.assertEqual(line[0], "▄")   # 只有下行有内容
-        self.assertEqual(line[1], "▀")   # 只有上行有内容
-        self.assertEqual(line[2], "█")   # 两行都有
+    """横扫光带。"""
+
+    def test_sweep_is_one_line(self):
+        line = sweep_line(3)
+        self.assertNotIn("\n", line)
+        self.assertEqual(len(line), 22)
+
+    def test_sweep_moves(self):
+        """光带要**扫过去**，不能原地呼吸。"""
+        a = sweep_line(2)
+        b = sweep_line(9)
+        self.assertNotEqual(a, b)
+        # 头的位置在往右走
+        self.assertLess(a.index("█"), b.index("█"))
+
+    def test_sweep_has_a_tail(self):
+        """带尾巴才有方向感（对称光斑看起来像原地呼吸）。"""
+        line = sweep_line(9)
+        bright = line.index("█")
+        self.assertTrue(any(c in "░▒▓" for c in line[:bright]),
+                        "头的后面要有渐暗的尾巴")
+
+    def test_sweep_returns(self):
+        """扫到头要往回走，不能冲出去。"""
+        a = sweep_line(20)
+        b = sweep_line(24)
+        # 扫到最右之后**往回走**，头的位置变小
+        self.assertGreater(a.index("█"), b.index("█"),
+                           "到头之后应该往回扫")
+
+    def test_ramp_is_monotonic(self):
+        self.assertEqual(ramp_char(0), " ")
+        self.assertEqual(ramp_char(1.0), "█")
+        self.assertLess(ramp_char(0.3), ramp_char(0.9))
 
     def test_frames_are_single_line(self):
         for phase in ("think", "search", "done"):
