@@ -58,6 +58,14 @@ TEMPLATE = (
 
 CONSERVATIVE = "我听到 TA 可能有点难受，具体的还是问 TA 本人比较好。"
 
+# 「这是判断，不是故障」的前缀。
+#
+# 为什么要分清：技术性失败（格式不合规 / 截断 / 网络）重试一次就能好；
+# 而「审稿未通过」是内容本身触到了标准，
+# 同一份陈述再生成一次大概率还是被同一条标准拦下——
+# 重试只是白花一次调用。
+JUDGMENT_PREFIX = "审稿未通过"
+
 TRANSLATE_SYSTEM = """你是「第三把椅子」——一段关系里的第三个座位。
 你的唯一任务：把双方各自说的那段话，转写成各自可能的感受与需要。
 
@@ -188,9 +196,36 @@ class Translator:
                  max_revisions: int = 1, purpose: str = "translate") -> Translation:
         """把双方的话转成彼此能听进去的翻译。
 
-        修订循环最多 max_revisions 次——
-        审稿指出问题就带着问题重写，但不能让模型无限改下去。
+        **技术性失败再来一次**（v4.9 加）：
+            实测调解翻译有约 10% 的概率降级——
+            原因多半是格式不合规、思维链截断或一次网络抖动，
+            不是内容有问题。降级后的输出是那句保守措辞，
+            **安全但没用**：用户在调解这种关键场景里，
+            10% 的概率只得到一句「具体的还是问 TA 本人比较好」。
+            所以技术性失败会**整段重来一次**（同一份陈述重新生成），
+            实测成功率很高。
+
+        **「审稿未通过」不重试**：
+            那是**判断**不是故障——同一份陈述再生成一次，
+            大概率还是被同一条标准拦下，只是白花一次调用。
         """
+        res = self._translate_once(src_a=src_a, src_b=src_b, ctx=ctx,
+                                   max_revisions=max_revisions,
+                                   purpose=purpose)
+        if not res.degraded or res.reason.startswith(JUDGMENT_PREFIX):
+            return res
+        again = self._translate_once(src_a=src_a, src_b=src_b, ctx=ctx,
+                                     max_revisions=max_revisions,
+                                     purpose=purpose)
+        if not again.degraded:
+            again.attempts += res.attempts
+            return again
+        return res
+
+    def _translate_once(self, *, src_a: str, src_b: str, ctx=None,
+                        max_revisions: int = 1,
+                        purpose: str = "translate") -> Translation:
+        """跑一遍：生成 → 渲染 → 审稿 →（必要时）修订 → 再审。"""
         usage: dict = {}
         usage_gen: dict = {}
         usage_rev: dict = {}
@@ -254,7 +289,7 @@ class Translator:
                 # 之前这里写的是第一次审稿的 summary，
                 # 于是显示「整体对等、无评判与越界」却还是降级了，
                 # 排查时会被带偏（实测踩到过）。
-                reason = "审稿未通过：" + (recheck.summary or crit.summary or "")
+                reason = JUDGMENT_PREFIX + "：" + (recheck.summary or crit.summary or "")
                 if crit.summary and recheck.summary and crit.summary != recheck.summary:
                     reason += f"（初审：{crit.summary}）"
                 return Translation(text_for_a=CONSERVATIVE, text_for_b=CONSERVATIVE,
@@ -270,7 +305,7 @@ class Translator:
         # 审稿不可用时放行（见 Critique.failed 的说明）
         if crit.ok and not crit.passes and crit.blocking:
             return Translation(text_for_a=CONSERVATIVE, text_for_b=CONSERVATIVE,
-                               degraded=True, reason="审稿未通过：" + crit.summary,
+                               degraded=True, reason=JUDGMENT_PREFIX + "：" + crit.summary,
                                payload=payload, critique=crit, attempts=attempts,
                                usage=usage, usage_generate=usage_gen,
                                usage_review=usage_rev)

@@ -82,6 +82,7 @@ class FileStorage:
         # 延迟导入：numpy 只在真的用文件后端时才加载。
         # 只要「翻译」能力的宿主项目不该被 numpy 拖住。
         from ..infra.embedder import HashEmbedder, OnnxEmbedder
+        from ..memory.episode import EpisodeStore
         from ..memory.impression import ImpressionStore
         from ..memory.index import VectorIndex
         from ..memory.retrieve import Retriever
@@ -106,6 +107,9 @@ class FileStorage:
         # 按**观察者**分目录（p_A / p_B），没有 shared——
         # 「B 不喜欢被追问」是 A 的观察，B 不该看到。
         self.impressions = ImpressionStore(self.memories / "impressions")
+        # L3 情景层：一整件事的原文（按话题切）。
+        # 话题段是**谁和 AI 的对话**就归谁，所以只有 p_A / p_B，没有 shared。
+        self.episodes = EpisodeStore(self.memories / "episodes")
         self.retriever = Retriever(self.store, self.index, self.embedder,
                                    floor=cosine_floor, top_k=top_k,
                                    strong_floor=strong_floor,
@@ -114,8 +118,9 @@ class FileStorage:
         self.carries = CarryLedger(self.state_dir / "carries.json")
 
     # ---- 存储协议 ----
-    def append(self, scope: str, fact_type: str, text: str) -> MemoryItem:
-        entry = self.store.append(scope, fact_type, text)
+    def append(self, scope: str, fact_type: str, text: str,
+               *, topic: list[str] | None = None) -> MemoryItem:
+        entry = self.store.append(scope, fact_type, text, topic=topic)
         # 写完立刻重算这一层的索引。
         # 否则「刚记下的事马上问」会查不到——记忆写入与可检索之间
         # 不该有时间差。
@@ -243,14 +248,18 @@ class InMemoryStorage:
         # 转达账本（内存版）
         self.carries = InMemoryCarryLedger()
         # L2 印象层（内存版，语义与文件版一致）
+        from ..memory.episode import InMemoryEpisodeStore
         from ..memory.impression import InMemoryImpressionStore
         self.impressions = InMemoryImpressionStore()
+        self.episodes = InMemoryEpisodeStore()
 
-    def append(self, scope: str, fact_type: str, text: str) -> MemoryItem:
+    def append(self, scope: str, fact_type: str, text: str,
+               *, topic: list[str] | None = None) -> MemoryItem:
         h = content_hash(text)
         item = MemoryItem(text=text, fact_type=fact_type, content_hash=h,
                           scope=scope, file="memory", key=f"memory#{h}",
-                          owner=None if scope == "shared" else scope[-1])
+                          owner=None if scope == "shared" else scope[-1],
+                          topic=list(topic or []))
         self._scopes.setdefault(scope, []).append(item)
         return item
 

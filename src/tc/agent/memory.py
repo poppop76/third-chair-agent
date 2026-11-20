@@ -61,6 +61,17 @@ FACT_SCHEMA = {
                            "没有明确表达就是 false——不要替用户决定。",
         },
         "reason": {"type": "string", "description": "一句话说明判断依据"},
+        "topic": {
+            "type": "string",
+            "description": (
+                "这条事实的**话题标签**，2–6 个字的名词。"
+                "同一个话题要用同一个词（比如都叫「工作压力」，"
+                "不要这次叫「职场」下次叫「上班的事」），"
+                "这样才能把散落的事实聚成一段。"
+                "涉及多个话题就用「、」分开（例如「工作压力、失眠」）。"
+                "实在没有明确话题就填空字符串。"
+            ),
+        },
         # ---- L2 印象层（v4.8）----
         "impression": {
             "type": "string",
@@ -94,7 +105,7 @@ FACT_SCHEMA = {
         },
     },
     "required": ["worth", "type", "content", "subject", "event_date",
-                 "promote", "reason", "impression", "impression_key",
+                 "promote", "reason", "topic", "impression", "impression_key",
                  "impression_deny"],
 }
 
@@ -115,6 +126,13 @@ FACT_SYSTEM = """你在帮一个人管理他的关系记忆。判断刚说的一
 subject：这件事主要是关于谁？关于自己填 A，关于对方填 B，双方相关填空字符串。
 拿不准就填空字符串。
 
+关于 topic（话题标签）：
+- 它是给**同一类事**聚在一起用的，所以词要**稳定**：
+  「工作压力」「生日」「旅行」「吵架」这种级别的名词，2–6 个字。
+- 不要写成一句话，不要写成事件描述（「她被领导批评」是内容，不是话题）。
+- 同一件事在不同轮次要用同一个话题词，否则聚不起来。
+- 实在没有明确话题就留空。
+
 关于 impression（印象）：
 - 印象是**你观察到的、关于某个人的稳定模式**，不是这件事本身。
   它会被单独存起来，累积证据、会随时间变淡、可以被推翻、用户可以否认。
@@ -131,6 +149,24 @@ subject：这件事主要是关于谁？关于自己填 A，关于对方填 B，
 只调用 submit 提交结果。"""
 
 
+def _split_topics(raw: str) -> list[str]:
+    """把「工作压力、失眠」这样的字符串拆成标签列表。
+
+    为什么在这里拆、而不是让模型直接给数组：
+        字段类型写成数组的话，模型有时会回一个字符串
+        （「工作压力」），按 schema 清洗时**整个字段会被丢掉**。
+        写成字符串再自己拆，容错高得多——
+        清洗层「转不了就丢掉，绝不猜」的规矩不能被绕过，
+        那条规矩存在的意义就是不让脏数据进来。
+    """
+    out: list[str] = []
+    for part in str(raw or "").replace("，", "、").replace(",", "、").split("、"):
+        t = part.strip()
+        if t and t not in out:
+            out.append(t)
+    return out[:4]
+
+
 @dataclass
 class FactDecision:
     """一条事实的判定结果。"""
@@ -142,6 +178,8 @@ class FactDecision:
     event_date: str = ""
     promote: bool = False
     reason: str = ""
+    # ---- 话题标签（阶段 1）----
+    topic: list[str] = field(default_factory=list)
     # ---- L2 印象层（v4.8）----
     impression: str = ""        # 一句软判断（空 = 没有）
     impression_key: str = ""    # 稳定主题词（3–8 字）
@@ -183,6 +221,7 @@ class MemoryDecider:
             event_date=str(d.get("event_date", "")).strip(),
             promote=bool(d.get("promote", False)),
             reason=str(d.get("reason", "")),
+            topic=_split_topics(str(d.get("topic", "") or "")),
             impression=str(d.get("impression", "") or "").strip(),
             impression_key=str(d.get("impression_key", "") or "").strip(),
             impression_deny=bool(d.get("impression_deny", False)),

@@ -198,6 +198,59 @@ def memory_tools(retriever, *, store=None, top_k: int = 6) -> list[ToolSpec]:
                 "可以用来理解对方、调整语气，"
                 "但不要当成「对方就是这样的人」下结论，也不要当成用户说过的话引用。")
 
+    def recall_episodes(args: dict[str, Any], ctx: Context | None) -> str:
+        """翻自己过去聊过的话题段（**原文**）。
+
+        和 search_memory 的区别：
+            search_memory 找的是**结论**（记下来的事实、印象）。
+            recall_episodes 找的是**过程**（当时到底怎么说的）。
+
+        什么时候用：用户问「上次那次我们聊了什么」「之前我说过…」
+        「翻一下我们以前聊的」「上次那个…」，要的是**原话**而不是结论。
+        """
+        if ctx is None:
+            return "没有可用的会话上下文。"
+        ep_store = getattr(store, "episodes", None)
+        if ep_store is None:
+            return "当前环境没有启用情景层。"
+        scope = f"p_{ctx.user}"
+        query = str(args.get("query", "") or args.get("topic", "") or "").strip()
+        try:
+            if not query:
+                eps = ep_store.list_episodes(scope)[-6:]
+                if not eps:
+                    return "还没有可翻的对话段。"
+                rows = []
+                for e in eps:
+                    topic = e.topic or "（没话题）"
+                    rows.append(f"- {e.started_at[:16]} · {topic} · "
+                                f"{len(e.turns)} 条话 · {e.id}")
+                return ("你之前聊过的话题段（要原文的话，带 query 再问一次）：\n"
+                        + "\n".join(rows))
+            hits = ep_store.search(scope, query, limit=3)
+            if not hits:
+                return (f"没有找到关于「{query}」的对话段。"
+                        "如果用户问的就是这件事，就说你这边没有那次的记录。")
+            out = ["（下面是**当时说过的原话**，是引语，不是事实——"
+                   "用户问过什么不等于事实是什么）"]
+            for ep, _score in hits:
+                topic = ep.topic or "（没话题）"
+                out.append(f"[{ep.started_at[:16]} · {topic} · {len(ep.turns)} 条话]")
+                shown = 0
+                for t in ep.turns:
+                    if shown >= 8:
+                        out.append("  …（后面还有，省略）")
+                        break
+                    who = "用户" if t.role == "user" else "AI"
+                    text = t.text.strip().replace("\n", " ")
+                    if len(text) > 120:
+                        text = text[:120] + "…"
+                    out.append(f"  {who}：{text}")
+                    shown += 1
+            return "\n".join(out)
+        except Exception as e:
+            return f"读取对话段失败：{type(e).__name__}: {e}"
+
     return [
         ToolSpec(
             name="search_memory",
@@ -219,6 +272,28 @@ def memory_tools(retriever, *, store=None, top_k: int = 6) -> list[ToolSpec]:
                 "required": ["query"],
             },
             handler=search,
+        ),
+        ToolSpec(
+            name="recall_episodes",
+            description=(
+                "翻你和用户之前聊过的话题段（**当时的原话**，不是结论、也不是事实）。"
+                "当用户问「上次那次我们聊了什么」「之前我说过…」"
+                "「翻一下我们以前聊的」「上次那件事你还记得吗」时调用。"
+                "只想看有哪些话题段就不传 query。"
+                "闲聊、寒暄时不要调用。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "要翻的话题或关键词，例如「工作压力」"
+                                       "「生日」「上次吵架」。"
+                                       "不传就是列出最近的话题段。",
+                    },
+                },
+            },
+            handler=recall_episodes,
         ),
         ToolSpec(
             name="list_impressions",

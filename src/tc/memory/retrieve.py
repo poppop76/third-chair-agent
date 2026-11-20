@@ -192,7 +192,7 @@ class Retriever:
         return hits
 
     def _keyword_score(self, text: str, query: str,
-                        fact_type: str = "") -> float:
+                        fact_type: str = "", topic=None) -> float:
         """关键词项：**查询被记忆覆盖**的比例。
 
         类型名也算进可检索文本——
@@ -210,7 +210,17 @@ class Retriever:
         「十月二十五号」和「10 月 25 号」字面不一样，
         但它们指的是同一件事。
         """
-        searchable = (text + " " + fact_type) if fact_type else text
+        # 话题标签也算进可检索文本——
+        # 「我们最近工作上的事怎么样」这种查询，
+        # 目标记忆的正文里可能一个「工作」都没有，
+        # 但它的话题标签写着「工作压力」。
+        # 不把标签算进去，这类查询就一条都召不回。
+        bits = [text]
+        if fact_type:
+            bits.append(fact_type)
+        for t in (topic or []):
+            bits.append(str(t))
+        searchable = " ".join(bits)
         cover = overlap_ratio(searchable, query)
         bonus = 0.25 if has_number_or_date(text) and has_number_or_date(query) else 0.0
         return min(1.0, cover + bonus)
@@ -244,7 +254,12 @@ class Retriever:
         hits = self._enrich(hits)
 
         for h in hits:
-            h.keyword = self._keyword_score(h.text, query, h.fact_type)
+            # getattr 而不是直接取属性：
+            # 命中对象的形状不保证一致（宿主可能给自定义的命中类型，
+            # 测试里也有精简的替身）。这里多读一个**可选**字段，
+            # 缺了就当没有话题标签，不该让整条检索挂掉。
+            h.keyword = self._keyword_score(h.text, query, h.fact_type,
+                                            getattr(h, "topic", None))
             # 负余弦截到 0：词袋语义下负相关就是「没关系」，
             # 不是「更不像」。留着负数会让哈希嵌入器的噪声
             # 把关键词命中的条目硬压到门槛以下。

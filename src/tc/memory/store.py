@@ -277,7 +277,8 @@ class MemoryStore:
     # ---------- 写入 ----------
     def append(self, scope: str, fact_type: str, text: str,
                *, now: datetime | None = None,
-               confirmed_by_both: bool = False) -> Entry:
+               confirmed_by_both: bool = False,
+               topic: list[str] | None = None) -> Entry:
         """在 scope 锁内追加一条记忆。只改 MD，索引由 index 层重算。
 
         **重复陈述会被折叠**（v4.7）：
@@ -302,7 +303,8 @@ class MemoryStore:
             found = self._find_by_hash(scope, h)
             if found is not None:
                 path, entry = found
-                return self._touch(path, entry, now, fact_type=fact_type)
+                return self._touch(path, entry, now, fact_type=fact_type,
+                                   topic=topic)
             name = f"{now.strftime('%Y-%m-%d')}-{fact_type}-{content_hash(text, 6)}.md"
             path = self.scope_path(scope) / name
             entry = Entry(text=text, fact_type=fact_type,
@@ -312,7 +314,8 @@ class MemoryStore:
                           mentions=1,
                           mentioned_at=[now.strftime("%Y-%m-%d")],
                           created_at=now.isoformat(),
-                          last_updated=now.isoformat())
+                          last_updated=now.isoformat(),
+                          topic=list(topic or []))
             header = (
                 "---\n"
                 f"scope: {scope}\n"
@@ -362,15 +365,22 @@ class MemoryStore:
 
     @staticmethod
     def _render_meta(entry: Entry) -> str:
-        """把条目元数据渲染成那一行缩进 JSON。"""
-        return '  {"mentions": %d, "mentioned_at": %s, "last_updated": "%s"}' % (
+        """把条目元数据渲染成那一行缩进 JSON。
+
+        topic 放在这里（而不是单独一行）是为了不破坏 MD 的格式约定：
+        条目行 + 一行缩进元数据。读取方只认这两种行。
+        """
+        return ('  {"mentions": %d, "mentioned_at": %s, "last_updated": "%s", '
+                '"topic": %s}') % (
             entry.mentions,
             json.dumps(entry.mentioned_at, ensure_ascii=False),
             entry.last_updated,
+            json.dumps(list(entry.topic or []), ensure_ascii=False),
         )
 
     def _touch(self, path: Path, entry: Entry, now: datetime,
-              fact_type: str | None = None) -> Entry:
+              fact_type: str | None = None,
+              topic: list[str] | None = None) -> Entry:
         """给已有条目加一次提及。返回更新后的条目。
 
         类型也一起合并：取优先级更高的那个（见 _TYPE_RANK）。
@@ -387,6 +397,13 @@ class MemoryStore:
         entry.mentions += 1
         entry.mentioned_at = list(entry.mentioned_at) + [now.strftime("%Y-%m-%d")]
         entry.last_updated = now.isoformat()
+        # 话题取**并集**：同一件事被再次提起时，
+        # 这次用到的话题词也应该被记下来——
+        # 话题标签的消费者是「话题段聚合」，
+        # 漏掉一个标签就等于那一段少了一条线索。
+        for t in (topic or []):
+            if t and t not in entry.topic:
+                entry.topic.append(t)
         # 类型合并：同一条内容被当成不同类型写过时，取优先级高的。
         if (fact_type
                 and _TYPE_RANK.get(fact_type, 1) > _TYPE_RANK.get(entry.fact_type, 1)):

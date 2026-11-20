@@ -258,6 +258,30 @@ class ThirdChair:
 
     # ---------- L2 印象层 ----------
 
+    # ---------- L3 情景层 ----------
+
+    def list_episodes(self, *, user: str | None = None,
+                      query: str = "") -> list:
+        """列出（或检索）话题段。
+
+        话题段是**谁和 AI 的对话**就归谁——只能看自己的。
+        """
+        store = getattr(self.storage, "episodes", None)
+        if store is None:
+            return []
+        u = user or self.user
+        scope = f"p_{u}"
+        if query:
+            return [ep for ep, _s in store.search(scope, query)]
+        return store.list_episodes(scope)
+
+    def delete_episode(self, episode_id: str, *, user: str | None = None) -> bool:
+        store = getattr(self.storage, "episodes", None)
+        if store is None:
+            return False
+        u = user or self.user
+        return store.delete(f"p_{u}", episode_id)
+
     def list_impressions(self, *, user: str | None = None,
                          status: str | None = None) -> list:
         """当前用户的印象列表。
@@ -394,7 +418,8 @@ class ThirdChair:
 
     def chat(self, message: str, *, user: str | None = None,
              mode: str | None = None,
-             history: list[dict] | None = None) -> ChatReply:
+             history: list[dict] | None = None,
+             session_id: str | None = None) -> ChatReply:
         """一次陪伴对话。
 
         这一轮里模型会自己决定要不要查记忆（工具调用）、
@@ -408,7 +433,10 @@ class ThirdChair:
 
         ctx = self.context(user=user, mode=mode)
         t0 = time.perf_counter()
-        reply = self.orchestrator.handle(body, ctx, history=history)
+        # 会话 id 决定这一轮进哪个话题段（跨会话也接得上）。
+        sid = session_id if session_id is not None else self.current_session()
+        reply = self.orchestrator.handle(body, ctx, history=history,
+                                         session_id=sid)
         elapsed = (time.perf_counter() - t0) * 1000
         # 记一次「刚聊过」：主动消息要避开这个窗口。
         # 旧版靠「思念值被打掉 0.4 倍」表达同一件事，

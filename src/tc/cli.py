@@ -73,6 +73,7 @@ COMMANDS = [
     Command("/carry", "[send <文本>]", "转达账本：看 AI 替你带过什么 / 请求带一句"),
     Command("/persona", "[<性格>]", "查看 / 切换 AI 的性格"),
     Command("/impressions", "[deny <主题词>]", "查看我对对方的印象 / 否认一条"),
+    Command("/episodes", "[<关键词>|rm <id>]", "翻我过去聊过的话题段（原文）"),
     Command("/history", "[<轮数>]", "看当前会话的最近几轮对话"),
     Command("/sessions", "", "列出所有会话"),
     Command("/new", "[<名字>]", "新建一个会话（旧的留着，可 /resume 回去）"),
@@ -149,6 +150,7 @@ class Repl:
             "/carry": self._carry,
             "/persona": self._persona,
             "/impressions": self._impressions,
+            "/episodes": self._episodes,
             "/history": self._history,
             "/sessions": self._sessions,
             "/new": self._new,
@@ -432,6 +434,47 @@ class Repl:
                 return 0
         self._say(f"没有这个主题词的印象：{arg}")
         return 2
+
+    def _episodes(self, arg: str = "") -> int:
+        """翻话题段（L3 情景层）。
+
+        /episodes                列出最近的话题段
+        /episodes <关键词>       检索并显示原文
+        /episodes rm <段id>     删掉一段
+        """
+        arg = (arg or "").strip()
+        if arg.startswith("rm "):
+            eid = arg[3:].strip()
+            if not eid:
+                self._say("用法：/episodes rm <段id>")
+                return 1
+            if self.chair.delete_episode(eid):
+                self._say("已删除。")
+                return 0
+            self._say("找不到这一段。")
+            return 2
+        eps = self.chair.list_episodes(query=arg)
+        if not eps:
+            if arg:
+                self._say(f"没有关于「{arg}」的对话段。")
+            else:
+                self._say("还没有话题段（聊过几轮就会出现）。")
+            return 0
+        if not arg:
+            self._say("最近的话题段：")
+            for e in eps[-10:]:
+                topic = e.topic or "（没话题）"
+                self._say(f"  {e.started_at[:16]} · {topic} · "
+                          f"{len(e.turns)} 条话 · {e.id}")
+            self._say("看原文：/episodes <关键词>")
+            return 0
+        for e in eps:
+            topic = e.topic or "（没话题）"
+            self._say(f"[{e.started_at[:16]} · {topic}]")
+            for t in e.turns:
+                who = "我" if t.role == "user" else "AI"
+                self._say(f"  {who}：{t.text}")
+        return 0
 
     def _history(self, arg: str = "") -> int:
         """看当前会话的最近几轮对话。"""

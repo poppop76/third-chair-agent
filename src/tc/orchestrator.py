@@ -246,7 +246,8 @@ class Orchestrator:
 
     # ---------- 九步骨架 ----------
     def handle(self, message: str, ctx: Context,
-               history: list[dict] | None = None) -> Reply:
+               history: list[dict] | None = None,
+               session_id: str = "") -> Reply:
         # 1 形态与状态判定（由调用方解析 ctx）
         # 2+4+5+6 一次 agent 回合完成：
         #     判定用户状态、决定要不要查记忆、生成回复、判断要不要记。
@@ -293,13 +294,15 @@ class Orchestrator:
         self.output.emit(reply_text)
 
         # 9 落盘与留痕
-        wrote, pending = self._write_if_warranted(data, ctx)
+        wrote, pending = self._write_if_warranted(data, ctx, fact)
         # 9.5 L2 印象层：把模型归纳出的印象固化成**可核对、可衰减**的记录。
         #
         # 为什么放在写事实**之后**：
         #     印象要指向证据。而证据之一就是「这一轮刚记下的那条事实」——
         #     先写事实，才拿得到它的文件与行号。
         imp = self._solidify_impression(fact, ctx, wrote)
+        # L3 情景层：这一轮原文进话题段。
+        self._record_episode(message, reply_text, ctx, fact, mood, session_id)
         self._log("handle", {"mode": ctx.mode, "user": ctx.user,
                              "mood": mood.state,
                              "tools": [t["name"] for t in result.tool_calls],
@@ -581,6 +584,76 @@ class Orchestrator:
                                   "evidence": len(imp.evidence)})
         return imp
 
+    def _append(self, scope: str, fact_type: str, text: str,
+                topic: list[str] | None = None):
+        """写一条记忆，顺带把话题标签带下去。
+
+        宿主的存储可能没有 topic 这个参数（那是插件协议的向后兼容问题），
+        所以先看签名再决定传不传——
+        直接 try/except TypeError 会把**存储内部**抛的 TypeError
+        也当成「不支持」，那种错会被静默重试一次，更难查。
+        """
+        topic = list(topic or [])
+        if not topic:
+            return self.store.append(scope, fact_type, text)
+        if self._store_takes_topic():
+            return self.store.append(scope, fact_type, text, topic=topic)
+        return self.store.append(scope, fact_type, text)
+
+    def _store_takes_topic(self) -> bool:
+        cached = getattr(self, "_supports_topic", None)
+        if cached is not None:
+            return bool(cached)
+        ok = False
+        try:
+            import inspect
+            params = inspect.signature(self.store.append).parameters
+            ok = "topic" in params
+        except (TypeError, ValueError):
+            ok = False
+        self._supports_topic = ok
+        return ok
+
+    def _record_episode(self, message: str, reply_text: str, ctx: Context,
+                        fact, mood, session_id: str = ""):
+        """把这一轮的原文写进 L3 话题段。
+
+        什么时候封段（三条判据，任一满足就封）：
+            1. 话题切换——这一轮的话题标签和上一段不同；
+            2. 空闲超时——离上一轮超过 IDLE_MINUTES；
+            3. 显式收尾——用户说「先不聊了」（由模型判定，不靠词表）。
+
+        归属：**谁和 AI 的对话就归谁**（p_A / p_B），没有 shared。
+            A 私下跟 AI 说的话，B 不该因为「B 也在跟 AI 聊」就看到。
+
+        调解形态不记：调解的内容由调解会话自己存，
+            那是**双方在场**的内容，混进个人话题段会让可见性变复杂。
+        """
+        store = getattr(self.store, "episodes", None)
+        if store is None:
+            return None
+        if getattr(ctx, "mode", "") == "mediation":
+            return None
+        user = getattr(ctx, "user", "") or ""
+        if user not in ("A", "B"):
+            return None
+        topics = list(getattr(fact, "topic", []) or []) if fact is not None else []
+        topic = topics[0] if topics else ""
+        closed = bool(getattr(mood, "state", "") == "withdrawn")
+        try:
+            return store.append_turn(
+                f"p_{user}",
+                session_id=session_id or "",
+                mode=getattr(ctx, "mode", "chat") or "chat",
+                user_text=message or "",
+                assistant_text=reply_text or "",
+                topic=topic,
+                closed=closed,
+            )
+        except Exception as e:
+            self._log("episode", {"error": str(e)})
+            return None
+
     def _embedder(self):
         """取检索器用的嵌入器（印象层语义归并要靠它）。
 
@@ -659,13 +732,17 @@ class Orchestrator:
         ftype = str(getattr(fact, "type", "") or "").strip()
         if ftype:
             d["memory_type"] = ftype
+        # 话题标签以**专门提取器**为准（它才是专门做语义判断的那次调用）。
+        topics = list(getattr(fact, "topic", []) or [])
+        if topics:
+            d["memory_topic"] = topics
         # promote 保持合并调用那份（隐私决策保守）。
         # 提取器的 promote 一律忽略——它的 schema 里没有 relay_text，
         # 拿不出「改写后可送达对方的一句话」。
         result.data = d
 
     # ---------- 落盘 ----------
-    def _write_if_warranted(self, data: dict, ctx: Context):
+    def _write_if_warranted(self, data: dict, ctx: Context, fact=None):
         """按合并调用给出的记忆判断落盘。
 
         scope 仍然由代码裁决——模型只能建议写不写、写什么，
@@ -678,6 +755,10 @@ class Orchestrator:
         content = str(data.get("memory_content", "") or "").strip()
         if not content:
             return wrote, pending
+
+        # 话题标签：来自专门提取器（合并调用没有这个字段）。
+        topics = list(getattr(fact, "topic", []) or []) if fact is not None else []
+        topics = topics or list(data.get("memory_topic") or [])
 
         decision = _FactLike({
             "type": str(data.get("memory_type") or "事件"),
@@ -696,7 +777,8 @@ class Orchestrator:
                                        relay_text=getattr(decision, "relay", "")))
             return wrote, pending
 
-        entry = self.store.append(scope, decision.type or "事件", content)
+        entry = self._append(scope, decision.type or "事件", content,
+                             topics)
         wrote.append(entry)
         return wrote, pending
 
@@ -708,7 +790,8 @@ class Orchestrator:
             scope = decide_scope(p.fact, ctx, confirmed=confirmed)
             if scope == REJECT:
                 continue
-            out.append(self.store.append(scope, p.fact.type or "事件", p.text))
+            out.append(self._append(scope, p.fact.type or "事件", p.text,
+                                    list(getattr(p, "topic", []) or [])))
         return out
 
     def _log(self, name: str, attrs: dict) -> None:

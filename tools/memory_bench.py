@@ -110,19 +110,39 @@ def build_chair(live: bool = True, embedder_kind: str = "onnx") -> ThirdChair:
 # ---------------- 共享层的重置 ----------------
 
 def reset_shared(chair) -> None:
-    """清空共享层并重建索引。
+    """清空**所有**层并重建索引，让每组用例真正独立。
 
     每组用例独立：否则上一组的目标还留在池子里，
     「哪条是对的」就说不清了。
     干扰池仍然每组都加进去——那是要测的难度。
+
+    **为什么必须清私密层与话题段（v4.9 修）**：
+        记忆提取与话题段都是**每轮对话都会写**的。
+        上一组用例里的用户提问（比如「我们那套房在几楼？」）
+        会被提取器写进 A 的私密层、被话题段记成一段对话，
+        下一组用例里模型就能翻到它——
+        于是「模型用了记忆里没有的东西」这种幻觉，
+        其实是**上一组用例漏过来的**。
+        评测工具本身出错时，结论一定是错的。
     """
     store = chair.storage.store
-    for f in list(store.files("shared")):
-        try:
-            f.unlink()
-        except OSError:
-            pass
-    chair.storage.index.rebuild_scope("shared")
+    for scope in ("shared", "p_A", "p_B"):
+        for f in list(store.files(scope)):
+            try:
+                f.unlink()
+            except OSError:
+                pass
+        chair.storage.index.rebuild_scope(scope)
+    # 印象层与话题段也要清
+    imp = getattr(chair.storage, "impressions", None)
+    if imp is not None:
+        for user in ("A", "B"):
+            for i in imp.list(user):
+                imp.delete(user, i.key)
+    eps = getattr(chair.storage, "episodes", None)
+    if eps is not None:
+        for scope in ("p_A", "p_B"):
+            eps.clear(scope)
 
 
 def add_noise(chair, noise: list[dict]) -> None:
@@ -206,7 +226,7 @@ def run_tools(chair: ThirdChair, cases: list[dict],
     out = {"n": n, "accuracy": right / n if n else 0,
            "missed": missed, "over_searched": over, "details": details}
     print(f"  判定准确率 {out['accuracy']:.0%}"
-          f"（漏查 {missed}，乱查 {over}）")
+          f"（漏查 {missed}，乱查 {over}）　样本量 n={len(details)}")
     return out
 
 

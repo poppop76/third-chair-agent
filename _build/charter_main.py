@@ -1,135 +1,903 @@
-# -*- coding: utf-8 -*-
-
-
-
-import os, sys, glob
-
-
-
-HERE = os.getcwd()
-
-
-
-sys.path.insert(0, HERE)
-
-
-
-from charter_lib import Builder, CN, Pt
-
-
-
-from docx.shared import Cm
-
-
-
-import charter_s1, charter_s2, charter_s3, charter_s4, charter_s5
-
-
-
-import charter_s4a, charter_s4b, charter_s4c, charter_s6, charter_s7, charter_s8
-
-
-
-OUT = os.path.join(os.path.dirname(HERE), "第三把椅子-项目立项书-v4.8.docx")
-
-
-
-def main():
-
-
-
-    b = Builder()
-
-
-
-    sec = b.doc.sections[0]
-
-
-
-    sec.different_first_page_header_footer = True
-
-
-
-    b.header_footer("第三把椅子 · 项目立项书 v4.8")
-
-
-
-    charter_s1.build(b)
-
-
-
-    charter_s2.build(b)
-
-
-
+# -*- coding: utf-8 -*-
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+import os, sys, glob
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+HERE = os.getcwd()
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+sys.path.insert(0, HERE)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+from charter_lib import Builder, CN, Pt
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+from docx.shared import Cm
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+import charter_s1, charter_s2, charter_s3, charter_s4, charter_s5
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+import charter_s4a, charter_s4b, charter_s4c, charter_s6, charter_s7, charter_s8
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+OUT = os.path.join(os.path.dirname(HERE), "第三把椅子-项目立项书-v4.9.docx")
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+def main():
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    b = Builder()
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    sec = b.doc.sections[0]
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    sec.different_first_page_header_footer = True
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    b.header_footer("第三把椅子 · 项目立项书 v4.9")
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    charter_s1.build(b)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    charter_s2.build(b)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
     charter_s3.build(b)
-    charter_s4c.build(b)   # 4.13 性格定制
-
-
-
-    charter_s4a.build(b)
-
-
-
-    charter_s4b.build(b)
-
-
-
-    charter_s4.build(b)
-
-
-
+    charter_s4c.build(b)   # 4.13 性格定制
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    charter_s4a.build(b)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    charter_s4b.build(b)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    charter_s4.build(b)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
     charter_s6.build(b)
     charter_s6.build(b)      # 第 12 章 插件化
     charter_s7.build(b)      # 第 13 章 Agent 运行时升级方案
-    charter_s8.build(b)      # 第 14 章 记忆系统分层存储方案
-
-
-
-    charter_s5.build(b)
-
-
-
-    # core properties
-
-
-
-    cp = b.doc.core_properties
-
-
-
-    cp.title = "第三把椅子 项目立项书"
-
-
-
-    cp.subject = "关系辅助型 AI 中间伴侣 · 立项与验证决策文档"
-
-
-
-    cp.author = "项目发起人"
-
-
-
-    cp.comments = ("版本 v4.8 / 2026-11-20 / 状态：待评审 / "
-                   "第 14 章新增：14.5.1 什么算一次观察（按不同日子）、"
-                   "14.5.2 印象层已实现、14.5.3 主题词漂移的代码层归并、"
-                   "14.7.3 指标全绿产品全坏的 P0 故障")
-
-
-
-    b.save(OUT)
-
-
-
-    print("SAVED:", OUT)
-
-
-
-if __name__ == "__main__":
-
-
-
-    main()
-
-
-
+    charter_s8.build(b)      # 第 14 章 记忆系统分层存储方案
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    charter_s5.build(b)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    # core properties
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    cp = b.doc.core_properties
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    cp.title = "第三把椅子 项目立项书"
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    cp.subject = "关系辅助型 AI 中间伴侣 · 立项与验证决策文档"
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    cp.author = "项目发起人"
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    cp.comments = ("版本 v4.9 / 2026-11-20 / 状态：待评审 / "
+                   "第 14 章新增：14.2.1 L3 情景层（话题段）、"
+                   "14.4.1 话题标签；"
+                   "v4.8 已有：14.5 印象层与 14.7.3 指标全绿产品全坏的 P0 故障")
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    b.save(OUT)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    print("SAVED:", OUT)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+if __name__ == "__main__":
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    main()
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

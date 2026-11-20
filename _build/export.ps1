@@ -1,9 +1,9 @@
 ﻿$ErrorActionPreference = "Stop"
 $root = "E:\\PersonalProgram\\第三把椅子"
-$docx = Join-Path $root "第三把椅子-项目立项书-v4.8.docx"
+$docx = Join-Path $root "第三把椅子-项目立项书-v4.9.docx"
 $outdir = Join-Path $root "_build\\qa"
 New-Item -ItemType Directory -Force -Path $outdir | Out-Null
-$pdf = Join-Path $outdir "第三把椅子-项目立项书-v4.8.pdf"
+$pdf = Join-Path $outdir "第三把椅子-项目立项书-v4.9.pdf"
 $word = New-Object -ComObject Word.Application
 $word.Visible = $false
 $word.DisplayAlerts = 0
