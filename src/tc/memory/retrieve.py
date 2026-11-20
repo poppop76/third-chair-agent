@@ -57,6 +57,8 @@ class Hit:
     is_impression: bool = False
     impression_id: str = ""
     confidence: float = 0.0
+    # 这条命中代表多少条**独立证据**（L1 事实 = 1，L2 印象 = 它自己的证据数）
+    evidence_count: int = 1
 
     def to_document(self) -> Document:
         return Document(page_content=self.text, metadata={
@@ -78,6 +80,7 @@ class Hit:
             "is_impression": self.is_impression,
             "impression_id": self.impression_id,
             "confidence": round(self.confidence, 4),
+            "evidence_count": self.evidence_count,
         })
 
 
@@ -237,7 +240,34 @@ class Retriever:
     def search(self, query: str, ctx: Context, top_k: int | None = None,
                floor: float | None = None, expand: bool = False,
                neighbor_days: int = 3, neighbor_limit: int = 3) -> list[Hit]:
-        """检索。
+        """检索（对外入口）：L1 事实 + L2 印象。
+
+        这是**既有行为**，保持不变。
+        分级下钻要用的是拆开的两层（search_facts / search_impressions）——
+        因为「先查事实、不够再查印象」和「一次把两层都查出来」
+        在**下钻策略**上是两回事：
+        前者会在事实已经够用时**停**，省下后面的开销，
+        也避免把印象混进事实里排在一起。
+        """
+        facts = self.search_facts(query, ctx, top_k=top_k, floor=floor,
+                                  expand=expand, neighbor_days=neighbor_days,
+                                  neighbor_limit=neighbor_limit)
+        return facts + self.search_impressions(query, ctx)
+
+    def search_impressions(self, query: str, ctx: Context,
+                           top_k: int = 3) -> list[Hit]:
+        """只查 L2 印象层。"""
+        try:
+            qvec = self.embedder.encode([query])[0]
+        except Exception:
+            qvec = None
+        return self._impression_hits(query, ctx, qvec, top_k=top_k)
+
+    def search_facts(self, query: str, ctx: Context, top_k: int | None = None,
+                     floor: float | None = None, expand: bool = False,
+                     neighbor_days: int = 3,
+                     neighbor_limit: int = 3) -> list[Hit]:
+        """只查 L1 事实层。
 
         floor 参数覆盖过滤线。agent 的检索工具传 strong_floor，
         只把**够相关**的记忆给模型；对外的 memory.search() 用默认的宽松线。
@@ -300,8 +330,8 @@ class Retriever:
 
     # ---------- L2 印象层 ----------
 
-    def _impression_hits(self, query: str, ctx: Context,
-                         qvec) -> list[Hit]:
+    def _impression_hits(self, query: str, ctx: Context, qvec,
+                         top_k: int = 3) -> list[Hit]:
         """把相关的**生效中**印象转成命中。
 
         三道门（都在代码里，不靠模型自觉）：
@@ -327,7 +357,7 @@ class Retriever:
         except Exception:
             return []
         out: list[Hit] = []
-        for m in matches:
+        for m in matches[:max(1, top_k)]:
             imp = m.impression
             out.append(Hit(
                 scope=scope,
@@ -342,6 +372,9 @@ class Retriever:
                 is_impression=True,
                 impression_id=imp.id,
                 confidence=imp.confidence,
+                # 印象是**多条事实的归纳**，一条印象顶多条证据——
+                # 下钻的「证据已够」判据要用这个数。
+                evidence_count=len(imp.evidence),
                 created_at=imp.first_asserted,
                 last_updated=imp.last_updated,
                 topic=[imp.key],

@@ -389,9 +389,40 @@ class TestTerminalIsPluginClient(unittest.TestCase):
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.level and node.module:
                 imported.add(node.module.split(".")[0])
-        allowed = {"app", "config", "plugin"}
+        # ui 是**终端层**的模块（画动效），不是引擎内部——
+        # 它只吃通用事件，不认识引擎。
+        # 「UI 可以整个撕掉」这条性质由下面那个测试守住。
+        allowed = {"app", "config", "plugin", "ui"}
         self.assertTrue(imported <= allowed,
                         f"终端引入了引擎内部模块：{sorted(imported - allowed)}")
+
+    def test_ui_package_does_not_touch_the_engine(self):
+        """**UI 必须能整个撕掉**，所以它不许认识引擎。
+
+        这条是「可剥离」的守卫：
+            删掉 src/tc/ui/ 之后，其余部分必须照常工作。
+        只要 UI import 了任何引擎模块，这条就红。
+        """
+        import ast
+        ui_dir = ROOT / "src" / "tc" / "ui"
+        self.assertTrue(ui_dir.exists())
+        engine = {"app", "config", "plugin", "memory", "agent", "core",
+                  "orchestrator", "llm", "mediation", "proactive", "infra",
+                  "util", "events", "personality", "session_log"}
+        for path in sorted(ui_dir.glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.level:
+                    self.assertNotIn(
+                        node.module.split(".")[0], engine,
+                        f"{path.name} 引入了引擎模块 {node.module}——"
+                        f"UI 必须可以整个删掉")
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        self.assertFalse(
+                            alias.name.startswith("tc."),
+                            f"{path.name} 引入了 {alias.name}——"
+                            f"UI 必须可以整个删掉")
 
     def test_cli_does_not_reach_into_engine_attributes(self):
         text = (ROOT / "src" / "tc" / "cli.py").read_text(encoding="utf-8")

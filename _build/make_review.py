@@ -158,7 +158,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 
-FULL = os.path.join(ROOT, "第三把椅子-项目立项书-v4.9.docx")
+FULL = os.path.join(ROOT, "第三把椅子-项目立项书-v4.10.docx")
 
 
 
@@ -174,7 +174,7 @@ FULL = os.path.join(ROOT, "第三把椅子-项目立项书-v4.9.docx")
 
 
 
-REVIEW = os.path.join(ROOT, "第三把椅子-立项书-评审版-v4.9.docx")
+REVIEW = os.path.join(ROOT, "第三把椅子-立项书-评审版-v4.10.docx")
 
 
 
@@ -766,7 +766,7 @@ for row in meta.rows:
 
 
 
-        set_cell(c[3], 'v4.9 · 评审版')
+        set_cell(c[3], 'v4.10 · 评审版')
 
 
 
@@ -1198,7 +1198,7 @@ if note_tbl is not None:
 
 
 
-            font(p.add_run('它是《第三把椅子 · 项目立项书 v4.9》的节选，'
+            font(p.add_run('它是《第三把椅子 · 项目立项书 v4.10》的节选，'
 
 
 
@@ -1326,7 +1326,7 @@ for section in doc.sections:
 
 
 
-        if '立项书 v4.9' in p.text:
+        if '立项书 v4.10' in p.text:
 
 
 
@@ -1374,7 +1374,7 @@ for section in doc.sections:
 
 
 
-            font(p.add_run('第三把椅子 · 立项书 · 评审版 v4.9'), FCN, 8, color=MUTED)
+            font(p.add_run('第三把椅子 · 立项书 · 评审版 v4.10'), FCN, 8, color=MUTED)
 
 
 
@@ -1406,7 +1406,7 @@ for section in doc.sections:
 
 
 
-        if '立项书 v4.9' in p.text:
+        if '立项书 v4.10' in p.text:
 
 
 
@@ -1454,7 +1454,7 @@ for section in doc.sections:
 
 
 
-            font(p.add_run('第三把椅子 · 立项书 · 评审版 v4.9'), FCN, 8.5, color=MUTED)
+            font(p.add_run('第三把椅子 · 立项书 · 评审版 v4.10'), FCN, 8.5, color=MUTED)
 
 
 
@@ -1486,7 +1486,7 @@ for section in doc.sections:
 
 
 
-doc.core_properties.title = "第三把椅子 立项书 · 评审版 v4.9"
+doc.core_properties.title = "第三把椅子 立项书 · 评审版 v4.10"
 
 
 

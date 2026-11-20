@@ -102,12 +102,19 @@ class AgentLoop:
             budget: LoopBudget | None = None, purpose: str = "chat",
             temperature: float = 0.35, target=None,
             final_instructions: str = "",
-            text_field: str | None = None) -> AgentResult:
+            text_field: str | None = None,
+            on_event=None) -> AgentResult:
         """跑一个 agent 回合。
 
         两种结束方式：
           1. 模型调用 submit 工具提交结构化结果（submit_schema 给了的时候）；
           2. 模型直接产出文本（没有 submit 工具时）。
+
+        on_event：可选的**通用事件回调**。
+            收到 {"kind": "tool", "name": <工具名>} 这类事件。
+            引擎不知道谁在听、听了要干什么——
+            终端拿它画动效，别的宿主拿它记日志，都互不相干。
+            不传就一次都不会调用（零开销）。
         """
         budget = budget or LoopBudget()
         t0 = time.perf_counter()
@@ -299,10 +306,18 @@ class AgentLoop:
                     })
                     continue
                 calls_made += 1
+                tool_name = tc.get("name", "")
                 result.tool_calls.append({
-                    "name": tc.get("name", ""),
+                    "name": tool_name,
                     "arguments": tc.get("arguments", ""),
                 })
+                if on_event is not None:
+                    # 事件里**不放任何内容**——只有动作。
+                    # 内容属于用户，日志与界面都不该拿它当素材。
+                    try:
+                        on_event({"kind": "tool", "name": tool_name})
+                    except Exception:
+                        pass
                 output = self._run_tool(tc, tools, ctx, budget)
                 msgs.append({
                     "role": "tool",

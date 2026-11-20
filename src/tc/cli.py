@@ -25,6 +25,7 @@ from pathlib import Path
 from .app import App
 from .config import load_config
 from .plugin import MediationProtocolError
+from .ui import PixelUI
 
 PROMPT = "> "
 
@@ -74,6 +75,7 @@ COMMANDS = [
     Command("/persona", "[<性格>]", "查看 / 切换 AI 的性格"),
     Command("/impressions", "[deny <主题词>]", "查看我对对方的印象 / 否认一条"),
     Command("/episodes", "[<关键词>|rm <id>]", "翻我过去聊过的话题段（原文）"),
+    Command("/drill", "", "看最近一次分级下钻的留痕（停在哪一层、为什么）"),
     Command("/history", "[<轮数>]", "看当前会话的最近几轮对话"),
     Command("/sessions", "", "列出所有会话"),
     Command("/new", "[<名字>]", "新建一个会话（旧的留着，可 /resume 回去）"),
@@ -91,10 +93,18 @@ class Repl:
     # 要更多轮、或要做摘要压缩，是第 13 章 P4 的事。
     HISTORY_TURNS = 6
 
-    def __init__(self, app: App) -> None:
+    def __init__(self, app: App, *, ui: PixelUI | None = None) -> None:
         self.app = app
         self.chair = app.chair
         self.pending: list = []
+        # 终端动效。
+        #
+        # **它是可选的**：关掉 / 不是 TTY / 不支持 ANSI 时，
+        # PixelUI 自己会变成空操作，一个字符都不输出。
+        # 所以脚本、管道、重定向都不受影响。
+        self.ui = ui if ui is not None else PixelUI(
+            enabled=getattr(app.cfg.ui, "enabled", True),
+            fps=getattr(app.cfg.ui, "fps", 10.0))
 
     # ---------- 输出 ----------
 
@@ -151,6 +161,7 @@ class Repl:
             "/persona": self._persona,
             "/impressions": self._impressions,
             "/episodes": self._episodes,
+            "/drill": self._drill,
             "/history": self._history,
             "/sessions": self._sessions,
             "/new": self._new,
@@ -476,6 +487,23 @@ class Repl:
                 self._say(f"  {who}：{t.text}")
         return 0
 
+    def _drill(self, arg: str = "") -> int:
+        """看最近一次分级下钻的留痕。
+
+        「可解释比聪明重要」：不留痕，就没法判断检索策略是不是合理。
+        """
+        last = self.chair.drill_trace()
+        if last is None or not last.trace:
+            self._say("还没有检索记录。")
+            return 0
+        self._say(f"最近一次下钻：{last.summary()}")
+        for t in last.trace:
+            self._say(f"  {t.level}：{t.hits} 条，{t.tokens} tok，"
+                      f"新增 {t.new_tokens} tok，增益 {t.gain:.2f}"
+                      + (f"，停在：{t.stop}" if t.stop else ""))
+        self._say(f"  累计 {last.total_tokens} tok，停止原因：{last.stop_reason}")
+        return 0
+
     def _history(self, arg: str = "") -> int:
         """看当前会话的最近几轮对话。"""
         n = 10
@@ -583,8 +611,15 @@ class Repl:
             sid = self.chair.new_session(sid)
         hist = self.chair.log.context(sid, mode=self.app.mode,
                                       turns=self.HISTORY_TURNS)
-        reply = self.chair.chat(text, user=self.app.user, mode=self.app.mode,
-                                history=hist or None)
+        self.ui.start()
+        try:
+            reply = self.chair.chat(text, user=self.app.user, mode=self.app.mode,
+                                    history=hist or None,
+                                    on_event=self.ui.handle_event)
+        finally:
+            # 无论成功还是异常，动效都要停下来并擦干净——
+            # 否则终端上会留下一行半截图形。
+            self.ui.stop()
         # 这一轮落进会话历史。
         # mode 跟着这一轮走：私密倾诉的话只在 private 的上下文里出现。
         self.chair.log.append_turn(sid, text,
@@ -616,6 +651,8 @@ def main(argv: list[str] | None = None) -> int:
                         choices=["chat", "private", "mediation"], help="形态")
     parser.add_argument("--root", help="项目根目录（默认当前目录）")
     parser.add_argument("--mock", action="store_true", help="使用 mock 模型")
+    parser.add_argument("--no-ui", action="store_true",
+                        help="关掉终端像素动效")
     parser.add_argument("--command", help="执行单条命令后退出")
     parser.add_argument("--daemon", action="store_true",
                         help="启动后台调度线程（AI 会主动开口、转达会自动送达）")
@@ -631,6 +668,8 @@ def main(argv: list[str] | None = None) -> int:
         app.switch_user(args.user)
     if args.mode:
         app.switch_mode(args.mode)
+    if args.no_ui:
+        app.cfg.ui.enabled = False
     repl = Repl(app)
 
     if args.once:

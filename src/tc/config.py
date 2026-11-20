@@ -120,6 +120,19 @@ class PathsCfg:
 
 
 @dataclass
+class UiCfg:
+    """终端界面的开关。
+
+    **只影响终端，不影响引擎。**
+    关掉之后 UI 模块一行都不执行、一点输出都没有——
+    这也是「把 UI 剥离掉」的第一步：先关，再删。
+    """
+
+    enabled: bool = True       # 像素动效
+    fps: float = 10.0          # 动效帧率
+
+
+@dataclass
 class Config:
     root: Path
     app: AppCfg = field(default_factory=AppCfg)
@@ -131,6 +144,7 @@ class Config:
     budget: BudgetCfg = field(default_factory=BudgetCfg)
     logging: LoggingCfg = field(default_factory=LoggingCfg)
     paths: PathsCfg = field(default_factory=PathsCfg)
+    ui: UiCfg = field(default_factory=UiCfg)
 
     def path(self, name: str) -> Path:
         return self.root / name
@@ -160,6 +174,7 @@ def load_config(root: Path | None = None, path: Path | None = None) -> Config:
     cfg.budget = _section(BudgetCfg, data.get("budget"))
     cfg.logging = _section(LoggingCfg, data.get("logging"))
     cfg.paths = _section(PathsCfg, data.get("paths"))
+    cfg.ui = _section(UiCfg, data.get("ui"))
     _apply_env(cfg)
     return cfg
 

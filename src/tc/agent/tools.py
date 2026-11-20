@@ -85,12 +85,48 @@ def _stamp(h) -> str:
         bits.append("邻近")
     return (" · " + " · ".join(bits)) if bits else ""
 
-def memory_tools(retriever, *, store=None, top_k: int = 6) -> list[ToolSpec]:
+def memory_tools(retriever, *, store=None, top_k: int = 6,
+                 drill=None) -> list[ToolSpec]:
     """构造记忆检索工具。
 
     retriever.search(query, ctx, top_k) 已经把 allowed_scopes 的过滤
     写死在实现里，所以这里不需要（也不能）再做一层过滤。
+
+    drill：分级下钻的控制器（可���）。
+        给了就走「L1 事实 -> L2 印象 -> L3 情景」的策略，
+        由**可算的停止条件**决定停在哪一层；
+        没给就退回一次性检索（旧的���为）。
     """
+
+    def _levels():
+        """按优先级排出���检索层。
+
+        顺序是定死的（立项书 14.3）：结论 -> 关于人的判断 -> 过程原文。
+        """
+        from ..memory.drill import DrillLevel
+        levels = []
+        floor = getattr(retriever, "strong_floor", None)
+        levels.append(DrillLevel(
+            "L1 事实",
+            lambda q, ctx: retriever.search_facts(
+                q, ctx, top_k=top_k, floor=floor, expand=True),
+            top_k=top_k))
+        if hasattr(retriever, "search_impressions"):
+            levels.append(DrillLevel(
+                "L2 印象",
+                lambda q, ctx: retriever.search_impressions(q, ctx),
+                top_k=3))
+        eps = getattr(store, "episodes", None)
+        if eps is not None:
+            from ..memory.episode import episode_hits
+
+            def _ep(q, ctx):
+                scope = f"p_{ctx.user}"
+                hits = eps.search(scope, q, limit=3)
+                return episode_hits([ep for ep, _s in hits], limit=3)
+
+            levels.append(DrillLevel("L3 情景", _ep, top_k=3))
+        return levels
 
     def search(args: dict[str, Any], ctx: Context | None) -> str:
         query = str(args.get("query", "")).strip()
@@ -105,9 +141,15 @@ def memory_tools(retriever, *, store=None, top_k: int = 6) -> list[ToolSpec]:
             # 模型也会从召回结果里抓一条不相干的来回答——
             # 噪声的相似度中位 0.467、最高 0.514，宽松线拦不住。
             # 强相关线 0.52 是量出来的分界点（负样本误召 0/4）。
-            floor = getattr(retriever, "strong_floor", None)
-            hits = retriever.search(query, ctx, top_k=top_k, floor=floor,
-                                   expand=True)
+            if drill is not None:
+                # 分级下钻：先查结论，不够再查印象、再查原文；
+                # 停在哪一层由**可算的停止条件**决定。
+                result = drill.run(query, ctx, _levels())
+                hits = list(result.items)
+            else:
+                floor = getattr(retriever, "strong_floor", None)
+                hits = retriever.search(query, ctx, top_k=top_k, floor=floor,
+                                       expand=True)
         except Exception as e:
             return f"检索失败：{type(e).__name__}: {e}"
         if not hits:
@@ -124,6 +166,11 @@ def memory_tools(retriever, *, store=None, top_k: int = 6) -> list[ToolSpec]:
                 # 那正是「自我实现的偏见回路」的起点。
                 lines.append(f"[印象·软判断·置信{_confidence(h):.2f}·仅自己可见]"
                              f" {h.text}")
+                continue
+            if getattr(h, "is_episode", False):
+                # 情景层是**原话**，不是事实——
+                # 必须标出来，否则模型会把「当时说了什么」当成「事实是什么」。
+                lines.append(f"[原话·当时说的·{_stamp(h)}] {h.text}")
                 continue
             scope_label = "共享" if h.scope == "shared" else "仅自己可见"
             lines.append(f"[{scope_label}{_stamp(h)}] {h.text}")

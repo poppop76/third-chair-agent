@@ -37,6 +37,7 @@ from .agent.tools import memory_tools
 from .core.protocol import Context
 from .events import OutputQueue
 from .llm.client import Client
+from .memory.drill import DrillController
 from .memory.gate import REJECT, decide_scope
 from .memory.impression import Evidence
 from .memory.scope import with_injected
@@ -243,17 +244,23 @@ class Orchestrator:
         self.judge = judge or Judge(client)
         self.critic = critic or Critic(client)
         self.decider = decider or MemoryDecider(client)
+        # 分级下钻的策略器（立项书 14.3）。
+        # 它决定「查完 L1 还往下走不走」，判据全是**可算的量**。
+        self.drill = DrillController(
+            strong_floor=getattr(retriever, "strong_floor", None))
 
     # ---------- 九步骨架 ----------
     def handle(self, message: str, ctx: Context,
                history: list[dict] | None = None,
-               session_id: str = "") -> Reply:
+               session_id: str = "",
+               on_event=None) -> Reply:
         # 1 形态与状态判定（由调用方解析 ctx）
         # 2+4+5+6 一次 agent 回合完成：
         #     判定用户状态、决定要不要查记忆、生成回复、判断要不要记。
         #     拆成多次调用会让每轮对话付 3 次远端往返（实测 9–21 秒），
         #     合并后是 3–7 秒。
-        result, fact = self._run_agent(message, ctx, history)
+        _emit(on_event, {"kind": "phase", "name": "think"})
+        result, fact = self._run_agent(message, ctx, history, on_event=on_event)
 
         data = result.data or {}
         mood = self._mood_from(data, result)
@@ -294,6 +301,7 @@ class Orchestrator:
         self.output.emit(reply_text)
 
         # 9 落盘与留痕
+        _emit(on_event, {"kind": "phase", "name": "write"})
         wrote, pending = self._write_if_warranted(data, ctx, fact)
         # 9.5 L2 印象层：把模型归纳出的印象固化成**可核对、可衰减**的记录。
         #
@@ -353,8 +361,10 @@ class Orchestrator:
 
     # ---------- agent 回合 ----------
     def _run_agent(self, message: str, ctx: Context,
-                   history: list[dict] | None) -> AgentResult:
-        tools = memory_tools(self.retriever, store=self.store)
+                   history: list[dict] | None,
+                   on_event=None) -> AgentResult:
+        tools = memory_tools(self.retriever, store=self.store,
+                             drill=self.drill)
         loop = AgentLoop(self.client)
 
         # 性格：措辞注入提示词，行为参数改写 schema 的句数上限。
@@ -391,6 +401,7 @@ class Orchestrator:
             f_reply = pool.submit(
                 loop.run, msgs,
                 tools=tools, ctx=ctx, submit_schema=schema,
+                on_event=on_event,
                 purpose="chat", temperature=0.35,
                 budget=LoopBudget(max_turns=4, max_tool_calls=6,
                                   deadline_s=60.0, max_tokens=1500),
@@ -408,6 +419,15 @@ class Orchestrator:
         if injected:
             self._log("agent_tools", {"tools": sorted(injected),
                                       "turns": result.turns})
+        # 分级下钻的留痕：为什么停在某一层，要能事后复核。
+        # 「可解释比聪明重要」——不留下痕，就没法判断策略是不是合理。
+        trace = self.drill.last_trace
+        if trace is not None and trace.trace:
+            self._log("drill", {
+                "stop": trace.stop_reason,
+                "tokens": trace.total_tokens,
+                "levels": [t.to_dict() for t in trace.trace],
+            })
         # fact 一并返回：印象字段只在**专门提取器**的结果里，
         # 合并调用没有这两个字段（合并调用要同时顾着回复与隐私判断，
         # 让它顺便归纳印象会拉低两边质量）。
@@ -799,6 +819,20 @@ class Orchestrator:
             return
         from .core.protocol import Span
         self.span_log.write(Span(name=name, attributes=attrs))
+
+
+def _emit(on_event, event: dict) -> None:
+    """发一个通用事件。
+
+    回调是**外部给的**，可能抛异常——
+    界面画崩了不该让对话跟着崩，所以这里一律吞掉。
+    """
+    if on_event is None:
+        return
+    try:
+        on_event(event)
+    except Exception:
+        pass
 
 
 class _FactLike:

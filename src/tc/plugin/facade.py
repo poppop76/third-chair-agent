@@ -258,6 +258,17 @@ class ThirdChair:
 
     # ---------- L2 印象层 ----------
 
+    # ---------- 分级下钻 ----------
+
+    def drill_trace(self):
+        """最近一次分级下钻的留痕（可解释比聪明重要）。
+
+        返回的对象带 .summary()（一行人话）与 .trace（逐层明细）。
+        没有检索过就返回 None。
+        """
+        drill = getattr(self.orchestrator, "drill", None)
+        return getattr(drill, "last_trace", None) if drill else None
+
     # ---------- L3 情景层 ----------
 
     def list_episodes(self, *, user: str | None = None,
@@ -419,7 +430,8 @@ class ThirdChair:
     def chat(self, message: str, *, user: str | None = None,
              mode: str | None = None,
              history: list[dict] | None = None,
-             session_id: str | None = None) -> ChatReply:
+             session_id: str | None = None,
+             on_event=None) -> ChatReply:
         """一次陪伴对话。
 
         这一轮里模型会自己决定要不要查记忆（工具调用）、
@@ -436,7 +448,7 @@ class ThirdChair:
         # 会话 id 决定这一轮进哪个话题段（跨会话也接得上）。
         sid = session_id if session_id is not None else self.current_session()
         reply = self.orchestrator.handle(body, ctx, history=history,
-                                         session_id=sid)
+                                         session_id=sid, on_event=on_event)
         elapsed = (time.perf_counter() - t0) * 1000
         # 记一次「刚聊过」：主动消息要避开这个窗口。
         # 旧版靠「思念值被打掉 0.4 倍」表达同一件事，

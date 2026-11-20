@@ -222,7 +222,7 @@ import charter_s4a, charter_s4b, charter_s4c, charter_s6, charter_s7, charter_s8
 
 
 
-OUT = os.path.join(os.path.dirname(HERE), "第三把椅子-项目立项书-v4.9.docx")
+OUT = os.path.join(os.path.dirname(HERE), "第三把椅子-项目立项书-v4.10.docx")
 
 
 
@@ -362,7 +362,7 @@ def main():
 
 
 
-    b.header_footer("第三把椅子 · 项目立项书 v4.9")
+    b.header_footer("第三把椅子 · 项目立项书 v4.10")
 
 
 
@@ -758,10 +758,10 @@ def main():
 
 
 
-    cp.comments = ("版本 v4.9 / 2026-11-20 / 状态：待评审 / "
-                   "第 14 章新增：14.2.1 L3 情景层（话题段）、"
-                   "14.4.1 话题标签；"
-                   "v4.8 已有：14.5 印象层与 14.7.3 指标全绿产品全坏的 P0 故障")
+    cp.comments = ("版本 v4.10 / 2026-11-20 / 状态：待评审 / "
+                   "第 14 章新增：14.2.4 分级下钻（增益 + 六个停止条件）；"
+                   "第 12 章新增：12.10.1 终端像素 UI（可整体剥离）；"
+                   "v4.9 已有：14.2.1 L3 情景层、14.4.1 话题标签")
 
 
 

@@ -33,6 +33,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Iterable
 
 from ..infra.atomicio import atomic_write_text
 from ..util.text import overlap_ratio
@@ -109,6 +110,75 @@ class Episode:
             return 1.0
         blob = " ".join(t.text for t in self.turns)
         return overlap_ratio(blob, q)
+
+
+@dataclass
+class EpisodeHit:
+    """一段话题的召回项。
+
+    形状与检索层的 Hit 对齐（鸭子类型），
+    这样下钻控制器与工具渲染不用关心它来自哪一层。
+    """
+
+    scope: str = "p_A"
+    file: str = ""
+    text: str = ""
+    fact_type: str = "情景"
+    created_at: str = ""
+    last_updated: str = ""
+    topic: list[str] = field(default_factory=list)
+    mentions: int = 1
+    mentioned_at: list[str] = field(default_factory=list)
+    is_neighbor: bool = False
+    is_impression: bool = False
+    is_episode: bool = True
+    confidence: float = 0.0
+    evidence_count: int = 1
+    metadata: dict = field(default_factory=dict)
+
+
+def episode_hits(episodes: Iterable["Episode"], *, limit: int = 3,
+                  max_chars: int = 400) -> list[EpisodeHit]:
+    """把话题段压成召回项。
+
+    压成**一段可读的对话摘要**而不是一堆碎片：
+    原文太长会把上下文淹掉，而「当时说了什么」的关键信息
+    通常就在前后两三句里。
+    """
+    out: list[EpisodeHit] = []
+    for ep in list(episodes)[:max(1, limit)]:
+        lines = []
+        for t in ep.turns[:6]:
+            who = "用户" if t.role == "user" else "AI"
+            text = t.text.strip().replace("\n", " ")
+            if len(text) > 80:
+                text = text[:80] + "…"
+            lines.append(f"{who}：{text}")
+        body = " / ".join(lines)
+        if len(body) > max_chars:
+            body = body[:max_chars] + "…"
+        out.append(EpisodeHit(
+            scope=ep.scope,
+            file=f"episodes/{ep.scope}/{ep.id}",
+            text=body,
+            fact_type="情景",
+            created_at=ep.started_at,
+            last_updated=ep.ended_at,
+            topic=[ep.topic] if ep.topic else [],
+            mentions=len(ep.turns),
+            evidence_count=len(ep.turns),
+            metadata={
+                "scope": ep.scope,
+                "episode_id": ep.id,
+                "topic": ep.topic,
+                "created_at": ep.started_at,
+                "turns": len(ep.turns),
+                "is_episode": True,
+                # 情景层的证据是「那几轮对话」
+                "evidence_count": len(ep.turns),
+            },
+        ))
+    return out
 
 
 class BaseEpisodeStore:
