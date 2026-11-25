@@ -424,6 +424,62 @@ class ThirdChair:
 
     # ---------- 观察模式（v4.11） ----------
 
+    # ---------- 约会模式 ----------
+
+    def start_date_mode(self, *, partner: str | None = None,
+                        minutes: int = 180,
+                        baseline: dict | None = None):
+        """开启约会模式。
+
+        系统侧要做的事（本方法只管**约定**）：
+            ① 在提权**之前**取一份权限快照（baseline）——
+               不记快照就还原不了；
+            ② 临时提升定位 / 后台定位 / 运动传感器那些权限；
+            ③ 双方都看得见这个状态。
+
+        这里只负责会话状态与「结束后必须还原」这条契约。
+        """
+        store = getattr(self.storage, "date_mode", None)
+        if store is None:
+            raise KeyError("当前环境没有启用约会模式")
+        u = self.user
+        other = partner or ("B" if u == "A" else "A")
+        return store.start(u, other, minutes=minutes,
+                           baseline=baseline or {})
+
+    def date_mode(self, user: str | None = None):
+        """当前进行中的约会模式（过期的自动结束）。"""
+        store = getattr(self.storage, "date_mode", None)
+        if store is None:
+            return None
+        return store.active(user or self.user)
+
+    def end_date_mode(self, user: str | None = None):
+        """结束约会模式。
+
+        **结束不等于还原**：权限要等系统回报
+        （`mark_date_mode_restored`）。没回报就一直挂着，
+        `date_mode_pending_restore()` 能查出来。
+        """
+        store = getattr(self.storage, "date_mode", None)
+        if store is None:
+            return None
+        return store.end(user or self.user)
+
+    def mark_date_mode_restored(self, session_id: str):
+        """系统确认权限已还原。"""
+        store = getattr(self.storage, "date_mode", None)
+        if store is None:
+            return None
+        return store.mark_restored(session_id)
+
+    def date_mode_pending_restore(self) -> list:
+        """结束了但权限还没还原的会话。"""
+        store = getattr(self.storage, "date_mode", None)
+        if store is None:
+            return []
+        return store.pending_restore()
+
     # ---------- 设备观察的共享开关 ----------
 
     def device_share(self, user: str | None = None) -> bool:

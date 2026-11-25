@@ -135,6 +135,51 @@ class Trip:
 
 
 @dataclass
+class Stay:
+    """一段停留（在某个地方待了多久）。
+
+    **本地层带锚点，共享层不带。**
+
+    为什么这么分（第 16 章的采集粒度）：
+        停留时序的敏感度不在「停留」本身，
+        在**「停留 × 地点」的组合**——
+        行程已经说了「从家到公司」，
+        再叠上「在公司待了 8 小时」，
+        合起来就是一整天的行踪。
+        但停留**时长**本身是安全的：
+        「今天有 6 个小时一直在一个地方」足够支撑
+        「你今天是不是在公司待了很久」这类关怀，
+        而且**不能定位**。
+
+        所以：本地存全的（锚点 + 时长），
+        共享只给时长。这跟 self_setback 的降级是同一条原则。
+    """
+
+    id: str = ""
+    user: str = "A"
+    date: str = ""
+    place: str = ""        # 语义锚点（**共享层不带**）
+    start: str = ""
+    end: str = ""
+    minutes: int = 0
+
+    def to_json(self) -> dict:
+        return asdict(self)
+
+    @staticmethod
+    def from_json(d: dict) -> "Stay":
+        return Stay(
+            id=str(d.get("id", "")),
+            user=str(d.get("user", "A")),
+            date=str(d.get("date", "")),
+            place=str(d.get("place", "")),
+            start=str(d.get("start", "")),
+            end=str(d.get("end", "")),
+            minutes=int(d.get("minutes", 0) or 0),
+        )
+
+
+@dataclass
 class Daily:
     """一天的聚合。"""
 
@@ -146,6 +191,8 @@ class Daily:
     out_at: str = ""           # 第一次出门
     home_at: str = ""          # 最后一次到家
     longest_drive_min: int = 0
+    longest_stay_min: int = 0     # 最长的一段停留
+    stays: int = 0                # 停留段数
     places: list[str] = field(default_factory=list)
 
     def to_json(self) -> dict:
@@ -162,6 +209,8 @@ class Daily:
             out_at=str(d.get("out_at", "")),
             home_at=str(d.get("home_at", "")),
             longest_drive_min=int(d.get("longest_drive_min", 0) or 0),
+            longest_stay_min=int(d.get("longest_stay_min", 0) or 0),
+            stays=int(d.get("stays", 0) or 0),
             places=[str(p) for p in (d.get("places") or [])],
         )
 
@@ -373,6 +422,82 @@ class ObservationStore:
         out.sort(key=lambda x: x.date, reverse=True)
         return out[:limit]
 
+    def add_stay(self, stay: Stay) -> Stay:
+        """记一段停留。
+
+        共享层写的是**同一个时段的时长，没有锚点**——
+        这是「本地存全、共享只给时长」那条规则的落点。
+        """
+        if not stay.id:
+            stay.id = "s_" + uuid.uuid4().hex[:10]
+        if not stay.date:
+            stay.date = (stay.start or _now().isoformat())[:10]
+        month = self._month_of(stay.date)
+        data = self._load(stay.user, month)
+        stays = list(data.get("stays") or [])
+        stays.append(stay.to_json())
+        data["stays"] = stays
+        self._save(stay.user, month, data)
+        day = self.daily(stay.user, stay.date) or Daily(
+            user=stay.user, date=stay.date)
+        day.stays += 1
+        day.longest_stay_min = max(day.longest_stay_min, stay.minutes)
+        if stay.place and stay.place not in day.places:
+            day.places.append(stay.place)
+        self.set_daily(day)
+        if self.shared_user:
+            self._share_stay(stay)
+        return stay
+
+    def _share_stay(self, stay: Stay) -> Stay:
+        """共享层：同一个时段，**没有锚点**。"""
+        shared = Stay(id=stay.id, user=self.shared_user or stay.user,
+                      date=stay.date, place="", start=stay.start,
+                      end=stay.end, minutes=stay.minutes)
+        if self.root is None:
+            self._mem.setdefault("shared", {}).setdefault("stays", {})[
+                stay.id] = shared.to_json()
+        else:
+            d = self._shared_dir()
+            d.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(d / f"stay_{stay.id}.json", shared.to_json())
+        return shared
+
+    def stays(self, user: str, *, days: int = 7,
+              limit: int = 50) -> list[Stay]:
+        """最近 days 天的停留（本地层，带锚点）。"""
+        cutoff = (_now() - timedelta(days=max(0, days))).date()
+        out: list[Stay] = []
+        for _month, data in self._months(user):
+            for d in (data.get("stays") or []):
+                st = Stay.from_json(d)
+                try:
+                    if datetime.fromisoformat(st.date).date() < cutoff:
+                        continue
+                except Exception:
+                    continue
+                out.append(st)
+        out.sort(key=lambda x: x.start or "", reverse=True)
+        return out[:limit]
+
+    def shared_stays(self, *, limit: int = 20) -> list[Stay]:
+        """共享层的停留（**没有锚点**）。"""
+        if self.root is None:
+            raw = (self._mem.get("shared") or {}).get("stays") or {}
+            out = [Stay.from_json(v) for v in raw.values()]
+        else:
+            d = self._shared_dir()
+            out = []
+            if d.exists():
+                for f in sorted(d.glob("stay_*.json"), reverse=True)[:limit]:
+                    try:
+                        out.append(Stay.from_json(
+                            json.loads(f.read_text(encoding="utf-8"))))
+                    except Exception:
+                        continue
+        out.sort(key=lambda x: x.start or "", reverse=True)
+        return out[:limit]
+
     def set_daily(self, day: Daily) -> Daily:
         month = self._month_of(day.date)
         data = self._load(day.user, month)
@@ -451,6 +576,8 @@ class ObservationStore:
             "out_at": d.out_at,
             "home_at": d.home_at,
             "longest_drive_min": d.longest_drive_min,
+            "longest_stay_min": d.longest_stay_min,
+            "stays": d.stays,
             "places": d.places,
         }
 
@@ -482,6 +609,9 @@ class ObservationStore:
                     n += 1
                 except OSError:
                     pass
+        if self.root is None:
+            n += len((self._mem.get("shared") or {}).get("stays") or {})
+            self._mem.get("shared", {}).pop("stays", None)
         return n
 
     def expire(self, user: str, *, now: datetime | None = None) -> int:

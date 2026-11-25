@@ -81,6 +81,7 @@ COMMANDS = [
     Command("/observe", "[on|off|approve <id>|discard <id>]",
             "观察模式：先不真的发出去，给人看过再放行"),
     Command("/report", "[<轮数>]", "最近几轮的去向记录与状态"),
+    Command("/date", "[on [分钟]|off]", "约会模式：临时提权、限时共享、结束还原"),
     Command("/device", "[clear|share on|off]",
             "AI 从设备上看到了什么；share = 让 TA 看到我的行程数据"),
     Command("/history", "[<轮数>]", "看当前会话的最近几轮对话"),
@@ -175,6 +176,7 @@ class Repl:
             "/observe": self._observe,
             "/report": self._report,
             "/device": self._device,
+            "/date": self._date,
             "/history": self._history,
             "/sessions": self._sessions,
             "/new": self._new,
@@ -640,6 +642,49 @@ class Repl:
             self._say(f"  [{i.kind}] {i.text}")
             self._say(f"      {i.created_at[:16]} · id={i.id}")
         self._say("放行：/observe approve <id>　丢掉：/observe discard <id>")
+        return 0
+
+    # ---------- 约会模式 ----------
+    def _date(self, arg: str = "") -> int:
+        """约会模式：双方都知道的限时共享。
+
+        开启时系统**临时提升**那些权限，
+        结束时**恢复到用户原本的设置**——
+        「结束」和「还原」是两件事，这里分开记。
+        """
+        arg = (arg or "").strip().lower()
+        if arg.startswith("on"):
+            rest = arg[2:].strip()
+            minutes = 180
+            if rest:
+                try:
+                    minutes = max(1, int(rest))
+                except ValueError:
+                    self._say("用法：/date on [分钟]")
+                    return 1
+            s = self.chair.start_date_mode(minutes=minutes)
+            self._say(f"约会模式开启（{minutes} 分钟内有效，双方都看得见）。")
+            self._say("系统会临时提升定位等权限；结束时**恢复到你原本的设置**。")
+            return 0
+        if arg == "off":
+            s = self.chair.end_date_mode()
+            if s is None:
+                self._say("现在没有进行中的约会模式。")
+                return 1
+            self._say("约会模式已结束。")
+            pending = self.chair.date_mode_pending_restore()
+            if pending:
+                self._say("（权限还在等系统还原——还原完成前不许说「已经还原」。）")
+            return 0
+        s = self.chair.date_mode()
+        pending = self.chair.date_mode_pending_restore()
+        if s is None:
+            self._say("现在没有进行中的约会模式。")
+        else:
+            self._say(f"约会模式进行中（{s.initiator} 发起，{s.partner} 参与）。")
+            self._say(f"  到期：{s.expires_at[:19]}")
+        if pending:
+            self._say(f"注意：有 {len(pending)} 个已结束但**权限还没还原**的会话。")
         return 0
 
     # ---------- 设备观察 ----------

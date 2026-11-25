@@ -273,6 +273,7 @@ class InMemoryStorage:
         # L2 印象层（内存版，语义与文件版一致）
         from ..core.observe import ObserveStore
         from ..core.report import ReportLog
+        from ..memory.date_mode import DateModeStore
         from ..memory.observation import ObservationStore
         from ..memory.episode import InMemoryEpisodeStore
         from ..memory.hint import HintPool
@@ -287,6 +288,8 @@ class InMemoryStorage:
         self.reports = ReportLog()
         # 设备观察层（内存版）：行程 / 里程 / 作息。
         self.observations = ObservationStore()
+        # 约会模式（内存版）。
+        self.date_mode = DateModeStore()
 
     def append(self, scope: str, fact_type: str, text: str,
                *, topic: list[str] | None = None) -> MemoryItem:

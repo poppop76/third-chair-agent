@@ -172,14 +172,15 @@ class TestToolWiring(TempAppCase):
         from tc.agent.tools import memory_tools
         tools = memory_tools(self.app.retriever, store=self.app.store)
         self.assertIsInstance(tools, list)
-        # 五个：检索事实 / 列共享层 / 列印象 / 翻话题段原文 / 读设备观察
+        # 六个：检索事实 / 列共享层 / 列印象 / 翻话题段原文 /
+        #       读设备观察 / 读约会模式
         # （v4.8 加了 list_impressions 与 recall_episodes；
-        #  v4.15 加了 read_observations）
-        self.assertEqual(len(tools), 5, "记忆工具必须齐")
+        #  v4.15 加了 read_observations；v4.17 加了 read_date_mode）
+        self.assertEqual(len(tools), 6, "记忆工具必须齐")
         names = {t.name for t in tools}
         self.assertEqual(names, {"search_memory", "list_shared",
                                  "list_impressions", "recall_episodes",
-                                 "read_observations"})
+                                 "read_observations", "read_date_mode"})
 
     def test_agent_gets_the_memory_tools(self):
         """编排层拿到的工具集里必须有记忆工具。

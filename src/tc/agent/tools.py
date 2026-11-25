@@ -118,7 +118,7 @@ def _filter_out(hits, ctx):
 
 
 def memory_tools(retriever, *, store=None, top_k: int = 6,
-                 drill=None, observations=None) -> list[ToolSpec]:
+                 drill=None, observations=None, date_mode=None) -> list[ToolSpec]:
     """构造记忆检索工具。
 
     retriever.search(query, ctx, top_k) 已经把 allowed_scopes 的过滤
@@ -337,6 +337,37 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
         except Exception as e:
             return f"读取对话段失败：{type(e).__name__}: {e}"
 
+    def read_date_mode(args: dict[str, Any], ctx: Context | None) -> str:
+        """读约会模式的状态。
+
+        约会模式是**双方都知道**的：一方发起，另一方也看得见，
+        而且有明确的时间上限。
+
+        只有当用户提到「见面 / 到哪了 / 还在路上 / 约好了几点」这类话时才查。
+        """
+        if date_mode is None:
+            return "当前环境没有启用约会模式。"
+        if ctx is None:
+            return "没有可用的会话上下文。"
+        try:
+            s = date_mode.active(getattr(ctx, "user", "") or "A")
+        except Exception as e:
+            return f"读取约会模式失败：{type(e).__name__}: {e}"
+        if s is None:
+            return "现在没有进行中的约会模式。"
+        left = ""
+        try:
+            from datetime import datetime, timezone
+            exp = datetime.fromisoformat(s.expires_at)
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=timezone.utc)
+            mins = int((exp - datetime.now(timezone.utc)).total_seconds() // 60)
+            left = f"，还剩 {max(0, mins)} 分钟"
+        except Exception:
+            pass
+        return (f"约会模式进行中（{s.initiator} 发起，{s.partner} 参与{left}）。"
+                "这是**双方都知道**的状态，可以直接提。")
+
     def read_observations(args: dict[str, Any], ctx: Context | None) -> str:
         """读设备观察：今天的里程、行程与作息。
 
@@ -389,6 +420,8 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
             lines.append(f"最后到家 {str(data['home_at'])[11:16]}")
         if data.get("longest_drive_min"):
             lines.append(f"最长单程 {data['longest_drive_min']} 分钟")
+        if data.get("longest_stay_min"):
+            lines.append(f"最长的一段停留 {data['longest_stay_min']} 分钟")
         # 对方共享给你的行程（**只有对方开了开关才有**）。
         #
         # 共享的是**聚合值**，没有起终点——
@@ -406,6 +439,19 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
         return "\n".join(lines)
 
     return [
+        ToolSpec(
+            name="read_date_mode",
+            description=(
+                "读约会模式的状态：是否在进行中、还剩多久。"
+                "**只有当用户提到见面 / 到哪了 / 还在路上 / 约好了几点时**"
+                "才查。约会模式是双方都知道的，可以直接提。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {},
+            },
+            handler=read_date_mode,
+        ),
         ToolSpec(
             name="read_observations",
             description=(
