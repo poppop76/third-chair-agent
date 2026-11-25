@@ -62,8 +62,9 @@ class _StubWriter:
         self.ok = ok
         self.calls: list[dict] = []
 
-    def write(self, *, topic: str, raw: str, ctx=None):
-        self.calls.append({"topic": topic, "raw": raw})
+    def write(self, *, topic: str, raw: str, shared=None, ctx=None):
+        self.calls.append({"topic": topic, "raw": raw,
+                           "shared": list(shared or [])})
         if not self.ok:
             return _Draft("", False, "写不出来")
         return _Draft(self.text, True, "")
@@ -185,6 +186,32 @@ class TestHintPool(unittest.TestCase):
         h = self._add("最近有点想跟你多待一会儿")
         self.assertTrue(self.pool.delete("p_B", h.id))
         self.assertEqual(self.pool.list("p_B"), [])
+
+
+class TestHintBlockWording(unittest.TestCase):
+    """提示块的措辞是产品级的：堵住两类真实失败。"""
+
+    def setUp(self):
+        self.pool = HintPool()
+
+    def test_block_forbids_diagnosing_the_relationship(self):
+        """冷启动怪感：B 没说「见面变少」，AI 不能替他下这个判断。"""
+        block = hint_block([Hint(text="最近有点想跟你多待一会儿")])
+        self.assertIn("下判断", block)
+
+    def test_block_forbids_unmentioned_scenarios(self):
+        """「陪我陪」指什么：AI 不能凭空提「见面 / 一起玩 / 通话」。"""
+        block = hint_block([Hint(text="最近有点想跟你多待一会儿")])
+        self.assertIn("凭空", block)
+        self.assertIn("见面", block)
+
+    def test_block_says_it_only_makes_the_offer_warmer(self):
+        block = hint_block([Hint(text="最近有点想跟你多待一会儿")])
+        self.assertIn("提议", block)
+
+    def test_block_forbids_repeating_the_source(self):
+        block = hint_block([Hint(text="最近有点想跟你多待一会儿")])
+        self.assertIn("来源", block)
 
 
 class TestHintBlock(unittest.TestCase):
@@ -407,6 +434,53 @@ class TestHintRewriteFallback(unittest.TestCase):
         self.assertEqual(writer.calls[0]["raw"], "我私下说的原话")
 
 
+class TestSharedContext(unittest.TestCase):
+    """共同记忆是判「陪我陪指什么」的唯一依据。"""
+
+    def setUp(self):
+        self.chair = _chair()
+        self.addCleanup(self.chair.close)
+        self.orch = self.chair.orchestrator
+
+    def test_shared_context_is_empty_when_nothing_shared(self):
+        ctx = self.chair.context(user="A", mode="private")
+        self.assertEqual(self.orch._shared_context(ctx, "陪我陪"), [])
+
+    def test_shared_context_only_has_shared_items(self):
+        """私密层的条目不能当依据——对方不认识它。"""
+        chair = self.chair
+        chair.memory.remember("我们每周五固定一起打游戏",
+                               fact_type="约定", confirmed=True)
+        chair.memory.remember("我今天买了杯咖啡",
+                               fact_type="事件", confirmed=True)
+        ctx = chair.context(user="A", mode="private")
+        got = self.orch._shared_context(ctx, "陪我陪")
+        self.assertTrue(got)
+        self.assertTrue(all("咖啡" not in g for g in got))
+
+    def test_writer_gets_the_shared_context(self):
+        self.chair.memory.remember("我们每周五固定一起打游戏",
+                                    fact_type="约定", confirmed=True)
+        self.orch.critic = _SeqCritic([_bad_critique(), _ok_critique()])
+        writer = _StubWriter("干净的提示")
+        self.orch.hint_writer = writer
+        ctx = self.chair.context(user="A", mode="private")
+        self.orch._produce_hint(_Fact("陪我陪"), ctx, "陪我陪", Report())
+        self.assertTrue(writer.calls)
+        self.assertTrue(any("打游戏" in s for s in writer.calls[0]["shared"]))
+
+    def test_critique_gets_the_shared_context(self):
+        self.chair.memory.remember("我们每周五固定一起打游戏",
+                                    fact_type="约定", confirmed=True)
+        stub = _StubCritic(_ok_critique())
+        self.orch.critic = stub
+        ctx = self.chair.context(user="A", mode="private")
+        self.orch._produce_hint(_Fact("陪我陪"), ctx, "陪我陪", Report())
+        self.assertTrue(stub.calls)
+        self.assertIn("shared", stub.calls[0])
+        self.assertTrue(any("打游戏" in s for s in stub.calls[0]["shared"]))
+
+
 class TestHintBackground(unittest.TestCase):
     """提示在后台跑——用户的回复不等它。"""
 
@@ -435,6 +509,29 @@ class TestHintBackground(unittest.TestCase):
                                   ctx, "原话")
         self.assertTrue(self.orch.wait_for_hints(timeout=1.0))
         self.assertEqual(self.chair.list_hints(), [])
+
+
+class TestHintCritiqueKinds(unittest.TestCase):
+    """审稿要能查出两类新问题。"""
+
+    def test_diagnosis_is_blocked(self):
+        """对两人关系下判断 = 冷启动怪感的根源。"""
+        from tc.agent.critic import _normalize_hint_kind
+        self.assertEqual(_normalize_hint_kind("diagnoses"), "diagnoses")
+        self.assertEqual(_normalize_hint_kind("对关系下了判断"), "diagnoses")
+
+    def test_invention_is_blocked(self):
+        """编造原话里没有的场景 = 把「陪我陪」的歧义猜死。"""
+        from tc.agent.critic import _normalize_hint_kind
+        self.assertEqual(_normalize_hint_kind("invents"), "invents")
+        self.assertEqual(_normalize_hint_kind("凭空提到"), "invents")
+
+    def test_critique_hint_accepts_shared_context(self):
+        """审稿要拿到共同记忆，才判得出「这个场景有没有出处」。"""
+        import inspect
+        from tc.agent.critic import Critic
+        sig = inspect.signature(Critic.critique_hint)
+        self.assertIn("shared", sig.parameters)
 
 
 class TestReportStructure(unittest.TestCase):

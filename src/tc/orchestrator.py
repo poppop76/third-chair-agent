@@ -49,7 +49,7 @@ from .memory.drill import DrillController
 from .memory.gate import REJECT, decide_scope
 from .memory.hint import Hint, hint_block
 from .memory.impression import Evidence
-from .memory.scope import with_injected
+from .memory.scope import make_context, with_injected
 from .memory.store import Entry, MemoryStore
 
 
@@ -659,7 +659,40 @@ class Orchestrator:
         draft = str(getattr(fact, "hint_for_partner", "") or "").strip()
         return self._produce_hint_draft(draft, ctx, message, report)
 
-    def _rewrite_hint(self, topic: str, raw: str, ctx) -> str:
+    def _shared_context(self, ctx: Context, message: str,
+                        limit: int = 12) -> list[str]:
+        """取**共同记忆**（共享层），给提示改写器当依据。
+
+        为什么非要它：
+            「陪我陪」到底指线上聊天、一起打游戏还是线下见面？
+            光看这一句话判不出来——
+            但共同记忆里往往有答案
+            （他们是不是每周固定一起打游戏？有没有说好的周末？）。
+            判不出来的时候，提示要写得**抽象**
+            （「多待在一起」），而不是猜一个——
+            猜就是在替对方编造事实。
+
+        只取**共享层**：私密层的东西对方不知道，
+        拿它当依据等于提示会挂在对方不认识的语境上
+        （那就是冷启动怪感的另一种来源）。
+        """
+        # 形态用 mediation：它的 allowed_scopes 恰好只有 shared，
+        # 不用自己拼一个「只允许共享层」的上下文（拼错了就是越权）。
+        try:
+            sctx = make_context("mediation", ctx.user)
+            hits = self.retriever.search(message, sctx, top_k=limit)
+            if hits:
+                return [str(h.text) for h in hits][:limit]
+        except Exception:
+            pass
+        try:
+            entries = self.store.list_scope_entries("shared")
+            return [str(e.text) for e in entries[-limit:]]
+        except Exception:
+            return []
+
+    def _rewrite_hint(self, topic: str, raw: str, ctx,
+                       shared: list[str] | None = None) -> str:
         """草稿没过审稿时，让**专门的改写器**重写一遍。
 
         为什么要有这一层：
@@ -673,7 +706,7 @@ class Orchestrator:
         if writer is None:
             return ""
         try:
-            d = writer.write(topic=topic, raw=raw, ctx=ctx)
+            d = writer.write(topic=topic, raw=raw, shared=shared, ctx=ctx)
         except Exception as e:
             self._log("hint_rewrite", {"error": str(e)})
             return ""
@@ -721,16 +754,20 @@ class Orchestrator:
         #     直接改写等于**每次**都多付一次调用。
         #     先审后改，把成本花在真正需要的那些上。
         text = raw
-        crit = self.critic.critique_hint(raw=message, hint=text, ctx=ctx)
+        # 共同记忆：判「陪我陪」指什么、以及提示能不能挂在对方已知的事上。
+        shared = self._shared_context(ctx, message)
+        crit = self.critic.critique_hint(raw=message, hint=text,
+                                          shared=shared, ctx=ctx)
         if crit.ok and not crit.passes and crit.blocking:
             self._log("hint_rejected", {"user": ctx.user,
                                         "issues": len(crit.blocking)})
-            text = self._rewrite_hint(raw, message, ctx)
+            text = self._rewrite_hint(raw, message, ctx, shared)
             if not text:
                 report.route(TARGET_HINT, scope=to_scope, status=ROUTE_DROPPED,
                              reason="审稿未通过，且改写不出来：" + (crit.summary or ""))
                 return None
-            crit = self.critic.critique_hint(raw=message, hint=text, ctx=ctx)
+            crit = self.critic.critique_hint(raw=message, hint=text,
+                                              shared=shared, ctx=ctx)
             if crit.ok and not crit.passes and crit.blocking:
                 report.route(TARGET_HINT, scope=to_scope, status=ROUTE_DROPPED,
                              reason="审稿未通过：" + (crit.summary or ""))

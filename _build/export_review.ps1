@@ -1,6 +1,6 @@
 ﻿$ErrorActionPreference = "Stop"
 $root = "E:\\PersonalProgram\\第三把椅子"
-$docx = Join-Path $root "第三把椅子-立项书-评审版-v4.11.docx"
+$docx = Join-Path $root "第三把椅子-立项书-评审版-v4.12.docx"
 $outdir = Join-Path $root "_build\\qa2"
 New-Item -ItemType Directory -Force -Path $outdir | Out-Null
 $pdf = Join-Path $outdir "review.pdf"
