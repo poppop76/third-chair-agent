@@ -106,6 +106,24 @@ REPLY_SCHEMA = {
             "description": "用户是否明确表达了希望对方也知道。"
                            "没有明确要求就是 false——不要替用户决定分享。",
         },
+        # 有没有真的把【背景】里那条提示用上。
+        #
+        # 为什么要有这个字段：
+        #     「现在提合不合适」交给模型判断之后，
+        #     就得让模型**回报**它用没用——
+        #     没用上就不能把这条提示烧掉，
+        #     否则它在不相干的一轮里被看到一次，就永远没机会了。
+        #     （实测：余弦相似度分不开「该不该用」——
+        #      该用的场景 0.43-0.62，不该用的 0.33-0.47，两边重叠；
+        #      S2 里「不该用」的一对得分还**高于**「该用」的一对。）
+        "used_hint": {
+            "type": "boolean",
+            "description": "这一轮你有没有真的用上【背景】里那条提示"
+                           "（顺着提了一句、或者把提议变得更具体）？"
+                           "完全没提到就填 false——"
+                           "**为了用它而硬扯也算 false**，"
+                           "宁可不用，也不要在不相关的话题上生硬插入。",
+        },
         "relay_text": {
             "type": "string",
             "description": "当 memory_promote 为 true 时，给出一个**改写后可送达对方**"
@@ -189,6 +207,14 @@ REPLY_SYSTEM = """你是「第三把椅子」——一段关系里的第三个�
   实在改不出来就把 relay_text 留空——留空是安全的选择，
   照抄原话不是。
 
+关于【背景】（如果系统提示里有这一段）：
+- 那是对方那边传过来的一点心意，**不是用户刚说的话**。
+- **只有在用户现在说的话正好谈到时间、一起做的事、或对方时**，才顺着它提一句；
+  如果完全无关，就当没看见——**不要为了它而硬扯**。
+- 用它的时候只用它**把提议变得更暖一点、更具体一点**，
+  不要复述它、不要提来源、不要对你们两人的关系下判断。
+- 用上了就把 used_hint 填 true；没用上填 false。
+
 调用 submit 提交你的回复。
 
 如果你没有调用工具的能力，就按下面这个格式直接输出，字段名不要改：
@@ -200,6 +226,7 @@ worth_remembering: false
 memory_type:
 memory_content:
 memory_promote: false
+used_hint: false
 relay_text: """
 
 
@@ -400,13 +427,24 @@ class Orchestrator:
         report.summary = report.summary or (
             f"回了一句；记了 {len(wrote)} 条、待确认 {len(pending)} 条")
 
-        # 提示用掉了才记账：**没成功回话不算用掉**——
-        # 模型降级的时候它根本没「用」这条提示。
+        # 提示的记账分两种：
+        #     模型说「用上了」-> 退役（status=used），这条提示只用一次。
+        #     模型说「没用上」 -> 只记「出示过」，进入冷却，
+        #                          等下一个合适的时机再拿出来。
+        #
+        # 为什么不能一律烧掉：
+        #     「现在提合不合适」是模型判断的（数值相似度分不开，
+        #     实测该用 0.43-0.62 / 不该用 0.33-0.47，两边重叠）。
+        #     既然判断权在模型，**没通过判断就不该付代价**。
         if hints and not degraded and self.hints is not None:
             scope = f"p_{ctx.user}"
+            used = bool(data.get("used_hint"))
             for h in hints:
                 try:
-                    self.hints.mark_used(scope, h.id)
+                    if used:
+                        self.hints.mark_used(scope, h.id)
+                    else:
+                        self.hints.mark_shown(scope, h.id)
                 except Exception:
                     pass
 

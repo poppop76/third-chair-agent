@@ -76,17 +76,26 @@ MAX_PER_TURN = 1
 #   词面（2-gram 重合度）：0.25
 #       相关 0.78 / 无关 0.00。
 #
-#   语义（bge-small-zh 余弦）：0.55
-#       **实测**（同一句提示对不同问句）：
-#           相关的问句   0.57 – 0.92
-#           无关的问句   0.36 – 0.50
-#       bge 的中文相似度有个很高的基线（随便两句也有 0.4 左右），
-#       所以门槛必须比词面那一路高得多——
-#       照搬 0.25 会把什么都放进来。
+#   语义（bge-small-zh 余弦）：0.40
+#       **实测**（v4.12，八个场景量出来的）：
+#           该用的场景   0.43 - 0.62
+#           不该用的场景 0.33 - 0.47
+#       两边**重叠**——所以这个门槛**不能**当决策者用。
+#
+#       为什么曾经用过 0.55：
+#           那时候以为「相关 / 不相关」是一条线。
+#       实测推翻了它：S2 场景里「不该用」的一对得分 0.466，
+#       反而**高于**「该用」的一对（0.425）。
+#       余弦回答的是「像不像」，不是「现在提合不合适」。
+#
+#       所以现在它只做一个**宽松兜底**：
+#       挡掉明显不相关的（0.40 那一档），
+#       真正的「现在是不是好时机」**交给模型判断**
+#       （见 hint_block 与 reply schema 的 used_hint）。
 #
 # 换嵌入模型就要**重新量**这两个数，别照搬。
 RELEVANCE_FLOOR = 0.25
-RELEVANCE_FLOOR_SEMANTIC = 0.55
+RELEVANCE_FLOOR_SEMANTIC = 0.40
 
 
 def _now() -> str:
@@ -124,6 +133,16 @@ class Hint:
     #     basis 让这个问题能被人当场问出来。
     # 它**不含私密原话**（写提示时就要求不要抄原话）。
     basis: str = ""
+    # 最近一次**出示**给模型的时间（不论模型用没用上）。
+    #
+    # 为什么要有它：
+    #     「现在提合不合适」交给模型判断之后，
+    #     模型在不相干的一轮里看到了这条提示、也没用它——
+    #     这时候**不能**把它烧掉（那会让它永远失去机会）。
+    #     所以「出示过」和「用掉了」要分开记：
+    #         出示过 -> 冷却一段时间内不再出示
+    #         用掉了 -> 状态置 used，这条提示退役
+    last_shown_at: str = ""
     # 语义向量：给「此刻相关吗」这一关用。
     #
     # 为什么不用词表：词表分不清「最近有点想他多陪陪」和
@@ -139,7 +158,8 @@ class Hint:
             "to_scope": self.to_scope, "from_scope": self.from_scope,
             "created_at": self.created_at, "status": self.status,
             "used_count": self.used_count, "last_used_at": self.last_used_at,
-            "note": self.note, "basis": self.basis, "vec": list(self.vec),
+            "note": self.note, "basis": self.basis,
+            "last_shown_at": self.last_shown_at, "vec": list(self.vec),
         }
 
     @staticmethod
@@ -155,6 +175,7 @@ class Hint:
             last_used_at=str(d.get("last_used_at", "")),
             note=str(d.get("note", "")),
             basis=str(d.get("basis", "")),
+            last_shown_at=str(d.get("last_shown_at", "")),
             vec=[float(x) for x in (d.get("vec") or [])],
         )
 
@@ -247,9 +268,12 @@ class HintPool:
             age = now - (_parse(h.created_at) or now)
             if age > timedelta(days=max_age_days):
                 continue
-            if h.last_used_at:
-                used = _parse(h.last_used_at)
-                if used and now - used < timedelta(minutes=cooldown_minutes):
+            # 冷却看的是「最近一次出示」，不是「最近一次用掉」——
+            # 模型看了没用上的话，提示要留着等下个时机。
+            last = h.last_shown_at or h.last_used_at
+            if last:
+                seen = _parse(last)
+                if seen and now - seen < timedelta(minutes=cooldown_minutes):
                     continue
             score = self._relevance(h, query)
             if score < floor:
@@ -300,12 +324,29 @@ class HintPool:
         ga = char_bigrams(h.text)
         return len(ga & gb) / len(gb)
 
+    def mark_shown(self, scope: str, hint_id: str) -> None:
+        """记一笔「出示过了，但模型没用上」。
+
+        这条提示**不退役**——只是进入冷却，
+        等下一个合适的时机再拿出来。
+        """
+        for h in self.list(scope):
+            if h.id != hint_id:
+                continue
+            h.last_shown_at = _now()
+            if self.root is None:
+                self._mem.setdefault(scope, {})[h.id] = h
+                return
+            atomic_write_json(self._dir(scope) / f"{h.id}.json", h.to_json())
+            return
+
     def mark_used(self, scope: str, hint_id: str) -> None:
         for h in self.list(scope):
             if h.id != hint_id:
                 continue
             h.used_count += 1
             h.last_used_at = _now()
+            h.last_shown_at = h.last_used_at
             h.status = STATUS_USED if h.used_count >= 1 else STATUS_READY
             if self.root is None:
                 self._mem.setdefault(scope, {})[h.id] = h
@@ -371,5 +412,6 @@ def hint_block(hints: list[Hint]) -> str:
             "**它只用来让你的提议更暖一点、更具体一点**："
             "用户说「周末想歇一歇」，你可以顺势提议「要不要一起吃个饭」。"
             "也**不要凭空提到用户自己没提过的**见面 / 一起玩 / 通话之类的事。"
-            "如果用户说的话跟「一起做点什么」完全无关，就当没看见。）"
+            "**只有当用户现在说的话正好谈到时间、一起做的事、或对方时**，"
+            "才顺着它提一句；完全无关就当没看见，**别硬扯**。）"
             "\n" + "\n".join(lines))

@@ -511,6 +511,78 @@ class TestHintBackground(unittest.TestCase):
         self.assertEqual(self.chair.list_hints(), [])
 
 
+class TestOffTopic(unittest.TestCase):
+    """提示只能讲「他们俩之间」的事——不能讲「说话的人自己的事」。
+
+    这是实测查出来的**跨用户泄露**：
+    A 跟 AI 抱怨「今天被领导当众骂了」，AI 生成了一条提示
+    「最近工作上遇到了一次当众的批评」。
+    B 的 AI 读到它，转头对 B 说「是在想工作那边的事吗」——
+    B 会问「你怎么知道工作上出事了」。
+    """
+
+    def test_off_topic_is_a_known_kind(self):
+        from tc.agent.critic import _normalize_hint_kind
+        self.assertEqual(_normalize_hint_kind("off_topic"), "off_topic")
+
+    def test_critique_schema_has_off_topic(self):
+        from tc.agent.critic import HINT_CRITIQUE_SCHEMA
+        kinds = HINT_CRITIQUE_SCHEMA["properties"]["issues"]["items"][
+            "properties"]["kind"]["enum"]
+        self.assertIn("off_topic", kinds)
+
+    def test_critique_system_forbids_private_affairs(self):
+        from tc.agent.critic import HINT_CRITIQUE_SYSTEM
+        self.assertIn("off_topic", HINT_CRITIQUE_SYSTEM)
+        self.assertIn("他们俩之间", HINT_CRITIQUE_SYSTEM)
+
+    def test_writer_prompt_forbids_private_affairs(self):
+        from tc.agent.hint_writer import HINT_SYSTEM
+        self.assertIn("只讲", HINT_SYSTEM)
+        self.assertIn("他们俩之间", HINT_SYSTEM)
+
+    def test_block_forbids_bring_up_private_topics(self):
+        """提示块也要说清楚：不要把提示里的私事拐到用户身上。"""
+        block = hint_block([Hint(text="最近工作上遇到了一次批评")])
+        self.assertIn("不要复述", block)
+
+
+class TestUsedHintFeedback(unittest.TestCase):
+    """「用没用上」由模型回报——没用上就不能把提示烧掉。"""
+
+    def test_reply_schema_has_used_hint(self):
+        from tc.orchestrator import REPLY_SCHEMA
+        self.assertIn("used_hint", REPLY_SCHEMA["properties"])
+
+    def test_schema_field_is_not_required(self):
+        """不能是必填——模型走散文路径时不会给，缺了按 false 处理。"""
+        from tc.orchestrator import REPLY_SCHEMA
+        self.assertNotIn("used_hint", REPLY_SCHEMA.get("required", []))
+
+    def test_mark_shown_keeps_the_hint_alive(self):
+        pool = HintPool()
+        h = pool.add(Hint(text="最近有点想跟你多待一会儿", to_scope="p_B",
+                          from_scope="p_A"))
+        pool.mark_shown("p_B", h.id)
+        got = pool.list("p_B")[0]
+        self.assertEqual(got.status, STATUS_READY)
+        self.assertTrue(got.last_shown_at)
+
+    def test_shown_hint_enters_cooldown(self):
+        pool = HintPool()
+        h = pool.add(Hint(text="最近有点想跟你多待一会儿", to_scope="p_B",
+                          from_scope="p_A"))
+        pool.mark_shown("p_B", h.id)
+        self.assertEqual(pool.pick("p_B", "想跟你多待一会儿"), [])
+
+    def test_mark_used_retires_the_hint(self):
+        pool = HintPool()
+        h = pool.add(Hint(text="最近有点想跟你多待一会儿", to_scope="p_B",
+                          from_scope="p_A"))
+        pool.mark_used("p_B", h.id)
+        self.assertEqual(pool.list("p_B")[0].status, STATUS_USED)
+
+
 class TestHintCritiqueKinds(unittest.TestCase):
     """审稿要能查出两类新问题。"""
 
