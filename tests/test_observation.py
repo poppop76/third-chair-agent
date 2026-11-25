@@ -250,6 +250,95 @@ class TestShareToggle(unittest.TestCase):
             chair.close()
 
 
+class TestShareFields(unittest.TestCase):
+    """共享的四个小权限。
+
+    分级的判据只有一条：**对方看你的移动能不能自己看出来**。
+
+        冗余级（里程 / 停留时长 / 作息）
+            对方自己看移动就能看出来 -> 共享它买到的是
+            **「不用问」**，不是「不知道」。
+        不可还原级（**地点锚点**）
+            同样冗余，但它多了一样东西：
+            **住址级别的行踪视野**。
+            这不是「冗余」，是「新增了一种能力」——
+            该不该给只能由用户自己决定，所以**默认关**。
+    """
+
+    def setUp(self):
+        from tc.llm.providers.base import MockTarget
+        from tc.plugin import ThirdChair
+        from tc.plugin.storage import InMemoryStorage
+        self.chair = ThirdChair(target=MockTarget("m", is_local=True),
+                                storage=InMemoryStorage())
+        self.store = self.chair.storage.observations
+
+    def tearDown(self):
+        self.chair.close()
+
+    def test_places_is_off_by_default(self):
+        from tc.memory.observation import SHARE_PLACES
+        fields = self.chair.device_share_fields()
+        self.assertNotIn(SHARE_PLACES, fields)
+
+    def test_redundant_fields_are_on_by_default(self):
+        from tc.memory.observation import (SHARE_MILEAGE, SHARE_SCHEDULE,
+                                          SHARE_STAYS)
+        fields = self.chair.device_share_fields()
+        for f in (SHARE_MILEAGE, SHARE_STAYS, SHARE_SCHEDULE):
+            self.assertIn(f, fields)
+
+    def test_big_switch_off_means_no_shared_user(self):
+        self.chair.set_device_share(True, user="A")
+        self.assertEqual(self.store.shared_user, "B")
+        self.chair.set_device_share(False, user="A")
+        self.assertIsNone(self.store.shared_user)
+
+    def test_small_switch_toggles_one_field(self):
+        from tc.memory.observation import SHARE_PLACES
+        self.chair.set_device_share(True, user="A")
+        self.chair.set_device_share_field(SHARE_PLACES, True, user="A")
+        self.assertIn(SHARE_PLACES, self.chair.device_share_fields())
+        self.chair.set_device_share_field(SHARE_PLACES, False, user="A")
+        self.assertNotIn(SHARE_PLACES, self.chair.device_share_fields())
+
+    def test_unknown_field_is_rejected(self):
+        with self.assertRaises(KeyError):
+            self.chair.set_device_share_field("whatever", True, user="A")
+
+    def test_places_off_means_no_anchor_in_shared_daily(self):
+        from tc.memory.observation import synthetic_day
+        self.chair.set_device_share(True, user="A")
+        trips, day = synthetic_day(date="2026-11-25", user="A")
+        for t in trips:
+            self.store.add_trip(t)
+        shared = self.store.shared_days()
+        self.assertTrue(shared)
+        for d in shared:
+            self.assertEqual(d.places, [])
+
+    def test_places_on_means_anchor_is_shared(self):
+        from tc.memory.observation import SHARE_PLACES, synthetic_day
+        self.chair.set_device_share(True, user="A")
+        self.chair.set_device_share_field(SHARE_PLACES, True, user="A")
+        trips, day = synthetic_day(date="2026-11-25", user="A")
+        for t in trips:
+            self.store.add_trip(t)
+        shared = self.store.shared_days()
+        self.assertTrue(shared)
+        self.assertTrue(any(d.places for d in shared))
+
+    def test_mileage_off_means_no_mileage_shared(self):
+        from tc.memory.observation import SHARE_MILEAGE, synthetic_day
+        self.chair.set_device_share(True, user="A")
+        self.chair.set_device_share_field(SHARE_MILEAGE, False, user="A")
+        trips, day = synthetic_day(date="2026-11-25", user="A")
+        for t in trips:
+            self.store.add_trip(t)
+        for d in self.store.shared_days():
+            self.assertEqual(d.driving_km, 0.0)
+
+
 class TestDeviceLabelsNeverTransmit(unittest.TestCase):
     """设备观察**默认不出设备**。
 

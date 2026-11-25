@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -483,7 +484,7 @@ class ThirdChair:
     # ---------- 设备观察的共享开关 ----------
 
     def device_share(self, user: str | None = None) -> bool:
-        """「我的行程数据让 TA 看到」开没开。
+        """「我的行程数据让 TA 看到」这个**大开关**开没开。
 
         默认**关**。
         位置数据的敏感度决定这一项必须是**用户自己按的**，
@@ -492,6 +493,64 @@ class ThirdChair:
         u = user or self.user
         data = self._load_device_share()
         return bool((data.get(u) or {}).get("share", False))
+
+    def device_share_fields(self, user: str | None = None) -> list[str]:
+        """共享里的**小权限**开着哪些。
+
+        为什么大开关下面还要分小开关：
+            「共享定位数据」这一个大开关没法回答用户真正的问题——
+            **共享哪一部分**。
+            而不同部分的性质不一样（见 memory/observation.py 的分级）：
+                冗余级（里程 / 停留时长 / 作息）
+                    对方自己看移动就能看出来，共享它买到的是
+                    **「不用问」**，不是「不知道」——
+                    没有信息增量，但也没有危害。
+                不可还原级（**地点锚点**）
+                    同样冗余，但它多了一样东西：
+                    **住址级别的行踪视野**。
+                    这不是「冗余」，是「新增了一种能力」——
+                    该不该给只能由用户自己决定，所以**默认关**。
+        """
+        u = user or self.user
+        data = self._load_device_share()
+        spec = data.get(u) or {}
+        fields = spec.get("fields")
+        if fields is None:
+            from ..memory.observation import SHARE_FIELDS_DEFAULT
+            return list(SHARE_FIELDS_DEFAULT)
+        return [str(f) for f in fields]
+
+    def set_device_share_field(self, field: str, enabled: bool,
+                               user: str | None = None) -> list[str]:
+        """开关共享里的**某一个**小权限。"""
+        from ..memory.observation import SHARE_FIELDS
+        if field not in SHARE_FIELDS:
+            raise KeyError(f"没有这个小权限：{field!r}"
+                           f"（可用：{'、'.join(SHARE_FIELDS)}）")
+        u = user or self.user
+        data = self._load_device_share()
+        spec = dict(data.get(u) or {})
+        fields = list(spec.get("fields")
+                      or self.device_share_fields(u))
+        if enabled and field not in fields:
+            fields.append(field)
+        elif not enabled and field in fields:
+            fields.remove(field)
+        spec["fields"] = fields
+        spec["share"] = bool(spec.get("share", False))
+        data[u] = spec
+        self._save_device_share(data)
+        self._apply_share_fields(u)
+        return fields
+
+    def _apply_share_fields(self, user: str) -> None:
+        """把共享设置推到存储上（存储照着它决定共享什么）。"""
+        obs = getattr(self.storage, "observations", None)
+        if obs is None:
+            return
+        on = self.device_share(user)
+        obs.shared_user = ("B" if user == "A" else "A") if on else None
+        obs.shared_fields = set(self.device_share_fields(user))
 
     def set_device_share(self, enabled: bool,
                          user: str | None = None) -> bool:
@@ -502,11 +561,10 @@ class ThirdChair:
         """
         u = user or self.user
         data = self._load_device_share()
-        data[u] = {"share": bool(enabled)}
+        data[u] = {"share": bool(enabled),
+                   "fields": self.device_share_fields(u)}
         self._save_device_share(data)
-        obs = getattr(self.storage, "observations", None)
-        if obs is not None:
-            obs.shared_user = ("B" if u == "A" else "A") if enabled else None
+        self._apply_share_fields(u)
         return bool(enabled)
 
     def _device_share_path(self):

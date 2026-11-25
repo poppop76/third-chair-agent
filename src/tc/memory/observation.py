@@ -74,6 +74,47 @@ MODE_LABELS = {
 #     用户会开始怀疑 AI 说的每一句话。
 MODE_CONFIDENCE_FLOOR = 0.7
 
+# ---------- 共享的四个小权限 ----------
+#
+# 为什么要有小权限（大开关下面再分）：
+#     「共享定位数据」这一个大开关没法回答用户真正的问题——
+#     **共享哪一部分**。
+#     而不同部分的性质不一样。
+#
+# 分级（判据只有一条：**对方看你的移动能不能自己看出来**）：
+#
+#   冗余级：里程、出行次数、停留时长、作息
+#       对方自己看移动就能看出来，所以共享它买到的是
+#       **「不用问」**，不是「不知道」。
+#       不危险，但**没有信息增量**——
+#       所以 AI 拿到它只能用来**调整语气与提议**，
+#       **不能当成「我刚发现的事」讲出来**
+#       （B 的反应要么是「我早知道了」，要么是「你怎么知道」，都是负面的）。
+#
+#   不可还原级：地点锚点
+#       对方看移动**也能**看出地点，所以它同样是冗余的——
+#       但它多了一样东西：**住址级别的行踪视野**。
+#       这不是「冗余」，是「新增了一种能力」，
+#       而这种能力该不该给，只能由用户自己决定。
+#       所以它**单独一个开关，默认关**。
+#
+SHARE_MILEAGE = "mileage"      # 里程 + 出行次数
+SHARE_STAYS = "stays"          # 停留时长（不含锚点）
+SHARE_SCHEDULE = "schedule"    # 作息：几点出门、几点到家
+SHARE_PLACES = "places"        # 地点锚点（**不可还原级，默认关**）
+
+SHARE_FIELDS = (SHARE_MILEAGE, SHARE_STAYS, SHARE_SCHEDULE, SHARE_PLACES)
+
+# 冗余级：默认开（无增量但也无害，且用户愿意共享就是想少问一句）
+SHARE_FIELDS_DEFAULT = (SHARE_MILEAGE, SHARE_STAYS, SHARE_SCHEDULE)
+
+SHARE_FIELD_LABELS = {
+    SHARE_MILEAGE: "里程与出行次数",
+    SHARE_STAYS: "停留时长（不含地点）",
+    SHARE_SCHEDULE: "作息（几点出门、几点到家）",
+    SHARE_PLACES: "地点（家 / 公司 / TA 家）",
+}
+
 # ---------- 生命周期 ----------
 # 行程明细：30 天。行程是「刚刚发生的事」，过期了没有价值。
 TRIP_TTL_DAYS = 30
@@ -286,11 +327,11 @@ class ObservationStore:
         self._mem: dict[str, dict[str, Any]] = {}
         # 共享给谁（"B" / None）。**只有用户自己打开开关才有值。**
         #
-        # 共享的是什么：**只有聚合值**（里程、出行次数、几点出门几点到家），
-        # **没有起终点锚点**。这是结构性底线，不是策略：
-        # 锚点（「家」「公司」「TA 家」）永远不进共享层，
-        # 因为「TA 家」一旦共享，对方就能推出住址。
+        # 共享的是**哪些字段**：见上面的 SHARE_* 常量。
+        # 关键的一条：**地点锚点（places）默认不共享**——
+        # 它不是冗余，是「新增住址级别的行踪视野」。
         self.shared_user: str | None = None
+        self.shared_fields: set[str] = set(SHARE_FIELDS_DEFAULT)
         if self.root is not None:
             self.root.mkdir(parents=True, exist_ok=True)
 
@@ -346,7 +387,7 @@ class ObservationStore:
         data["trips"] = trips
         self._save(trip.user, month, data)
         self._roll_daily(trip)
-        # 共享：**只写聚合值，锚点一律不带**。
+        # 共享：按**小权限**决定共享哪些字段。
         if self.shared_user:
             self._share_daily(trip.user, trip.date)
         return trip
@@ -390,11 +431,20 @@ class ObservationStore:
         day = self.daily(user, date)
         if day is None:
             return None
-        shared = Daily(user=self.shared_user or user, date=day.date,
-                       driving_km=day.driving_km, trips=day.trips,
-                       out_at=day.out_at, home_at=day.home_at,
-                       longest_drive_min=day.longest_drive_min,
-                       places=[])          # 锚点不带
+        want = self.shared_fields
+        shared = Daily(
+            user=self.shared_user or user, date=day.date,
+            driving_km=day.driving_km if SHARE_MILEAGE in want else 0.0,
+            trips=day.trips if SHARE_MILEAGE in want else 0,
+            out_at=day.out_at if SHARE_SCHEDULE in want else "",
+            home_at=day.home_at if SHARE_SCHEDULE in want else "",
+            longest_drive_min=(day.longest_drive_min
+                               if SHARE_MILEAGE in want else 0),
+            longest_stay_min=(day.longest_stay_min
+                              if SHARE_STAYS in want else 0),
+            stays=day.stays if SHARE_STAYS in want else 0,
+            # 地点锚点：**只有「地点」那个小开关开着才带**。
+            places=list(day.places) if SHARE_PLACES in want else [])
         if self.root is None:
             self._mem.setdefault("shared", {})[day.date] = shared.to_json()
         else:
@@ -445,15 +495,18 @@ class ObservationStore:
         if stay.place and stay.place not in day.places:
             day.places.append(stay.place)
         self.set_daily(day)
-        if self.shared_user:
+        if self.shared_user and SHARE_STAYS in self.shared_fields:
             self._share_stay(stay)
         return stay
 
     def _share_stay(self, stay: Stay) -> Stay:
         """共享层：同一个时段，**没有锚点**。"""
         shared = Stay(id=stay.id, user=self.shared_user or stay.user,
-                      date=stay.date, place="", start=stay.start,
-                      end=stay.end, minutes=stay.minutes)
+                      date=stay.date,
+                      place=(stay.place
+                             if SHARE_PLACES in self.shared_fields else ""),
+                      start=stay.start, end=stay.end,
+                      minutes=stay.minutes)
         if self.root is None:
             self._mem.setdefault("shared", {}).setdefault("stays", {})[
                 stay.id] = shared.to_json()

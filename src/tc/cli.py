@@ -82,7 +82,7 @@ COMMANDS = [
             "观察模式：先不真的发出去，给人看过再放行"),
     Command("/report", "[<轮数>]", "最近几轮的去向记录与状态"),
     Command("/date", "[on [分钟]|off]", "约会模式：临时提权、限时共享、结束还原"),
-    Command("/device", "[clear|share on|off]",
+    Command("/device", "[clear|share on|off|list|<项> on|off]",
             "AI 从设备上看到了什么；share = 让 TA 看到我的行程数据"),
     Command("/history", "[<轮数>]", "看当前会话的最近几轮对话"),
     Command("/sessions", "", "列出所有会话"),
@@ -705,15 +705,39 @@ class Repl:
             self._say(f"删掉了 {n} 份设备观察记录。")
             return 0
         if arg.startswith("share"):
+            from tc.memory.observation import (SHARE_FIELDS,
+                                              SHARE_FIELD_LABELS)
             rest = arg[5:].strip().lower()
             if rest in ("on", "off"):
                 on = self.chair.set_device_share(rest == "on")
-                self._say("已开启：TA 那边能看到你的行程统计（里程、出行次数、作息）。"
+                self._say("已开启：TA 那边能看到你共享的那几项。"
                           if on else
                           "已关闭：你的行程数据不会出现在 TA 那边。")
-                self._say("（共享的是**统计**，不含起点终点——那永远不出设备。）")
+                self._say("（共享的数据**只能调整语气与提议**，"
+                          "不会被当成「我刚发现的事」讲出来。）")
                 return 0
-            self._say("用法：/device share on|off")
+            if not rest or rest == "list":
+                self._say("共享我的定位数据："
+                          + ("开" if self.chair.device_share() else "关"))
+                fields = self.chair.device_share_fields()
+                for f in SHARE_FIELDS:
+                    mark = "开" if f in fields else "关"
+                    self._say(f"  [{mark}] {SHARE_FIELD_LABELS.get(f, f)}  ({f})")
+                self._say("开关某一项：/device share <名字> on|off")
+                self._say("（地点那一项默认关——它不是冗余，是新增住址级视野。）")
+                return 0
+            parts = rest.split()
+            if len(parts) == 2 and parts[1] in ("on", "off"):
+                try:
+                    self.chair.set_device_share_field(parts[0],
+                                                     parts[1] == "on")
+                except KeyError as e:
+                    self._say(f"参数错误：{e}")
+                    return 1
+                self._say(f"{SHARE_FIELD_LABELS.get(parts[0], parts[0])}："
+                          + ("开" if parts[1] == "on" else "关"))
+                return 0
+            self._say("用法：/device share [on|off|list|<名字> on|off]")
             return 1
         if arg:
             self._say("用法：/device [clear|share on|off]")
