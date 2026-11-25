@@ -44,6 +44,17 @@ LABEL_SELF_SETBACK = "self_setback"         # 自己受挫（与对方无关）
 LABEL_JOY = "joy"                           # 好消息
 LABEL_BLAMES_PARTNER = "blames_partner"     # 抱怨 / 指责对方
 
+# 设备观察派生出来的几类（位置 / 里程 / 作息）。
+#
+# 它们的传递策略一律 **none**（不传出设备）——
+# 理由见第 16 章：位置数据比对话内容敏感一个量级，
+# 而且**对方不需要**知道你的行踪才能被关心。
+# 真要共享（用户显式发起），走的是另一个机制，
+# 不靠「顺手放进通道」。
+LABEL_DEVICE_TRIP = "device_trip"              # 与出行有关
+LABEL_DEVICE_SCHEDULE = "device_schedule"      # 与作息有关
+LABEL_DEVICE_MILESTONE = "device_milestone"    # 里程碑
+
 # 传递策略
 TRANSMIT_FULL = "full"
 TRANSMIT_DEGRADED = "degraded"
@@ -80,6 +91,21 @@ LABELS: dict[str, dict] = {
     LABEL_BLAMES_PARTNER: {
         "transmit": TRANSMIT_NONE,
         "name": "对方对另一半的抱怨",
+        "b_rule": "—",
+    },
+    LABEL_DEVICE_TRIP: {
+        "transmit": TRANSMIT_NONE,
+        "name": "对方的出行情况",
+        "b_rule": "—",
+    },
+    LABEL_DEVICE_SCHEDULE: {
+        "transmit": TRANSMIT_NONE,
+        "name": "对方的作息",
+        "b_rule": "—",
+    },
+    LABEL_DEVICE_MILESTONE: {
+        "transmit": TRANSMIT_NONE,
+        "name": "对方的里程碑",
         "b_rule": "—",
     },
 }

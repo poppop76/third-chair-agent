@@ -81,6 +81,7 @@ COMMANDS = [
     Command("/observe", "[on|off|approve <id>|discard <id>]",
             "观察模式：先不真的发出去，给人看过再放行"),
     Command("/report", "[<轮数>]", "最近几轮的去向记录与状态"),
+    Command("/device", "[clear]", "AI 从设备上看到了什么（行程/里程/作息）"),
     Command("/history", "[<轮数>]", "看当前会话的最近几轮对话"),
     Command("/sessions", "", "列出所有会话"),
     Command("/new", "[<名字>]", "新建一个会话（旧的留着，可 /resume 回去）"),
@@ -172,6 +173,7 @@ class Repl:
             "/hints": self._hints,
             "/observe": self._observe,
             "/report": self._report,
+            "/device": self._device,
             "/history": self._history,
             "/sessions": self._sessions,
             "/new": self._new,
@@ -637,6 +639,46 @@ class Repl:
             self._say(f"  [{i.kind}] {i.text}")
             self._say(f"      {i.created_at[:16]} · id={i.id}")
         self._say("放行：/observe approve <id>　丢掉：/observe discard <id>")
+        return 0
+
+    # ---------- 设备观察 ----------
+    def _device(self, arg: str = "") -> int:
+        """看 AI 从设备上知道了什么。
+
+        这一条是**产品承诺的一部分**，不是设置项：
+        位置数据的敏感度比对话内容高一个量级，
+        所以「AI 知道什么」必须随时能查、能删。
+        """
+        arg = (arg or "").strip().lower()
+        store = getattr(self.chair.storage, "observations", None)
+        if store is None:
+            self._say("当前环境没有接入设备观察。")
+            return 0
+        if arg == "clear":
+            n = store.clear(self.app.user)
+            self._say(f"删掉了 {n} 份设备观察记录。")
+            return 0
+        if arg:
+            self._say("用法：/device [clear]")
+            return 1
+        self._say(f"AI 从设备上知道的（{self.app.user}）：")
+        days = store.days(self.app.user, limit=7)
+        if not days:
+            self._say("  （还没有采集到数据）")
+            self._say("采集器还没接上——这一层现在只有数据结构。")
+            return 0
+        for d in days:
+            bits = []
+            if d.driving_km:
+                bits.append(f"开车 {d.driving_km} 公里")
+            if d.trips:
+                bits.append(f"出门 {d.trips} 次")
+            if d.out_at:
+                bits.append(f"出门 {str(d.out_at)[11:16]}")
+            if d.home_at:
+                bits.append(f"到家 {str(d.home_at)[11:16]}")
+            self._say(f"  {d.date}  " + (" · ".join(bits) if bits else "—"))
+        self._say("删掉：/device clear")
         return 0
 
     # ---------- 结构化报告 ----------

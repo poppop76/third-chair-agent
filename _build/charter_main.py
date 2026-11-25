@@ -195,7 +195,7 @@ import charter_s1, charter_s2, charter_s3, charter_s4, charter_s5
 
 
 import charter_s4a, charter_s4b, charter_s4c, charter_s6, charter_s7, charter_s8
-import charter_s9
+import charter_s9, charter_s10
 
 
 
@@ -223,7 +223,7 @@ import charter_s9
 
 
 
-OUT = os.path.join(os.path.dirname(HERE), "第三把椅子-项目立项书-v4.14.docx")
+OUT = os.path.join(os.path.dirname(HERE), "第三把椅子-项目立项书-v4.15.docx")
 
 
 
@@ -363,7 +363,7 @@ def main():
 
 
 
-    b.header_footer("第三把椅子 · 项目立项书 v4.14")
+    b.header_footer("第三把椅子 · 项目立项书 v4.15")
 
 
 
@@ -565,6 +565,7 @@ def main():
     charter_s7.build(b)      # 第 13 章 Agent 运行时升级方案
     charter_s8.build(b)      # 第 14 章 记忆系统分层存储方案
     charter_s9.build(b)      # 第 15 章 隐蔽提示与可观测运行时
+    charter_s10.build(b)     # 第 16 章 设备观察层
 
 
 
@@ -760,13 +761,14 @@ def main():
 
 
 
-    cp.comments = ("版本 v4.14 / 2026-11-25 / 状态：待评审 / "
-                   "第 15 章新增：15.6 标签体系——"
-                   "通道传的是带类型的信息（标签 + 内容），"
-                   "每个标签带一条传递策略（full / degraded / none）；"
-                   "「自己受挫」降级传递（只留状态不留事由），"
-                   "「抱怨对方」由代码红线拦下；"
-                   "v4.13 已有：15.5 场景矩阵、时机交给模型判断")
+    cp.comments = ("版本 v4.15 / 2026-11-25 / 状态：待评审 / "
+                   "新增第 16 章「设备观察层」——"
+                   "定位 / 里程 / 作息进来的设计："
+                   "承诺的质变、只存语义锚点不存坐标、"
+                   "不确定就不说、数字要轻、"
+                   "设备观察默认不出设备、/device 透明面板、"
+                   "落地顺序（先数据结构后采集器）；"
+                   "v4.14 已有：15.6 标签体系与传递策略")
 
 
 

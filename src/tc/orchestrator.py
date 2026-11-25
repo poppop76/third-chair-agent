@@ -516,8 +516,9 @@ class Orchestrator:
             只有这一轮真的回出了话，才算用掉；
             模型降级的时候它根本没「用」——那种情况要留着。
         """
+        obs = getattr(self.store, "observations", None)
         tools = memory_tools(self.retriever, store=self.store,
-                             drill=self.drill)
+                             drill=self.drill, observations=obs)
         loop = AgentLoop(self.client)
 
         # 性格：措辞注入提示词，行为参数改写 schema 的句数上限。

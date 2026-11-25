@@ -122,6 +122,10 @@ class FileStorage:
         # me 跟着当前用户走（切身份时要一起切）。
         self.hint_channel = HintChannel(self.root / "hint_channel", me="A",
                                         pool=self.hints)
+        # 设备观察层（v4.15）：行程 / 里程 / 作息。
+        # **没有坐标**，只有语义锚点；**默认不出设备**（见第 16 章）。
+        from ..memory.observation import ObservationStore
+        self.observations = ObservationStore(self.memories / "observations")
         # L3 情景层：一整件事的原文（按话题切）。
         # 话题段是**谁和 AI 的对话**就归谁，所以只有 p_A / p_B，没有 shared。
         self.episodes = EpisodeStore(self.memories / "episodes")
