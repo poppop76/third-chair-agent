@@ -411,6 +411,45 @@ class TestFrontendView(unittest.TestCase):
             for bad in ("lat", "lng", "coords", "points"):
                 self.assertNotIn(bad, seg)
 
+    def test_shared_map_has_all_segments_with_distances(self):
+        """地图要显示对方的**全天行程**，每一段带距离。"""
+        from tc.memory.observation import SHARE_PLACES, synthetic_day
+        self.chair.set_device_share(True, user="A")
+        self.chair.set_device_share_field(SHARE_PLACES, True, user="A")
+        trips, day = synthetic_day(date="2026-11-25", user="A")
+        for t in trips:
+            self.store.add_trip(t)
+        segs = self.store.shared_segments()
+        self.assertEqual(len(segs), len(trips))
+        for seg in segs:
+            self.assertIn("km", seg)
+            self.assertIn("from", seg)
+            self.assertIn("to", seg)
+            self.assertGreaterEqual(seg["km"], 0)
+
+    def test_no_shared_segments_without_places(self):
+        from tc.memory.observation import synthetic_day
+        self.chair.set_device_share(True, user="A")
+        trips, day = synthetic_day(date="2026-11-25", user="A")
+        for t in trips:
+            self.store.add_trip(t)
+        self.assertEqual(self.store.shared_segments(), [])
+
+    def test_shared_map_appears_in_the_view(self):
+        from tc.memory.observation import SHARE_PLACES, synthetic_day
+        self.chair.set_device_share(True, user="A")
+        self.chair.set_device_share_field(SHARE_PLACES, True, user="A")
+        trips, day = synthetic_day(date="2026-11-25", user="A")
+        for t in trips:
+            self.store.add_trip(t)
+        v = self.chair.observation_view(user="A")
+        day = v["shared_with_me"]["days"][0]
+        self.assertIn("map", day)
+        self.assertTrue(day["map"]["segments"])
+        # 每一段都要标出距离
+        for seg in day["map"]["segments"]:
+            self.assertIn("km", seg)
+
     def test_share_off_means_the_other_side_sees_nothing(self):
         """共享关着 -> 对方什么都看不到（不只是字段被过滤过）。"""
         self._fill()

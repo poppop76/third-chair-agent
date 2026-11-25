@@ -387,6 +387,15 @@ class ObservationStore:
         data["trips"] = trips
         self._save(trip.user, month, data)
         self._roll_daily(trip)
+        # 共享的**行程段**（地图要画的东西）。
+        #
+        # 为什么单独写：共享层原本只有日聚合（里程、出行次数…），
+        # 那样对方**画不出地图**——只有数字，没有「从哪到哪」。
+        # 而地图是这一层最有用的呈现（见第 16.5 节）：
+        # 一整天的行程、每一段多少距离。
+        # 段里带起终点锚点，所以它归 `places` 那一档。
+        if self.shared_user and SHARE_PLACES in self.shared_fields:
+            self._share_trip(trip)
         # 共享**不在这里做**——见 set_daily。
         # 理由：共享层必须是**本地日聚合的投影**，
         # 如果它自己累加，就会和本地对不上
@@ -420,6 +429,74 @@ class ObservationStore:
         if trip.end and (not day.home_at or trip.end > day.home_at):
             day.home_at = trip.end
         self.set_daily(day)
+
+    def _share_trip(self, trip: Trip) -> dict:
+        """共享一段行程（地图要画的东西）。
+
+        带起终点锚点、**每段距离**、时长与时段。
+        落在 `places` 那一档——地图就是「地点」这一档的产出。
+        """
+        seg = {
+            "id": trip.id,
+            "user": self.shared_user or trip.user,
+            "date": trip.date,
+            "from": trip.from_place,
+            "to": trip.to_place,
+            "km": trip.distance_km,
+            "minutes": trip.duration_min,
+            "mode": trip.mode if trip.mode_known else MODE_UNKNOWN,
+            "start": trip.start,
+            "end": trip.end,
+        }
+        if self.root is None:
+            self._mem.setdefault("shared", {}).setdefault("segs", {})[
+                trip.id] = seg
+        else:
+            d = self._shared_dir()
+            d.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(d / f"seg_{trip.id}.json", seg)
+        return seg
+
+    def shared_segments(self, *, days: int = 7) -> list[dict]:
+        """共享层里的行程段（对方地图上要画的）。"""
+        if self.root is None:
+            raw = (self._mem.get("shared") or {}).get("segs") or {}
+            items = list(raw.values())
+        else:
+            d = self._shared_dir()
+            items = []
+            if d.exists():
+                for f in sorted(d.glob("seg_*.json"), reverse=True)[:200]:
+                    try:
+                        items.append(json.loads(f.read_text(encoding="utf-8"))) 
+                    except Exception:
+                        continue
+        items.sort(key=lambda x: str(x.get("start", "")), reverse=True)
+        return items[:days * 12]
+
+    def shared_map(self, *, date: str = "", days: int = 7) -> dict:
+        """对方地图上要画的：**全天**行程段 + 停留点。
+
+        date 给了就只看那一天（界面上通常一次画一天）。
+        """
+        segs = []
+        for s in self.shared_segments(days=days):
+            if date and str(s.get("date", "")) != date:
+                continue
+            if not (s.get("from") or s.get("to")):
+                continue
+            segs.append({"from": s.get("from", ""), "to": s.get("to", ""),
+                         "km": s.get("km", 0.0),
+                         "minutes": s.get("minutes", 0),
+                         "mode": s.get("mode", MODE_UNKNOWN),
+                         "start": s.get("start", ""), "end": s.get("end", "")})
+        stays = [{"place": s.place, "minutes": s.minutes,
+                  "start": s.start, "end": s.end}
+                 for s in self.shared_stays(limit=days * 12)
+                 if s.place and (not date or s.date == date)]
+        if not segs and not stays:
+            return {}
+        return {"segments": segs, "stays": stays}
 
     def _share_daily(self, user: str, date: str) -> Daily | None:
         """把当天的**聚合值**写到共享层（锚点不带）。
@@ -637,6 +714,9 @@ class ObservationStore:
                 item["longest_stay_min"] = d.longest_stay_min
             if d.stays:
                 item["stays"] = d.stays
+            m = self.shared_map(date=d.date, days=days)
+            if m:
+                item["map"] = m
             out_days.append(item)
         return {"days": out_days}
 
@@ -761,8 +841,11 @@ class ObservationStore:
                 except OSError:
                     pass
         if self.root is None:
-            n += len((self._mem.get("shared") or {}).get("stays") or {})
-            self._mem.get("shared", {}).pop("stays", None)
+            shared = self._mem.get("shared") or {}
+            n += len(shared.get("stays") or {})
+            n += len(shared.get("segs") or {})
+            shared.pop("stays", None)
+            shared.pop("segs", None)
         return n
 
     def expire(self, user: str, *, now: datetime | None = None) -> int:
