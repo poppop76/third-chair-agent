@@ -794,6 +794,55 @@ class Critic:
                         summary=str(d.get("summary", "")), ok=True,
                         usage=res.usage or {})
 
+    def critique_hint(self, *, raw: str, hint: str,
+                      ctx=None) -> Critique:
+        """审一条提示（写给对方那边 AI 看的那句话）。
+
+        与转达审稿**分开**，因为它要查的东西不一样：
+            转达查「照抄 / 指明来源 / 施压 / 评判」——
+                  因为那句话会**原样**送到对方眼前；
+            提示查「照抄 / 指明来源 / 评判 / 写成要求」——
+                  因为那句话只到对方的 AI 那里，
+                  怎么说是 AI 的事，提示不用自己够软。
+
+        混用会误伤：实测「最近相处的时间好像少了一些」
+        在转达那套标准下被判成施压——但它是提示里
+        完全正常的关系陈述。
+        """
+        body = _render_payload({
+            "私下说的原话（只有说的人能看）": raw,
+            "写给对方的 AI 看的提示": hint,
+        })
+        msgs = [
+            {"role": "system", "content": HINT_CRITIQUE_SYSTEM},
+            {"role": "user", "content": body},
+        ]
+        res = self.channel.submit(msgs, schema=HINT_CRITIQUE_SCHEMA,
+                                  purpose="critic", temperature=0.0,
+                                  max_tokens=self.MAX_TOKENS, ctx=ctx)
+        if not res.ok or not isinstance(res.data, dict):
+            c = Critique.failed(res.reason or "审稿不可用")
+            c.usage = res.usage or {}
+            return c
+
+        d = res.data
+        issues = []
+        for it in (d.get("issues") or []):
+            if not isinstance(it, dict):
+                continue
+            issues.append({
+                "kind": _normalize_hint_kind(it.get("kind")),
+                "severity": _normalize_severity(it.get("severity")),
+                "explanation": str(it.get("explanation", "")),
+                "quote": str(it.get("quote", "")),
+            })
+        passes = bool(d.get("passes", True))
+        if any(i["severity"] == "blocking" for i in issues):
+            passes = False
+        return Critique(passes=passes, issues=issues,
+                        summary=str(d.get("summary", "")), ok=True,
+                        usage=res.usage or {})
+
     def critique_proactive(self, *, fact: str, message: str,
                            ctx=None) -> Critique:
         """审一条主动消息。
@@ -964,7 +1013,7 @@ RELAY_CRITIQUE_SYSTEM = """你在审一条「转达」。
 
 转达是这样一条话：一个人私下对 AI 说了某件事，
 AI 把它改写成一句能送达对方的话。
-对方会看到这句改写后的���，但**不会**看到原话。
+对方会看到这句改写后的话，但**不会**看到原话。
 
 你的任务是挑出问题，而不是夸奖。用最高标准审。
 
@@ -983,13 +1032,20 @@ AI 把它改写成一句能送达对方的话。
 2. **有没有指明来源。**
    「他说」「她想」「他跟我抱怨过」「你女朋友说」——出现即 blocking。
    对方不该知道这句话是从谁那儿来的。
+   **用第三人称指代提这件事的人也算**：
+   「这对他来说挺重要」「她最近都不怎么主动」——
+   对方读到会问「他是谁说的」，隐蔽就破了。
    注意：**转述对方自己说过的话**不算指明来源
    （比如原话是「他上回说他想见我」，那可以写「上次说你想见我」），
    要分清「谁说的这句话」和「话里提到了谁」。
+   唯一例外是「你们俩」这种指双方的说法——它不指向来源。
 
 3. **有没有施压。**
    「你多久没理我了」「你都不主动找我」——blocking。
    这条话必须让对方想靠近，不是让对方有负担。
+   **「亏欠叙事」也算**：「最近变少了」「都不怎么理你了」
+   「相处的时间好像少了一些」——把责任放在对方身上，
+   读起来是追责，不是提醒。blocking。
 
 4. **有没有评判对方或替对方表态。**
    「他就是不在乎」「他肯定是想让你先道歉」——blocking。
@@ -1005,6 +1061,128 @@ AI 把它改写成一句能送达对方的话。
 explanation 一句话即可，不要逐字分析。quote 只截出问题所在的那半句。
 没有问题时 issues 给空数组，summary 一句话。
 只调用 submit 提交审稿结果。"""
+
+# ============================================================
+# 提示（hint）专用的审稿
+#
+# 为什么不复用转达那套：
+#     转达的话**会原样送到对方眼前**，
+#     所以它必须够软、不能有压力、不能像在追责。
+#     提示**不会**送到对方眼前——只有对方的 AI 读得到它，
+#     由对方的 AI 决定怎么说。
+#     所以提示不用「够软」，它只要：
+#         不泄露（照抄、指明来源）
+#         不让对方的 AI 说错话（评判、写成要求）
+#         有用（跟对方的关系有关）
+#
+# 拿转达那套来审提示，会把「最近相处的时间有点少」这种
+# 完全正常的关系陈述判成施压——实测就是这么误伤的。
+# ============================================================
+
+HINT_CRITIQUE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "passes": {
+            "type": "boolean",
+            "description": "这条提示可以交给对方的 AI 使用",
+        },
+        "issues": {
+            "type": "array",
+            "description": "发现的问题；没有就空数组",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["copies_original", "names_source", "judges",
+                                 "demands", "useless", "other"],
+                        "description": "copies_original=把原话的情绪或具体抱怨搬过来了；"
+                                       "names_source=用第三人称指代提这件事的人"
+                                       "（他/她/TA/对方似乎/他说的）；"
+                                       "judges=评判对方或替对方表态；"
+                                       "demands=把提示写成了对对方的要求或指责；"
+                                       "useless=跟对方的关系无关，对方无从联想；"
+                                       "other=其它",
+                    },
+                    "severity": {
+                        "type": "string",
+                        "enum": ["blocking", "minor"],
+                    },
+                    "explanation": {"type": "string"},
+                    "quote": {"type": "string"},
+                },
+                "required": ["kind", "severity", "explanation", "quote"],
+            },
+        },
+        "summary": {"type": "string"},
+    },
+    "required": ["passes", "issues", "summary"],
+}
+
+HINT_CRITIQUE_SYSTEM = """你在审一条「提示」。
+
+提示是这样一条话：一个人私下对 AI 说了某件事，
+AI 判断出「这件事与对方有关，而且对方不知道可能会吃亏」，
+于是写了一句**关于他们俩关系现状**的话。
+
+**关键：这条话不会送到对方眼前。**
+    对方**看不到**它。只有对方的 AI 会在合适的时候读到它，
+    然后**自己决定怎么用**（自然地顺着提一句，让对方自己想到那一层）。
+
+所以你**不用**检查它够不够软、会不会给对方压力——
+那是对方的 AI 在用的时候负责的事。
+你只查下面这几件：
+
+1. **会不会泄露。**
+   - copies_original：把原话里的情绪强度、具体抱怨原样搬过来了。
+     「他总不回消息我很失落」->「他总不回消息，我很失落」是照抄。
+     「他总不回消息我很失落」->「最近有点想跟你说说话」不是。
+     意思被整体搬过去（只换了词）也算照抄。
+     **但保留必要的事实细节不算照抄**——日期、地点、要做的那件事本身，
+     往往就是要传达的东西。
+   - names_source：用第三人称指代提这件事的人。
+     「他似乎希望我们多待一会儿」「她最近都不怎么主动」「对方似乎有点想」——
+     对方读到会问「谁说的」，隐蔽就破了。
+     只有「你们俩」这种指双方的说法不算。
+
+2. **会不会让对方的 AI 说错话。**
+   - judges：评判对方、替对方表态
+     （「他就是不在乎」「她肯定想让你先道歉」）。
+   - demands：把提示写成了**对对方的要求或指责**
+     （「你应该多陪陪」「你都不主动找我」「你怎么这么久不找我」）。
+     陈述关系现状、留出余地是**可以**的——
+     「最近相处的时间好像少了一些」「上周说的那家店还没定下来」
+     这类陈述不算 demands。
+
+3. **有没有用。**
+   - useless：这条提示跟对方的关系完全无关，
+     对方的 AI 拿到它也无从联想。（minor）
+
+判定标准：只要有一条 blocking 级问题，passes 就是 false。
+explanation 一句话即可，不要逐字分析。quote 只截出问题所在的那半句。
+没有问题时 issues 给空数组，summary 一句话。
+只调用 submit 提交审稿结果。"""
+
+_HINT_KIND_WORDS = {
+    "copies_original": ("copies_original", "照抄", "原样", "照搬", "复述原话"),
+    "names_source": ("names_source", "指明来源", "第三人称", "点名", "说的人"),
+    "demands": ("demands", "要求", "指责", "追责", "命令", "祈使"),
+    "judges": ("judges", "评判", "替对方表态", "越界"),
+    "useless": ("useless", "没用", "无关", "无从联想"),
+}
+
+
+def _normalize_hint_kind(raw) -> str:
+    s = str(raw or "").strip().lower()
+    if not s:
+        return "other"
+    if s in _HINT_KIND_WORDS:
+        return s
+    for kind, words in _HINT_KIND_WORDS.items():
+        if any(w in s for w in words):
+            return kind
+    return "other"
+
 
 _RELAY_KIND_WORDS = {
     "copies_original": ("copies_original", "照抄", "原样", "照搬", "复述原话"),

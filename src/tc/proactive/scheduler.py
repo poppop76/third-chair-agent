@@ -11,7 +11,7 @@
 v4.0 定位的核心（AI 悄悄推对方一把）在真实使用中根本不会发生。
 
 两条设计：
-    1. **tick() 是纯函数**：给定 now 就给��结果，不碰时钟、不碰网络。
+    1. **tick() 是纯函数**：给定 now 就给出结果，不碰时钟、不碰网络。
        所以它能被测试（推进 ManualClock 就能测「该发的那天会发」），
        也能被 CLI 的 `--once` 模式调用。
     2. **线程用 Event.wait 而不是 Timer**：
@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable
 
+from ..core.observe import KIND_PROACTIVE, Observed
 from ..memory.carry import DELIVERED
 from .gate import Outbound
 
@@ -48,6 +49,8 @@ class Scheduler:
     interval: int = 60
     emit: Callable[[Outbound], None] | None = None
     logger: Any = None
+    # 观察模式：照常生成、照常记账，但不真的投递（v4.11）。
+    observe_store: Any = None
 
     _stop: threading.Event = field(default_factory=threading.Event, repr=False)
     _thread: threading.Thread | None = field(default=None, repr=False)
@@ -105,6 +108,26 @@ class Scheduler:
             body = composed.body
             basis = composed.basis
             recipient = user
+
+        # ---- 观察模式：生成照旧，投递暂停 ----
+        #
+        # 为什么「记账照旧」：
+        #     不记的话，同一件事会被反复生成，
+        #     观察箱里堆满同一句话。
+        #     记了它就只出现一次——这正是我们想看的：
+        #     「AI 到底想说什么、为什么只说这一次」。
+        if (self.observe_store is not None
+                and getattr(self.observe_store, "enabled", False)):
+            try:
+                self.observe_store.add(Observed(
+                    kind=KIND_PROACTIVE, user=user, target=recipient,
+                    text=body, basis=basis,
+                    note=f"观察模式（依据 {key}）"))
+            except Exception:
+                LOG.exception("observe add failed")
+            self.gate.mark_sent(st, key, now)
+            self.states.save(st)
+            return None
 
         # 记账：去重 + 频率统计。转达也要记（它占一次主动开口）。
         self.gate.mark_sent(st, key, now)

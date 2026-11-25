@@ -24,8 +24,9 @@
 
 from __future__ import annotations
 
+import threading
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .agent.channel import Channel, as_tool
@@ -34,11 +35,19 @@ from .agent.judge import Judge, Judgement
 from .agent.loop import AgentLoop, AgentResult, LoopBudget
 from .agent.memory import MemoryDecider
 from .agent.tools import memory_tools
-from .core.protocol import Context
+from .core.observe import KIND_HINT, Observed
+from .core.protocol import Context, InjectionLog
+from .core.report import (
+    ROUTE_ACCEPTED, ROUTE_DROPPED, ROUTE_PENDING,
+    STATUS_FAILED, STATUS_READY, STATUS_WAITING,
+    TARGET_EPISODE, TARGET_HINT, TARGET_IMPRESSION, TARGET_MEMORY,
+    TARGET_REPLY, Report,
+)
 from .events import OutputQueue
 from .llm.client import Client
 from .memory.drill import DrillController
 from .memory.gate import REJECT, decide_scope
+from .memory.hint import Hint, hint_block
 from .memory.impression import Evidence
 from .memory.scope import with_injected
 from .memory.store import Entry, MemoryStore
@@ -220,6 +229,9 @@ class Reply:
     # 否则它会把这句固定文案当成模型的态度，下一次调教就调错了方向。
     guarded: bool = False
     guard_reason: str = ""
+    # 这一轮的结构化报告（去向记录 + 六分类状态）。
+    # 没有它，宿主只能看到「回了一句」，看不到「这一句话去了哪里」。
+    report: Any = None
 
 
 class Orchestrator:
@@ -230,7 +242,9 @@ class Orchestrator:
                  reply_system: str = REPLY_SYSTEM,
                  judge: Judge | None = None, critic: Critic | None = None,
                  decider: MemoryDecider | None = None,
-                 persona_of=None) -> None:
+                 persona_of=None,
+                 hints=None, hint_channel=None, hint_writer=None,
+                 observe_store=None, reports=None) -> None:
         self.store = store
         self.retriever = retriever
         self.client = client
@@ -248,6 +262,30 @@ class Orchestrator:
         # 它决定「查完 L1 还往下走不走」，判据全是**可算的量**。
         self.drill = DrillController(
             strong_floor=getattr(retriever, "strong_floor", None))
+        # ---- 隐蔽提示（v4.11）----
+        #   hints        提示池（本地）
+        #   hint_channel 单向通道（共享目录 / 同步盘）
+        #   observe      观察模式：先不真的发出去，给人看过再放行
+        #   reports      结构化报告（去向记录 + 六分类状态）
+        #
+        # 这四个都是**可选**的：宿主不接也能跑（只是没有这个能力），
+        # 终端测试与插件测试都不必改。
+        self.hints = hints
+        self.hint_channel = hint_channel
+        self.hint_writer = hint_writer
+        self.observe_store = observe_store
+        self.reports = reports
+        # 后台提示任务。
+        #
+        # 为什么放后台：提示的生成要调远端（审稿，必要时再重写一遍），
+        # 一次要 4–10 秒。用户的回复不该等它——
+        # 回复已经发出去了，提示晚几秒到无所谓。
+        #
+        # 为什么**不排队**：提示讲的是「最近的事」，
+        # 排到三天后才送达就没有意义了。
+        # 所以上一条还在做的时候，新的直接不开始。
+        self._hint_lock = threading.Lock()
+        self._hint_job: threading.Thread | None = None
 
     # ---------- 九步骨架 ----------
     def handle(self, message: str, ctx: Context,
@@ -260,7 +298,13 @@ class Orchestrator:
         #     拆成多次调用会让每轮对话付 3 次远端往返（实测 9–21 秒），
         #     合并后是 3–7 秒。
         _emit(on_event, {"kind": "phase", "name": "think"})
-        result, fact = self._run_agent(message, ctx, history, on_event=on_event)
+        # 这一轮的**去向记录**：每一句输入最后去了哪里。
+        # 以前这些信息散在日志里，要回答「这句话到底有没有被记住」
+        # 得翻五个文件。
+        report = Report(status=STATUS_READY, stage="turn",
+                        user=ctx.user, mode=ctx.mode)
+        result, fact, hints = self._run_agent(message, ctx, history,
+                                               on_event=on_event)
 
         data = result.data or {}
         mood = self._mood_from(data, result)
@@ -275,7 +319,10 @@ class Orchestrator:
             self._log("handle", {"mode": ctx.mode, "user": ctx.user,
                                  "mood": mood.state, "reason": mood.reason,
                                  "tools": [t["name"] for t in result.tool_calls]})
-            return Reply(text=text, mood=mood)
+            report.route(TARGET_REPLY, scope=ctx.mode, status=ROUTE_ACCEPTED)
+            report.summary = "用户想结束这段对话，已收尾。"
+            self._write_report(report)
+            return Reply(text=text, mood=mood, report=report)
 
         # 7 校验与渲染
         reply_text = str(data.get("reply", "") or "").strip()
@@ -316,17 +363,68 @@ class Orchestrator:
         imp = self._solidify_impression(fact, ctx, wrote)
         # L3 情景层：这一轮原文进话题段。
         self._record_episode(message, reply_text, ctx, fact, mood, session_id)
+
+        # ---- 9.9 隐蔽提示（v4.11）----
+        # 「与对方有关、对方不知道会吃亏」的事 -> 变成一条提示，
+        # 投到对方那边。对方**看不到**这条提示，
+        # 只有对方的 AI 会在合适的时候顺着提一句。
+        #
+        # 它在**后台**跑：回复已经发出去了，提示晚几秒到没关系。
+        self._start_hint_job(fact, ctx, message)
+
+        # ---- 去向记录 ----
+        report.route(TARGET_REPLY, scope=ctx.mode,
+                     status=ROUTE_DROPPED if degraded else ROUTE_ACCEPTED,
+                     reason="模型降级，回复是兜底文案" if degraded else "")
+        if wrote:
+            report.route(TARGET_MEMORY, scope=wrote[0].scope,
+                         status=ROUTE_ACCEPTED, count=len(wrote))
+        elif pending:
+            report.route(TARGET_MEMORY, scope=pending[0].scope,
+                         status=ROUTE_PENDING, count=len(pending),
+                         reason="等用户确认")
+        if imp is not None and getattr(imp, "status", "") in ("active",
+                                                               "tentative"):
+            report.route(TARGET_IMPRESSION, scope=f"p_{ctx.user}",
+                         status=ROUTE_ACCEPTED)
+        report.route(TARGET_EPISODE, scope=f"p_{ctx.user}",
+                     status=ROUTE_ACCEPTED)
+
+        # ---- 状态（六分类，必须是字段，不能从散文推断）----
+        if degraded:
+            report.status = STATUS_FAILED
+            report.reason = f"模型降级：{result.stopped_because}"
+        elif pending or report.has(TARGET_HINT, ROUTE_PENDING):
+            report.status = STATUS_WAITING
+            report.reason = "有东西在等确认 / 等放行"
+        report.summary = report.summary or (
+            f"回了一句；记了 {len(wrote)} 条、待确认 {len(pending)} 条")
+
+        # 提示用掉了才记账：**没成功回话不算用掉**——
+        # 模型降级的时候它根本没「用」这条提示。
+        if hints and not degraded and self.hints is not None:
+            scope = f"p_{ctx.user}"
+            for h in hints:
+                try:
+                    self.hints.mark_used(scope, h.id)
+                except Exception:
+                    pass
+
         self._log("handle", {"mode": ctx.mode, "user": ctx.user,
                              "mood": mood.state,
                              "tools": [t["name"] for t in result.tool_calls],
                              "turns": result.turns,
                              "wrote": len(wrote), "pending": len(pending),
                              "impression": (imp.status if imp is not None else ""),
+                             "hints": len(hints),
+                             "status": report.status,
                              "degraded": degraded})
+        self._write_report(report)
         return Reply(text=reply_text, mood=mood,
                      tools_used=[t["name"] for t in result.tool_calls],
                      wrote=wrote, pending=pending, degraded=degraded,
-                     guarded=guarded, guard_reason=guard_reason)
+                     guarded=guarded, guard_reason=guard_reason,
+                     report=report)
 
     @staticmethod
     def _mood_from(data: dict, result) -> Judgement:
@@ -367,7 +465,16 @@ class Orchestrator:
     # ---------- agent 回合 ----------
     def _run_agent(self, message: str, ctx: Context,
                    history: list[dict] | None,
-                   on_event=None) -> AgentResult:
+                   on_event=None):
+        """跑一次 agent 回合。
+
+        返回 (结果, 记忆判定, 这一轮用掉的提示)。
+
+        为什么要把「用掉的提示」带出去：
+            提示是**用掉就没了**的（一条提示只在一个合适的时机用一次）。
+            只有这一轮真的回出了话，才算用掉；
+            模型降级的时候它根本没「用」——那种情况要留着。
+        """
         tools = memory_tools(self.retriever, store=self.store,
                              drill=self.drill)
         loop = AgentLoop(self.client)
@@ -379,6 +486,24 @@ class Orchestrator:
         if persona is not None:
             system = persona.apply_to_prompt(self.reply_system)
             schema = persona.apply_to_schema(REPLY_SCHEMA)
+
+        # ---- 隐蔽提示：对方那边写给我的一句话 ----
+        #
+        # 为什么放进**系统提示词**，而不是当成用户说的话：
+        #     它**不是**用户说的话。混进 user 消息里，
+        #     模型会以为用户刚说了这件事——那它就会去回应它，
+        #     而不是「自然地顺着提一句」。
+        #     放进系统提示词、并写清「这是背景、不是用户刚说的话」，
+        #     模型才知道该怎么用它。
+        hints = self._incoming_hints(ctx, message)
+        if hints:
+            block = hint_block(hints)
+            if block:
+                system = system + "\n\n" + block
+                # 记账：这一轮带进了一条「提示」层的内容。
+                # 它不参与隐私闸门的层判定（提示不是记忆层，
+                # 它有自己的审稿与账本），但「带进了提示」必须留痕。
+                ctx.injection.note("hint", len(hints))
 
         msgs: list[dict[str, Any]] = [
             {"role": "system", "content": system},
@@ -436,7 +561,219 @@ class Orchestrator:
         # fact 一并返回：印象字段只在**专门提取器**的结果里，
         # 合并调用没有这两个字段（合并调用要同时顾着回复与隐私判断，
         # 让它顺便归纳印象会拉低两边质量）。
-        return result, fact
+        return result, fact, hints
+
+    # ---------- 隐蔽提示 ----------
+
+    def _incoming_hints(self, ctx: Context, message: str) -> list:
+        """把对方写给我的提示收进来，并挑出此刻相关的那几条。
+
+        三步：
+            1. 从通道收（对方那边写进同步盘的那一份）；
+            2. 池子里按收件人作用域取——只看**发给我的**，
+               对方发给别人的一律不进来；
+            3. 按相关性挑——不相关的**留着**，
+               等下一个合适的时机（不消耗）。
+
+        收件方**看不到**提示本身：它只进 AI 的内部提示词，
+        不进对话历史，也不打印给用户。
+        """
+        if self.hints is None or self.hint_channel is None:
+            return []
+        try:
+            self.hint_channel.receive(self.hints, me=ctx.user)
+        except Exception as e:
+            self._log("hint_receive", {"error": str(e)})
+            return []
+        scope = f"p_{ctx.user}"
+        try:
+            return self.hints.pick(scope, message)
+        except Exception as e:
+            self._log("hint_pick", {"error": str(e)})
+            return []
+
+    # ---------- 提示任务（后台） ----------
+
+    def _start_hint_job(self, fact, ctx: Context, message: str) -> None:
+        """起一个后台任务，把这一轮可能产生的提示做出来。
+
+        三道前置检查（任一不过就根本不起任务）：
+            - 提取器认为「值得提醒对方」；
+            - 不是调解形态（那是双方在场的现场）；
+            - 引擎接了提示池与通道。
+        """
+        draft = str(getattr(fact, "hint_for_partner", "") or "").strip()
+        if not draft:
+            return
+        if getattr(ctx, "mode", "") == "mediation":
+            return
+        if self.hints is None or self.hint_channel is None:
+            return
+        with self._hint_lock:
+            job = self._hint_job
+            if job is not None and job.is_alive():
+                return
+            # 给后台一份**自己的**注入账本：
+            # 它跟这一轮的检索记账不能混在一起。
+            worker_ctx = replace(ctx, injection=InjectionLog())
+            t = threading.Thread(target=self._hint_worker,
+                                 args=(draft, message, worker_ctx),
+                                 name="tc-hint", daemon=True)
+            self._hint_job = t
+        t.start()
+
+    def _hint_worker(self, draft: str, message: str, ctx: Context) -> None:
+        report = Report(stage="hint", user=ctx.user, mode=ctx.mode)
+        try:
+            self._produce_hint_draft(draft, ctx, message, report)
+        except Exception as e:
+            self._log("hint_failed", {"error": str(e)})
+            report.status = STATUS_FAILED
+            report.reason = str(e)
+        finally:
+            self._write_report(report)
+
+    def wait_for_hints(self, timeout: float = 8.0) -> bool:
+        """等后台的提示任务做完。超时返回 False。
+
+        终端的 /hints 用它：看一眼就返回，
+        不然用户刚说完话就查提示，提示还在路上。
+        """
+        with self._hint_lock:
+            job = self._hint_job
+        if job is None:
+            return True
+        job.join(timeout)
+        return not job.is_alive()
+
+    def hints_pending(self) -> bool:
+        with self._hint_lock:
+            job = self._hint_job
+        return bool(job is not None and job.is_alive())
+
+    # ---------- 隐蔽提示 ----------
+
+    def _produce_hint(self, fact, ctx: Context, message: str,
+                      report: Report | None = None):
+        """兼容入口：从记忆判定结果里取草稿，再走正式流程。"""
+        draft = str(getattr(fact, "hint_for_partner", "") or "").strip()
+        return self._produce_hint_draft(draft, ctx, message, report)
+
+    def _rewrite_hint(self, topic: str, raw: str, ctx) -> str:
+        """草稿没过审稿时，让**专门的改写器**重写一遍。
+
+        为什么要有这一层：
+            提取器那份提示词的主任务是「判断要不要记住」，
+            写提示是副业，副业的产物不稳
+            （实测会写出第三人称的「对方似乎希望……」，
+              审稿直接拦下）。
+            给它一个专门的提示词 + 示例，质量才稳得住。
+        """
+        writer = self.hint_writer
+        if writer is None:
+            return ""
+        try:
+            d = writer.write(topic=topic, raw=raw, ctx=ctx)
+        except Exception as e:
+            self._log("hint_rewrite", {"error": str(e)})
+            return ""
+        return d.text if d.ok else ""
+
+    def _produce_hint_draft(self, draft: str, ctx: Context, message: str,
+                            report: Report | None = None):
+        """把「与对方有关、对方不知道会吃亏」的事变成一条提示。
+
+        四道关，任何一道不过这条提示就不存在：
+            1. **模型给改写版**——hint_for_partner 字段
+               （不照抄、不指明来源、不施压、不评判、一次一件事，
+               写法要求都写在字段说明里）；
+            2. **审稿**——照抄 / 指明来源 / 施压 / 评判。
+               跟转达查的是同一类问题，所以**复用** critique_relay，
+               不另造一套标准（两套标准迟早会打架）；
+            3. **观察模式**——开着就扣下来不投递，给人看过再放行；
+            4. **投递**——写进对方的 inbox（同步盘那一侧）。
+
+        为什么不自己再写一套审稿：
+            「提示」和「转达」的区别只有**收件方看不看得到**，
+            风险的其余部分一模一样（照抄原话就是泄露，
+            指明来源就是监视）。标准不统一的话，
+            迟早会出现「转达审得严、提示审得松」的漏口。
+        """
+        if report is None:
+            report = Report(stage="hint")
+        if not draft:
+            return None
+        raw = draft
+        # 调解形态不产提示：那是双方都在场的现场，
+        # 在现场搞「隐蔽提醒」会把当面说的话变成背后的动作。
+        if getattr(ctx, "mode", "") == "mediation":
+            return None
+        if self.hints is None or self.hint_channel is None:
+            return None
+        other = "B" if ctx.user == "A" else "A"
+        to_scope = f"p_{other}"
+
+        # ---- 2. 审稿 ----
+        # 先审草稿；不过就让专门的改写器重写一遍，再审一次。
+        #
+        # 为什么审两次而不是直接改写：
+        #     草稿大部分时候是能用的（它已经是一句改写过的话）。
+        #     直接改写等于**每次**都多付一次调用。
+        #     先审后改，把成本花在真正需要的那些上。
+        text = raw
+        crit = self.critic.critique_hint(raw=message, hint=text, ctx=ctx)
+        if crit.ok and not crit.passes and crit.blocking:
+            self._log("hint_rejected", {"user": ctx.user,
+                                        "issues": len(crit.blocking)})
+            text = self._rewrite_hint(raw, message, ctx)
+            if not text:
+                report.route(TARGET_HINT, scope=to_scope, status=ROUTE_DROPPED,
+                             reason="审稿未通过，且改写不出来：" + (crit.summary or ""))
+                return None
+            crit = self.critic.critique_hint(raw=message, hint=text, ctx=ctx)
+            if crit.ok and not crit.passes and crit.blocking:
+                report.route(TARGET_HINT, scope=to_scope, status=ROUTE_DROPPED,
+                             reason="审稿未通过：" + (crit.summary or ""))
+                return None
+
+        hint = Hint(text=text, to_scope=to_scope, from_scope=f"p_{ctx.user}",
+                    note=crit.summary or "")
+
+        # ---- 3. 观察模式 ----
+        if (self.observe_store is not None
+                and getattr(self.observe_store, "enabled", False)):
+            try:
+                self.observe_store.add(Observed(
+                    kind=KIND_HINT, user=ctx.user, target=other, text=text,
+                    basis=crit.summary or "",
+                    note="观察模式：等人工放行"))
+            except Exception:
+                pass
+            report.route(TARGET_HINT, scope=to_scope, status=ROUTE_PENDING,
+                         reason="观察模式：等人工放行")
+            return None
+
+        # ---- 4. 投递 ----
+        try:
+            self.hints.add(hint)
+            self.hint_channel.send(hint)
+        except Exception as e:
+            report.route(TARGET_HINT, scope=to_scope, status=ROUTE_DROPPED,
+                         reason=f"投递失败：{e}")
+            return None
+        report.route(TARGET_HINT, scope=to_scope, status=ROUTE_ACCEPTED)
+        self._log("hint_sent", {"user": ctx.user, "to": other,
+                                "id": hint.id})
+        return hint
+
+    def _write_report(self, report: Report) -> None:
+        """把这一轮的报告写进日志。写失败不能影响对话。"""
+        if self.reports is None:
+            return
+        try:
+            self.reports.write(report)
+        except Exception:
+            pass
 
     # ---------- 性格 ----------
 

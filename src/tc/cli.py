@@ -77,6 +77,10 @@ COMMANDS = [
     Command("/episodes", "[<关键词>|rm <id>]", "翻我过去聊过的话题段（原文）"),
     Command("/drill", "", "看最近一次分级下钻的留痕（停在哪一层、为什么）"),
     Command("/privacy", "[on|off]", "AI 能不能用你私下说过的事（默认开）"),
+    Command("/hints", "[rm <id>]", "我发出去的隐蔽提示（收到的看不到内容）"),
+    Command("/observe", "[on|off|approve <id>|discard <id>]",
+            "观察模式：先不真的发出去，给人看过再放行"),
+    Command("/report", "[<轮数>]", "最近几轮的去向记录与状态"),
     Command("/history", "[<轮数>]", "看当前会话的最近几轮对话"),
     Command("/sessions", "", "列出所有会话"),
     Command("/new", "[<名字>]", "新建一个会话（旧的留着，可 /resume 回去）"),
@@ -165,6 +169,9 @@ class Repl:
             "/episodes": self._episodes,
             "/drill": self._drill,
             "/privacy": self._privacy,
+            "/hints": self._hints,
+            "/observe": self._observe,
+            "/report": self._report,
             "/history": self._history,
             "/sessions": self._sessions,
             "/new": self._new,
@@ -537,6 +544,133 @@ class Repl:
                             if state else "关 —— AI 只用双方都知道的事"))
         self._say("（这不影响跨用户隔离：对方永远读不到你的私密层）")
         self._say("切换：/privacy on  或  /privacy off")
+        return 0
+
+    # ---------- 隐蔽提示 ----------
+    def _hints(self, arg: str = "") -> int:
+        """看我发出去的隐蔽提示。
+
+        **只显示发出去的。**
+        收到的提示不显示内容——收到了也不该知道自己被提示了什么，
+        那是这个能力成立的前提。
+        """
+        arg = (arg or "").strip()
+        if arg.startswith("rm "):
+            hid = arg[3:].strip()
+            if not hid:
+                self._say("用法：/hints rm <id>")
+                return 1
+            if self.chair.delete_hint(hid):
+                self._say("撤掉了。")
+                self._say("（如果对方已经收进池子了，那撤不回来。）")
+                return 0
+            self._say("没有这一条提示。")
+            return 2
+        # 提示是在后台生成的（不占用户等回复的时间），
+        # 所以先等它一小会儿——不然用户刚说完话就查，多半查不到。
+        pending = not self.chair.wait_for_hints(timeout=3.0)
+        hints = self.chair.list_hints()
+        if not hints:
+            if pending:
+                self._say("提示还在生成中，过一会儿再看看。")
+                return 0
+            self._say("还没有发出去的提示。")
+            self._say("提示是：与对方有关、而且对方不知道会吃亏的事。")
+            self._say("AI 判断得出这种时候，才会写一条。")
+            return 0
+        self._say("我发出去的提示（对方看不到这些内容）：")
+        for h in hints:
+            mark = {"ready": "待用", "used": "已用"}.get(h.status, h.status)
+            self._say(f"  [{mark}] {h.text}")
+            self._say(f"      {h.created_at[:16]} · 给 {h.to_scope[-1]} · id={h.id}")
+        self._say("撤掉一条：/hints rm <id>")
+        return 0
+
+    # ---------- 观察模式 ----------
+    def _observe(self, arg: str = "") -> int:
+        """观察模式：先不真的发出去，给人看过再放行。
+
+        /observe                看状态与箱子里有什么
+        /observe on|off         开 / 关
+        /observe approve <id>   放行（真的送出去）
+        /observe discard <id>   丢掉
+        """
+        arg = (arg or "").strip()
+        low = arg.lower()
+        if low in ("on", "off"):
+            state = self.chair.set_observe(low == "on")
+            self._say("观察模式已开启：会照常生成、照常过审稿，但不真的投递。"
+                      if state else
+                      "观察模式已关闭：一切照常投递。")
+            return 0
+        if low.startswith("approve "):
+            iid = arg[8:].strip()
+            try:
+                item = self.chair.approve_observed(iid)
+            except KeyError as e:
+                self._say(f"找不到：{e}")
+                return 2
+            self._say(f"已放行：{item.text}")
+            return 0
+        if low.startswith("discard "):
+            iid = arg[9:].strip()
+            try:
+                item = self.chair.discard_observed(iid)
+            except KeyError as e:
+                self._say(f"找不到：{e}")
+                return 2
+            self._say(f"已丢掉：{item.text}")
+            return 0
+        if arg:
+            self._say("用法：/observe [on|off|approve <id>|discard <id>]")
+            return 1
+
+        on = self.chair.observe_enabled()
+        self._say("观察模式：" + ("开 —— 会生成但不投递" if on else "关 —— 一切照常"))
+        items = self.chair.list_observed(state="observed")
+        if not items:
+            self._say("箱子里是空的。")
+            return 0
+        self._say("箱子里等着看的东西：")
+        for i in items:
+            self._say(f"  [{i.kind}] {i.text}")
+            self._say(f"      {i.created_at[:16]} · id={i.id}")
+        self._say("放行：/observe approve <id>　丢掉：/observe discard <id>")
+        return 0
+
+    # ---------- 结构化报告 ----------
+    def _report(self, arg: str = "") -> int:
+        """看最近几轮的去向记录与状态。
+
+        「可解释比聪明重要」：这一句话最后去了哪里，
+        必须能一眼看见。
+        """
+        n = 8
+        if (arg or "").strip():
+            try:
+                n = max(1, int(arg.strip()))
+            except ValueError:
+                self._say("用法：/report [轮数]")
+                return 1
+        # 提示的报告是后台写的，等一小会儿。
+        self.chair.wait_for_hints(timeout=1.5)
+        reports = self.chair.reports(limit=n)
+        if not reports:
+            self._say("还没有记录。")
+            return 0
+        label = {"progress": "推进中", "waiting": "在等", "ready": "好了",
+                 "blocked": "被挡住", "failed": "出错", "dropped": "丢弃"}
+        for r in reports:
+            self._say(f"[{label.get(r.status, r.status)}] {r.created_at[:19]}"
+                      f" · {r.user}/{r.mode}")
+            if r.summary:
+                self._say(f"   {r.summary}")
+            for rt in r.routes:
+                self._say(f"   - {rt.target} · {rt.status}"
+                          + (f" · {rt.scope}" if rt.scope else "")
+                          + (f" · {rt.reason}" if rt.reason else ""))
+            if r.reason:
+                self._say(f"   （{r.reason}）")
         return 0
 
     def _history(self, arg: str = "") -> int:

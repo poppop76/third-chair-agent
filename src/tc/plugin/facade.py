@@ -25,13 +25,16 @@ from pathlib import Path
 from typing import Any
 
 from ..agent.critic import Critic
+from ..agent.hint_writer import HintWriter
 from ..agent.judge import Judge
 from ..agent.memory import MemoryDecider
 from ..agent.relay import RelayWriter
+from ..core.observe import KIND_HINT, KIND_PROACTIVE
 from ..core.protocol import Context
 from ..events import OutputQueue
 from ..llm.client import Client
 from ..memory.gate import REJECT, decide_scope
+from ..memory.hint import Hint
 from ..memory.scope import make_context
 from ..memory.store import MemoryItem
 from ..mediation.pipeline import translate_session
@@ -169,7 +172,7 @@ class ThirdChair:
         self.clock = clock or SystemClock()
         self.span_log = span_log
         self.mode = mode
-        self.user = user
+        self.user = user      # 走下面的 setter：提示通道的方向跟着切
         # 「AI 能不能用你私下说过的事」（见 release_scopes）。
         # 默认**关**：代码层默认禁止私密内容离开本机。
         self.cloud_private = bool(cloud_private)
@@ -209,12 +212,31 @@ class ThirdChair:
         # 宿主自带存储（没有 .retriever）时退回存储本身——
         # 那时它至少得自己支持 floor/expand（见 storage.py 的说明）。
         retriever = getattr(self.storage, "retriever", None) or self.storage
+        # 隐蔽提示 / 观察模式 / 结构化报告（v4.11）。
+        #
+        # 这三样都是**宿主可选**的：
+        #     宿主自己的存储没有这些属性 -> 引擎里就是 None
+        #     -> 能力自动关闭，不报错。
+        # 所以插件层不强制它们存在。
+        self.hints = getattr(self.storage, "hints", None)
+        self.hint_channel = getattr(self.storage, "hint_channel", None)
+        self.observe_store = getattr(self.storage, "observe_store", None)
+        # 属性名不能和公开方法同名：
+        # 否则 __init__ 里的赋值会把方法盖掉（reports() 变成对象）。
+        self.report_log = getattr(self.storage, "reports", None)
+        # 提示改写器：提取器的草稿过了审稿就用草稿，
+        # 没过就到这里重写（见 orchestrator._rewrite_hint）。
+        # 必须在编排层之前建好——编排层要拿它。
+        self.hint_writer = HintWriter(self.client)
         self.orchestrator = Orchestrator(
             store=self.storage, retriever=retriever, client=self.client,
             output=self.output, span_log=span_log, clock=self.clock,
             judge=self.judge, critic=self.critic, decider=self.decider,
             reply_system=reply_system or REPLY_SYSTEM,
-            persona_of=self._persona_of)
+            persona_of=self._persona_of,
+            hints=self.hints, hint_channel=self.hint_channel,
+            hint_writer=self.hint_writer,
+            observe_store=self.observe_store, reports=self.report_log)
         self.translator = Translator(self.client)
         self.composer = Composer(self.client)
         self.relay_writer = RelayWriter(self.client)
@@ -227,6 +249,22 @@ class ThirdChair:
         self._mediation_api: MediationAPI | None = None
         self._proactive_api: ProactiveAPI | None = None
         self._carry_api: CarryAPI | None = None
+
+    # ---------- 身份 ----------
+    @property
+    def user(self) -> str:
+        """当前身份（A / B）。"""
+        return self._user
+
+    @user.setter
+    def user(self, v: str) -> None:
+        self._user = v
+        # 提示通道的方向跟着身份走：
+        #   换身份 = 换收件箱（A 收 inbox_A，B 收 inbox_B）。
+        # 不换的话，A 会去读 B 收的那一格——方向就反了。
+        ch = getattr(self.storage, "hint_channel", None)
+        if ch is not None:
+            ch.me = v
 
     # ---------- 性格 ----------
 
@@ -328,6 +366,133 @@ class ThirdChair:
         if r is None:
             raise KeyError(f"没有这条印象：{key!r}")
         return r
+
+    # ---------- 隐蔽提示（v4.11） ----------
+
+    def wait_for_hints(self, timeout: float = 8.0) -> bool:
+        """等后台的提示任务做完（超时返回 False）。"""
+        return self.orchestrator.wait_for_hints(timeout=timeout)
+
+    def list_hints(self, *, user: str | None = None) -> list:
+        """我发出去的提示。
+
+        **只显示发出去的。**
+        收到的提示不显示内容——收到了也不该知道自己
+        「被提示了什么」，那是这个能力成立的前提。
+        """
+        pool = getattr(self.storage, "hints", None)
+        if pool is None:
+            return []
+        u = user or self.user
+        out = []
+        for scope in ("p_A", "p_B"):
+            for h in pool.list(scope):
+                if h.from_scope == f"p_{u}":
+                    out.append(h)
+        out.sort(key=lambda h: h.created_at)
+        return out
+
+    def delete_hint(self, hint_id: str, *, user: str | None = None) -> bool:
+        """撤掉一条我发出去的提示。
+
+        撤得干不干净，看对方收走了没有：
+            - 同步盘上那份还在 -> 连通道一起撤（对方还没看到）；
+            - 对方已经收进池子 -> 撤不回来（它已经在对方机器上了）。
+
+        返回 True 表示**我的记录里**没有了。
+        """
+        pool = getattr(self.storage, "hints", None)
+        if pool is None:
+            return False
+        u = user or self.user
+        for scope in ("p_A", "p_B"):
+            for h in pool.list(scope):
+                if h.id != hint_id or h.from_scope != f"p_{u}":
+                    continue
+                pool.delete(scope, hint_id)
+                ch = getattr(self.storage, "hint_channel", None)
+                if ch is not None:
+                    try:
+                        ch.retract(hint_id)
+                    except Exception:
+                        pass
+                return True
+        return False
+
+    # ---------- 观察模式（v4.11） ----------
+
+    def observe_enabled(self) -> bool:
+        store = getattr(self.storage, "observe_store", None)
+        return bool(getattr(store, "enabled", False)) if store else False
+
+    def set_observe(self, enabled: bool) -> bool:
+        """开 / 关观察模式。
+
+        开着的时候：主动消息与隐蔽提示**照常生成、照常过审稿**，
+        只是不真的投递——它们进「观察箱」，等人看过再放行。
+        """
+        store = getattr(self.storage, "observe_store", None)
+        if store is None:
+            raise KeyError("当前环境没有启用观察模式")
+        return store.set_enabled(bool(enabled))
+
+    def list_observed(self, *, state: str | None = None) -> list:
+        store = getattr(self.storage, "observe_store", None)
+        return store.list(state=state) if store else []
+
+    def approve_observed(self, item_id: str):
+        """放行一件本来会被发出去的东西。"""
+        store = getattr(self.storage, "observe_store", None)
+        if store is None:
+            raise KeyError("当前环境没有启用观察模式")
+        item = store.approve(item_id)
+        if item is None:
+            raise KeyError(f"没有这一项：{item_id!r}")
+        self._deliver_observed(item)
+        return item
+
+    def discard_observed(self, item_id: str):
+        """丢掉一件本来会被发出去的东西。"""
+        store = getattr(self.storage, "observe_store", None)
+        if store is None:
+            raise KeyError("当前环境没有启用观察模式")
+        item = store.discard(item_id)
+        if item is None:
+            raise KeyError(f"没有这一项：{item_id!r}")
+        return item
+
+    def _deliver_observed(self, item) -> None:
+        """把放行的那一条真的送出去。"""
+        kind = getattr(item, "kind", "")
+        if kind == KIND_HINT:
+            pool = getattr(self.storage, "hints", None)
+            ch = getattr(self.storage, "hint_channel", None)
+            if pool is None or ch is None:
+                return
+            other = item.target or ("B" if item.user == "A" else "A")
+            h = Hint(text=item.text, to_scope=f"p_{other}",
+                     from_scope=f"p_{item.user}", note="人工放行")
+            pool.add(h)
+            try:
+                ch.send(h)
+            except Exception:
+                pass
+        elif kind == KIND_PROACTIVE:
+            text = item.text or ""
+            basis = item.basis or ""
+            self.output.emit(text + ("\n" + basis if basis else ""))
+
+    # ---------- 结构化报告（v4.11） ----------
+
+    def last_report(self):
+        """最近一轮的结构化报告（去向记录 + 六分类状态）。"""
+        log = getattr(self.storage, "reports", None)
+        return log.last() if log else None
+
+    def reports(self, limit: int = 20) -> list:
+        """最近几轮的报告。"""
+        log = getattr(self.storage, "reports", None)
+        return log.read(limit=limit) if log else []
 
     # ---------- 会话与对话历史 ----------
 
@@ -791,7 +956,8 @@ class ThirdChair:
 
         return Scheduler(gate=self.gate, composer=self.composer,
                          states=self.states, clock=self.clock,
-                         users=tuple(users), interval=interval, emit=_emit)
+                         users=tuple(users), interval=interval, emit=_emit,
+                         observe_store=self.observe_store)
 
     def start_scheduler(self, *, users: tuple[str, ...] = ("A", "B"),
                         interval: int = 60):
@@ -833,6 +999,12 @@ class ThirdChair:
 
         memmap 句柄必须显式关闭，否则 Windows 上目录删不掉。
         """
+        # 后台的提示任务要先收尾：它还在往存储里写，
+        # 存储先关了就会写到一半。
+        try:
+            self.orchestrator.wait_for_hints(timeout=3.0)
+        except Exception:
+            pass
         try:
             self.storage.close()
         except Exception:

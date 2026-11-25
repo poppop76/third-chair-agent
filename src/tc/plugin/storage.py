@@ -16,8 +16,12 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+from ..core.observe import ObserveStore
 from ..core.protocol import Context
+from ..core.report import ReportLog
 from ..memory.carry import CarryLedger, InMemoryCarryLedger
+from ..memory.channel import HintChannel
+from ..memory.hint import HintPool
 from ..memory.store import MemoryItem
 from ..util.text import content_hash, overlap_ratio
 
@@ -107,6 +111,17 @@ class FileStorage:
         # 按**观察者**分目录（p_A / p_B），没有 shared——
         # 「B 不喜欢被追问」是 A 的观察，B 不该看到。
         self.impressions = ImpressionStore(self.memories / "impressions")
+        # 提示池：对方那边「有一件想让你知道、但不想明说」的事。
+        #
+        # **它留在本地**（不跟同步盘走）：
+        # 同步盘里只放 hint_channel/，那边是「投递口」，
+        # 这边是「我自己的记录」——发出去的提示我要能查，
+        # 收到的提示只有我的 AI 能用。
+        self.hints = HintPool(self.memories / "hints", embedder=self.embedder)
+        # 单向通道：共享目录（同步盘）里的 inbox_A / inbox_B。
+        # me 跟着当前用户走（切身份时要一起切）。
+        self.hint_channel = HintChannel(self.root / "hint_channel", me="A",
+                                        pool=self.hints)
         # L3 情景层：一整件事的原文（按话题切）。
         # 话题段是**谁和 AI 的对话**就归谁，所以只有 p_A / p_B，没有 shared。
         self.episodes = EpisodeStore(self.memories / "episodes")
@@ -116,6 +131,10 @@ class FileStorage:
                                    impressions=self.impressions)
         # 转达账本：单独一份 JSON，不进记忆层（理由见 memory/carry.py）。
         self.carries = CarryLedger(self.state_dir / "carries.json")
+        # 观察模式：先不真的发出去，给人看过再放行。
+        self.observe_store = ObserveStore(self.state_dir)
+        # 结构化报告：去向记录 + 六分类状态。
+        self.reports = ReportLog(self.state_dir / "reports.jsonl")
 
     # ---- 存储协议 ----
     def append(self, scope: str, fact_type: str, text: str,
@@ -248,10 +267,19 @@ class InMemoryStorage:
         # 转达账本（内存版）
         self.carries = InMemoryCarryLedger()
         # L2 印象层（内存版，语义与文件版一致）
+        from ..core.observe import ObserveStore
+        from ..core.report import ReportLog
         from ..memory.episode import InMemoryEpisodeStore
+        from ..memory.hint import HintPool
         from ..memory.impression import InMemoryImpressionStore
         self.impressions = InMemoryImpressionStore()
+        # 内存版提示池：**不落盘**。内存后端本来就是「进程结束就忘」。
+        self.hints = HintPool()
+        # 内存版通道：走内存邮箱，方向规则跟文件版一样。
+        self.hint_channel = HintChannel(None, me="A", pool=self.hints)
         self.episodes = InMemoryEpisodeStore()
+        self.observe_store = ObserveStore()
+        self.reports = ReportLog()
 
     def append(self, scope: str, fact_type: str, text: str,
                *, topic: list[str] | None = None) -> MemoryItem:

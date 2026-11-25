@@ -95,6 +95,34 @@ FACT_SCHEMA = {
                 "没有印象就填空字符串。"
             ),
         },
+        "hint_for_partner": {
+            "type": "string",
+            "description": (
+                "一句可以**悄悄提醒对方**的话（可为空字符串）。\n"
+                "只有在下面这种情况才填："
+                "用户说的事**与对方有关**，而且**对方不知道可能会吃亏**"
+                "（比如「最近有点想他多陪陪」「答应了周末一起去看展但还没订位」）。\n"
+                "**它是写给对方的 AI 看的**，所以要写成"
+                "一句**关于他们俩的关系现状**的话"
+                "（比如「上周说好的那家店，最近好像一直没定下来」）。\n"
+                "**只陈述事实，不写结论**——"
+                "不要写「可以多陪陪」「该主动一点」，"
+                "结论要留给对方的 AI 自己连，那才是「让对方自己想到那一层」。\n"
+                "也不要写成「亏欠叙事」（「变少了」「都不主动」）——"
+                "对方读到会觉得被追责，整句话就变成压力。\n"
+                "写法要求：\n"
+                "  - **不要用第三人称指代提这件事的人**："
+                "不出现「他」「她」「TA」「他说的」「她跟我抱怨」——"
+                "对方读到会问「谁说的」，隐蔽就破了；\n"
+                "  - **不照抄原话**，写成对方能接住的一句话；\n"
+                "  - **不指明是谁说的**，不要出现「他说」「她想」；\n"
+                "  - **不施压、不评判**，不要变成告状；\n"
+                "  - 只讲**一件事**，不要夹带别的；\n"
+                "  - 一次性情绪、当下的牢骚、与对方无关的事，都留空。\n"
+                "留空是安全的选择——它只会让对方少收到一句提醒，"
+                "而填错了会让对方觉得被监视。"
+            ),
+        },
         "impression_deny": {
             "type": "boolean",
             "description": (
@@ -106,7 +134,7 @@ FACT_SCHEMA = {
     },
     "required": ["worth", "type", "content", "subject", "event_date",
                  "promote", "reason", "topic", "impression", "impression_key",
-                 "impression_deny"],
+                 "impression_deny", "hint_for_partner"],
 }
 
 FACT_SYSTEM = """你在帮一个人管理他的关系记忆。判断刚说的一句话是否值得长期记住。
@@ -132,6 +160,19 @@ subject：这件事主要是关于谁？关于自己填 A，关于对方填 B，
 - 不要写成一句话，不要写成事件描述（「她被领导批评」是内容，不是话题）。
 - 同一件事在不同轮次要用同一个话题词，否则聚不起来。
 - 实在没有明确话题就留空。
+
+关于 hint_for_partner（给对方的暗示）：
+- 它**不会**送到对方眼前。对方看不到这条提示，
+  只有对方的 AI 会在合适的时候**自然地提一句**。
+- 所以它不是「转达」，是「让对方自己想到那一层」。
+- 它是**写给对方的 AI 看的**。写成一句关于「他们俩」的关系现状，
+  不要用「他」「她」「TA」指代提这件事的人——
+  对方读到「他」，第一反应是「谁说的」，隐蔽就破了。
+- **只陈述事实，不写结论。**
+  不要写「可以多陪陪」「该主动一点」这种该怎么做的话——
+  结论留给对方的 AI 自己连，那才是「让对方自己想到那一层」。
+  也不要写成「亏欠叙事」（「变少了」「都不主动」），那是压力，不是提醒。
+- 拿不准就留空：留空只是少一句提醒，填错会让对方觉得被监视。
 
 关于 impression（印象）：
 - 印象是**你观察到的、关于某个人的稳定模式**，不是这件事本身。
@@ -181,6 +222,7 @@ class FactDecision:
     # ---- 话题标签（阶段 1）----
     topic: list[str] = field(default_factory=list)
     # ---- L2 印象层（v4.8）----
+    hint_for_partner: str = ""   # 给对方的暗示（空 = 没有）
     impression: str = ""        # 一句软判断（空 = 没有）
     impression_key: str = ""    # 稳定主题词（3–8 字）
     impression_deny: bool = False  # 用户明确否认了某个印象
@@ -222,6 +264,7 @@ class MemoryDecider:
             promote=bool(d.get("promote", False)),
             reason=str(d.get("reason", "")),
             topic=_split_topics(str(d.get("topic", "") or "")),
+            hint_for_partner=str(d.get("hint_for_partner", "") or "").strip(),
             impression=str(d.get("impression", "") or "").strip(),
             impression_key=str(d.get("impression_key", "") or "").strip(),
             impression_deny=bool(d.get("impression_deny", False)),

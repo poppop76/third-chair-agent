@@ -195,6 +195,7 @@ import charter_s1, charter_s2, charter_s3, charter_s4, charter_s5
 
 
 import charter_s4a, charter_s4b, charter_s4c, charter_s6, charter_s7, charter_s8
+import charter_s9
 
 
 
@@ -222,7 +223,7 @@ import charter_s4a, charter_s4b, charter_s4c, charter_s6, charter_s7, charter_s8
 
 
 
-OUT = os.path.join(os.path.dirname(HERE), "第三把椅子-项目立项书-v4.10.docx")
+OUT = os.path.join(os.path.dirname(HERE), "第三把椅子-项目立项书-v4.11.docx")
 
 
 
@@ -362,7 +363,7 @@ def main():
 
 
 
-    b.header_footer("第三把椅子 · 项目立项书 v4.10")
+    b.header_footer("第三把椅子 · 项目立项书 v4.11")
 
 
 
@@ -563,6 +564,7 @@ def main():
     charter_s6.build(b)      # 第 12 章 插件化
     charter_s7.build(b)      # 第 13 章 Agent 运行时升级方案
     charter_s8.build(b)      # 第 14 章 记忆系统分层存储方案
+    charter_s9.build(b)      # 第 15 章 隐蔽提示与可观测运行时
 
 
 
@@ -758,10 +760,10 @@ def main():
 
 
 
-    cp.comments = ("版本 v4.10 / 2026-11-20 / 状态：待评审 / "
-                   "第 14 章新增：14.2.4 分级下钻（增益 + 六个停止条件）；"
-                   "第 12 章新增：12.10.1 终端像素 UI（可整体剥离）；"
-                   "v4.9 已有：14.2.1 L3 情景层、14.4.1 话题标签")
+    cp.comments = ("版本 v4.11 / 2026-11-25 / 状态：待评审 / "
+                   "第 15 章新增：隐蔽提示（hint）、观察模式、"
+                   "去向记录与结构化报告；"
+                   "v4.10 已有：14.2.4 分级下钻、12.11 终端像素 UI")
 
 
 

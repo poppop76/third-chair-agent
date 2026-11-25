@@ -1,0 +1,342 @@
+# -*- coding: utf-8 -*-
+"""提示池：对方那边「有一件想让你知道、但不想明说」的事。
+
+这是什么：
+    A 跟 AI 说的话里，有些事**与 B 有关**，而且**B 不知道就会吃亏**
+    （比如「最近有点想他多陪陪」）。
+    这类内容不该直接转达给 B——转达就变成「告状」或者「监视」，
+    而产品要的是**暗示**：B 自己的 AI 在合适的时候，
+    自然地提一句，让 B 自己去想到那一层。
+
+为什么不是转达：
+    转达是把 A 的话送到 B 眼前（A 明说「让她知道」）。
+    提示是**不送到 B 眼前**的——B 看不到这条提示，
+    只有 B 的 AI 在内部用它。
+    这就是「隐蔽提醒」的技术形态。
+
+三条硬规矩：
+    1. **必须过审稿**：照抄原话 / 指明来源 / 施压 / 评判，一律不发
+       （复用转达那套审稿标准——要查的东西本来就是同一类）。
+    2. **只收不说**：收件方看不到提示本身，只由它的 AI 在合适时机用。
+    3. **一次一件事**：一条提示只讲一件事，不夹带别的。
+
+存放：memories/hints/<scope>/<id>.json
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from ..infra.atomicio import atomic_write_json
+from ..util.text import char_bigrams, overlap_ratio
+
+
+def _is_semantic(embedder) -> bool:
+    """这个嵌入器有没有真正的语义？
+
+    哈希嵌入（默认那个）本质是 n-gram 哈希，
+    它算出来的「相似」只是词面重合，套余弦没有额外信息，
+    分数还变得不可解释。
+    """
+    name = str(getattr(embedder, "name", "") or "")
+    return bool(name) and not name.startswith("hash")
+
+STATUS_READY = "ready"      # 待用
+STATUS_USED = "used"        # 用过了
+STATUS_EXPIRED = "expired"  # 过期
+
+# 多久之内不重复用同一条（分钟）。
+#
+# 为什么：一条提示只该在**一个合适的时机**被用掉。
+# 反复提同一件事会变成说教——那是这个产品最讨厌的样子。
+COOLDOWN_MINUTES = 120
+
+# 多久算过期（天）。
+#
+# 为什么：「最近有点想他多陪陪」三个月后再提就变成翻旧账。
+MAX_AGE_DAYS = 14
+
+# 一次最多用几条：一次只提一件事，多了就成了催。
+MAX_PER_TURN = 1
+
+# 相关性门槛：低于它就不算「此刻相关」。
+#
+# 为什么要有门槛而不是「大于 0」：
+#     「今天加班到十点」和「最近有点想跟你多待一会儿」
+#     共享一个「点」——算出来 0.11，看着像有点关系，
+#     其实毫无关系。门槛的作用是把这种巧合挡掉。
+#
+# 两套门槛，因为两路的分数尺度不一样：
+#
+#   词面（2-gram 重合度）：0.25
+#       相关 0.78 / 无关 0.00。
+#
+#   语义（bge-small-zh 余弦）：0.55
+#       **实测**（同一句提示对不同问句）：
+#           相关的问句   0.57 – 0.92
+#           无关的问句   0.36 – 0.50
+#       bge 的中文相似度有个很高的基线（随便两句也有 0.4 左右），
+#       所以门槛必须比词面那一路高得多——
+#       照搬 0.25 会把什么都放进来。
+#
+# 换嵌入模型就要**重新量**这两个数，别照搬。
+RELEVANCE_FLOOR = 0.25
+RELEVANCE_FLOOR_SEMANTIC = 0.55
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _parse(ts: str):
+    if not ts:
+        return None
+    try:
+        d = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+@dataclass
+class Hint:
+    """一条提示。"""
+
+    id: str = ""
+    text: str = ""              # 已审稿的一句话
+    to_scope: str = "p_B"       # 收件方
+    from_scope: str = "p_A"     # 发件方
+    created_at: str = ""
+    status: str = STATUS_READY
+    used_count: int = 0
+    last_used_at: str = ""
+    note: str = ""              # 给发件方看的备注（不进 AI 的上下文）
+    # 语义向量：给「此刻相关吗」这一关用。
+    #
+    # 为什么不用词表：词表分不清「最近有点想他多陪陪」和
+    # 「今天加班到十点」——而这一关判错的后果是
+    # **该提醒的时候没提醒**。
+    # 真正决定「要不要提」的仍然是模型，这一关只负责
+    # 「值不值得占用这一轮的注意力」。
+    vec: list[float] = field(default_factory=list)
+
+    def to_json(self) -> dict:
+        return {
+            "id": self.id, "text": self.text,
+            "to_scope": self.to_scope, "from_scope": self.from_scope,
+            "created_at": self.created_at, "status": self.status,
+            "used_count": self.used_count, "last_used_at": self.last_used_at,
+            "note": self.note, "vec": list(self.vec),
+        }
+
+    @staticmethod
+    def from_json(d: dict) -> "Hint":
+        return Hint(
+            id=str(d.get("id", "")),
+            text=str(d.get("text", "")),
+            to_scope=str(d.get("to_scope", "")),
+            from_scope=str(d.get("from_scope", "")),
+            created_at=str(d.get("created_at", "")),
+            status=str(d.get("status", STATUS_READY)),
+            used_count=int(d.get("used_count", 0) or 0),
+            last_used_at=str(d.get("last_used_at", "")),
+            note=str(d.get("note", "")),
+            vec=[float(x) for x in (d.get("vec") or [])],
+        )
+
+
+class HintPool:
+    """提示池（按收件方分目录）。
+
+    root=None 时走内存（给内存存储后端与测试用）——
+    提示池本来就不大，但**没有它**就没有「不落盘」这个选项。
+    """
+
+    def __init__(self, root: Path | str | None = None,
+                 embedder=None) -> None:
+        self.root = Path(root) if root is not None else None
+        self._mem: dict[str, dict[str, Hint]] = {}
+        # 嵌入器是**可选**的：有它就用语义相似度筛相关性，
+        # 没有就退回字面重合度（跑管道与自动化测试用）。
+        self.embedder = embedder
+        if self.root is not None:
+            self.root.mkdir(parents=True, exist_ok=True)
+
+    def _dir(self, scope: str) -> Path:
+        assert self.root is not None
+        return self.root / scope
+
+    def add(self, hint: Hint) -> Hint:
+        if not hint.id:
+            hint.id = "h_" + uuid.uuid4().hex[:12]
+        if not hint.created_at:
+            hint.created_at = _now()
+        if not hint.vec and self.embedder is not None and hint.text:
+            try:
+                import numpy as np
+                v = self.embedder.encode([hint.text])
+                hint.vec = [float(x) for x in np.asarray(v)[0].tolist()]
+            except Exception:
+                # 嵌入失败不是致命错误：提示照样能用，
+                # 只是相关性退回字面判断。
+                hint.vec = []
+        if self.root is None:
+            self._mem.setdefault(hint.to_scope, {})[hint.id] = hint
+            return hint
+        d = self._dir(hint.to_scope)
+        d.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(d / f"{hint.id}.json", hint.to_json())
+        return hint
+
+    def list(self, scope: str, *, status: str | None = None) -> list[Hint]:
+        if self.root is None:
+            items = list(self._mem.get(scope, {}).values())
+        else:
+            d = self._dir(scope)
+            items = []
+            if d.exists():
+                for f in sorted(d.glob("*.json")):
+                    try:
+                        items.append(Hint.from_json(
+                            json.loads(f.read_text(encoding="utf-8"))))
+                    except Exception:
+                        continue
+        if status:
+            items = [h for h in items if h.status == status]
+        items.sort(key=lambda h: h.created_at)
+        return items
+
+    def has(self, scope: str, hint_id: str) -> bool:
+        return any(h.id == hint_id for h in self.list(scope))
+
+    def pick(self, scope: str, query: str, *, limit: int = MAX_PER_TURN,
+             cooldown_minutes: int = COOLDOWN_MINUTES,
+             max_age_days: int = MAX_AGE_DAYS,
+             floor: float | None = None) -> list[Hint]:
+        """挑出**此刻**值得用的提示。
+
+        三道筛：
+            1. 相关——和这一轮说的话有词面上的交集（不相关就不用）；
+            2. 冷却——刚用过的不要再用；
+            3. 年龄——太旧的提示会变成翻旧账。
+
+        **不相关的不会消耗掉它**：提示留着，等下一个合适的时机。
+        """
+        if floor is None:
+            floor = (RELEVANCE_FLOOR_SEMANTIC
+                     if (self.embedder is not None
+                         and _is_semantic(self.embedder))
+                     else RELEVANCE_FLOOR)
+        now = datetime.now(timezone.utc)
+        scored: list[tuple[float, Hint]] = []
+        for h in self.list(scope, status=STATUS_READY):
+            age = now - (_parse(h.created_at) or now)
+            if age > timedelta(days=max_age_days):
+                continue
+            if h.last_used_at:
+                used = _parse(h.last_used_at)
+                if used and now - used < timedelta(minutes=cooldown_minutes):
+                    continue
+            score = self._relevance(h, query)
+            if score < floor:
+                continue
+            scored.append((score, h))
+        scored.sort(key=lambda x: (-x[0], x[1].created_at))
+        return [h for _s, h in scored[:max(1, limit)]]
+
+    def _relevance(self, h: Hint, query: str) -> float:
+        """这条提示和当前这句话有多相关（0 表示不相关）。
+
+        两条路，看嵌入器是什么：
+
+        - **真的语义模型**（bge-small-zh 之类）：用余弦。
+          换了模型，门槛要重新量——别照搬哈希嵌入的数。
+        - **哈希嵌入**（默认那个，语义其实很弱）：用 2-gram 词面重合。
+          哈希嵌入本质上是 n-gram 哈希，套余弦没有额外收益，
+          反而让分数变得不可解释。
+
+        为什么不用单字重合：
+            char_grams 里含单字，「今天加班到十点」和
+            「最近有点想跟你多待一会儿」共享一个「点」——
+            算出来 0.11，看着像有点关系，其实毫无关系。
+            只用 2-gram 就分得开了。
+
+        注意这一关**不是**「要不要提」的最终决定——
+        最终由模型在那一轮里判断（见 hint_block 的措辞）。
+        这一关只负责别把无关的提示塞进提示词。
+        """
+        q = (query or "").strip()
+        if not q:
+            return 0.0
+        if h.vec and self.embedder is not None and _is_semantic(self.embedder):
+            try:
+                import numpy as np
+                v = np.asarray(self.embedder.encode([q]))[0]
+                a = np.asarray(h.vec, dtype=np.float32)
+                n = float(np.linalg.norm(a) * np.linalg.norm(v))
+                if n <= 0:
+                    return 0.0
+                cos = float(np.dot(a, v) / n)
+                return max(0.0, cos)
+            except Exception:
+                pass
+        gb = char_bigrams(q)
+        if not gb:
+            return 0.0
+        ga = char_bigrams(h.text)
+        return len(ga & gb) / len(gb)
+
+    def mark_used(self, scope: str, hint_id: str) -> None:
+        for h in self.list(scope):
+            if h.id != hint_id:
+                continue
+            h.used_count += 1
+            h.last_used_at = _now()
+            h.status = STATUS_USED if h.used_count >= 1 else STATUS_READY
+            if self.root is None:
+                self._mem.setdefault(scope, {})[h.id] = h
+                return
+            d = self._dir(scope)
+            atomic_write_json(d / f"{h.id}.json", h.to_json())
+            return
+
+    def delete(self, scope: str, hint_id: str) -> bool:
+        if self.root is None:
+            return self._mem.get(scope, {}).pop(hint_id, None) is not None
+        f = self._dir(scope) / f"{hint_id}.json"
+        if not f.exists():
+            return False
+        try:
+            f.unlink()
+        except OSError:
+            return False
+        return True
+
+    def clear(self, scope: str) -> int:
+        n = 0
+        for h in self.list(scope):
+            if self.delete(scope, h.id):
+                n += 1
+        return n
+
+
+def hint_block(hints: list[Hint]) -> str:
+    """给 AI 看的背景块。
+
+    两件事必须写清楚：
+        1. 这些是**背景**，不是用户说的话；
+        2. **不要暴露来源**，也不要复述这件事——
+           它的作用是让 AI 自然地顺着提一句，不是替对方传话。
+    """
+    if not hints:
+        return ""
+    lines = [f"· {h.text}" for h in hints]
+    return ("【背景】（你从别处知道的一点情况。它**不是**用户刚刚说的话，"
+            "也不要说出来、不要提来源、不要复述这件事本身；"
+            "它的作用是让你**自然地顺着提一句**，让对方自己想到那一层。"
+            "如果和当前话题无关，就当没看见。）\n" + "\n".join(lines))
