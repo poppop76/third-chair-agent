@@ -387,9 +387,11 @@ class ObservationStore:
         data["trips"] = trips
         self._save(trip.user, month, data)
         self._roll_daily(trip)
-        # 共享：按**小权限**决定共享哪些字段。
-        if self.shared_user:
-            self._share_daily(trip.user, trip.date)
+        # 共享**不在这里做**——见 set_daily。
+        # 理由：共享层必须是**本地日聚合的投影**，
+        # 如果它自己累加，就会和本地对不上
+        # （实测踩到过：共享说 70 公里、本地说 128 公里，
+        #  同一个人的两个视图数字不一致）。
         return trip
 
     def _roll_daily(self, trip: Trip) -> None:
@@ -436,6 +438,7 @@ class ObservationStore:
             user=self.shared_user or user, date=day.date,
             driving_km=day.driving_km if SHARE_MILEAGE in want else 0.0,
             trips=day.trips if SHARE_MILEAGE in want else 0,
+            outings=day.outings if SHARE_MILEAGE in want else 0,
             out_at=day.out_at if SHARE_SCHEDULE in want else "",
             home_at=day.home_at if SHARE_SCHEDULE in want else "",
             longest_drive_min=(day.longest_drive_min
@@ -552,12 +555,22 @@ class ObservationStore:
         return out[:limit]
 
     def set_daily(self, day: Daily) -> Daily:
+        """写一天的聚合——**共享层在这里同步**。
+
+        为什么共享挂在写聚合上，而不是挂在写行程上：
+            共享层必须是**本地日聚合的投影**。
+            如果它自己累加，就会和本地对不上
+            （实测踩到过：共享说 70 公里、本地说 128 公里——
+            同一个人的两个视图数字不一致，那是最难查的一类错）。
+        """
         month = self._month_of(day.date)
         data = self._load(day.user, month)
         days = dict(data.get("days") or {})
         days[day.date] = day.to_json()
         data["days"] = days
         self._save(day.user, month, data)
+        if self.shared_user:
+            self._share_daily(day.user, day.date)
         return day
 
     # ---------- 读取 ----------

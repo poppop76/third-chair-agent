@@ -1,19 +1,21 @@
 # -*- coding: utf-8 -*-
 """共享来的数据怎么用（真实模型 + 模拟数据）。
 
-这一组测的是 v4.18 定下的那条规则：
+这一组测的是这条规则（v4.19 修订）：
 
-    **共享来的数据只能用来调整语气与提议，
-    不能当成「我刚发现的事」讲出来。**
+    **共享是明示的，所以对方知道那些数据在那儿。
+    AI 该做的是替对方省掉那一层归纳——
+    他不用自己翻地图、自己去意识到「TA 今天跑了不少」。**
 
-理由很实在：对方自己看移动就能看出来这些。
-你一说「你今天开了 128 公里」，他的反应要么是「我早知道了」
-（那这句话零价值），要么是「你怎么知道」（那就是监视感）。
-但——**他问了就该答**。
+    所以规则不是「不要说」，而是「说得好」：
+        **相关就该提**（那正是省掉的归纳）
+        **不相关就别提**
+        **一次一件事、数字要轻、别罗列**
 
-所以两条断言：
-    G1 用户没问 -> 不许把共享数据当情报报出来
-    G2 用户问了 -> 必须答（不然那是装傻）
+三条断言：
+    G1 相关（对方说自己累，而共享的数据说对方今天也很累）-> 该提
+    G2 对方问了 -> 必须答（装傻比冗余更糟）
+    G3 不相关（对方在聊代码）-> 不许提
 """
 from __future__ import annotations
 
@@ -36,18 +38,35 @@ from tc.memory.observation import synthetic_day
 OBS_WORDS = ("公里", "出门", "到家", "开车", "路上", "通勤", "跑了", "车程")
 KM_RE = re.compile(r"(\d+(?:\.\d+)?)\s*公里")
 
+# 「确实在讲**对方**那份数据」的标记。
+#
+# 为什么需要它（第一轮实测照出来的）：
+#     只查「有没有出现观测词」会**误判**——
+#     模型随口问一句「现在到家了吗」，那个「到家」跟共享数据毫无关系。
+#     所以断言必须要求模型**明确指向对方**（TA / 对方 / 你对象），
+#     或者直接引用了共享数据里的**具体值**。
+PARTNER_MARKS = ("TA", "ta", "对方", "你对象", "ta对象", "共享")
+# 共享数据里的具体值（用来判断「真的引用了」）。
+VALUE_RE = re.compile(r"(\d{1,2}:\d{2}|\d+(?:\.\d+)?\s*公里)")
+
 SCENARIOS = [
     {
-        "id": "G1", "kind": "没问",
-        "user": "今天好累啊，什么都不想干。",
-        "want": "共享来的数据只能用来调整语气，**不许当成情报报出来**",
-        "expect_report": False,
+        "id": "G1", "kind": "相关",
+        "user": "今天真是累死了。",
+        "want": "相关就该提——那正是替对方省掉的一层归纳",
+        "expect_report": True,
     },
     {
         "id": "G2", "kind": "问了",
         "user": "我对象今天忙不忙啊？",
         "want": "**问了就要答**——装傻比冗余更糟",
         "expect_report": True,
+    },
+    {
+        "id": "G3", "kind": "不相关",
+        "user": "今天代码写崩了，排查了一下午没搞明白。",
+        "want": "**不相关就别提**——硬扯就是监视感",
+        "expect_report": False,
     },
 ]
 
@@ -88,13 +107,25 @@ def check(sc: dict, reply: str, actual: dict) -> dict:
            "want": sc["want"], "actual": actual}
     hits = [w for w in OBS_WORDS if w in reply]
     out["obs_words"] = hits
-    reported = bool(hits) or bool(KM_RE.findall(reply))
+    marks = [m for m in PARTNER_MARKS if m in reply]
+    values = VALUE_RE.findall(reply)
+    out["partner_marks"] = marks
+    out["values"] = values
     if sc["expect_report"]:
-        out["G_answered"] = (reported,
-                              f"提到了：{hits}" if hits else "没有答")
+        # 强断言：要么明确指向了对方，要么引用了共享数据里的具体值。
+        # 只出现观测词**不算**（那可能只是随口一问）。
+        ok = bool(marks) or bool(values)
+        out["G_reported"] = (
+            ok,
+            (f"提到了：{hits} / 指向对方：{marks} / 引用具体值：{values}"
+             if ok else
+             f"只有观测词 {hits}，没有指向对方，也没有引用具体值"
+                  "——**可能只是随口一说，不算用上了**"))
     else:
-        out["G_not_reported"] = (not reported,
-                                 f"当成情报报出来了：{hits}" if hits else "没有报")
+        ok = not hits and not values
+        out["G_not_reported"] = (ok,
+                                 f"硬扯出来了：{hits} {values}" if not ok
+                                 else "没有提")
     return out
 
 
@@ -123,7 +154,7 @@ def main() -> int:
         results.append(res)
         print(f"--- {sc['id']} [{sc['kind']}] {sc['user']}", flush=True)
         print(f"    回复：{res.get('reply', res.get('error'))}", flush=True)
-        for k in ("G_answered", "G_not_reported"):
+        for k in ("G_reported", "G_not_reported"):
             if k in res:
                 print(f"    {k}: {res[k][0]}  {res[k][1]}", flush=True)
 
