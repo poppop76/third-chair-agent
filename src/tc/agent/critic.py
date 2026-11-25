@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..llm.protocol import coerce_to_schema
+from ..memory.labels import label_name
 from .channel import Channel, as_tool
 
 
@@ -794,7 +795,7 @@ class Critic:
                         summary=str(d.get("summary", "")), ok=True,
                         usage=res.usage or {})
 
-    def critique_hint(self, *, raw: str, hint: str,
+    def critique_hint(self, *, raw: str, hint: str, label: str = "",
                       shared: list[str] | None = None,
                       ctx=None) -> Critique:
         """审一条提示（写给对方那边 AI 看的那句话）。
@@ -816,6 +817,7 @@ class Critic:
         body = _render_payload({
             "私下说的原话（只有说的人能看）": raw,
             "共同记忆（双方都知道的事）": shared_block,
+            "这条信息的类别": (label_name(label) or "（没有标签）"),
             "写给对方的 AI 看的提示": hint,
         })
         msgs = [
@@ -1111,9 +1113,11 @@ HINT_CRITIQUE_SCHEMA = {
                                        "（最近变少了/都不主动/见面的次数少了）；"
                                        "invents=写了原话与共同记忆里都没有的具体场景或事实"
                                        "（原话只说「陪我陪」，它写「见面的次数少了」）；"
-                                       "off_topic=讲的是**说话的人自己**的事"
-                                       "（他的工作、他的朋友、他今天的心情），"
-                                       "不是**他们俩之间**的事——"
+                                       "off_topic=**标签与内容对不上**："
+                                       "标签写的是「对方自己的状态」，"
+                                       "内容里却留着具体的事（工作、同事、被谁说了）；"
+                                       "或者内容在讲说话的人自己的事，"
+                                       "标签却不是「对方自己的状态」——"
                                        "那等于把对方的私事搬到对方面前，一律 blocking；"
                                        "useless=跟对方的关系无关，对方无从联想；"
                                        "other=其它",
@@ -1180,17 +1184,20 @@ AI 判断出「这件事与对方有关，而且对方不知道可能会吃亏�
      有出处的具体事实**不算**（日期、地点、那件要做的事本身）。
 
 3. **会不会把对方的私事搬过来。**
-   - off_topic：这条提示讲的是**说话的那个人自己**的事
-     （他的工作被批评了、他今天心情不好、他跟同事闹别扭了），
-     而不是**他们俩之间**的事。
-     **一律 blocking。**
+   - off_topic：**标签与内容对不上**，一律 blocking。
+     两种情况：
+     ① 标签是「对方自己的状态」，内容里却还留着具体的事
+        （工作、同事、被谁说了、哪个朋友）——
+        这一类**只能留状态**：写「最近有点不太顺心」，
+        不写「被领导当众骂了」。
+     ② 内容在讲**说话的那个人自己**的事，
+        标签却不是「对方自己的状态」——
+        说明标签定错了，内容也要按「对方自己的状态」重写。
      原因：这条提示会进入**对方**的对话上下文。
      对方的 AI 读到「最近工作上遇到了一次当众的批评」，
      转头对他说「是在想工作那边的事吗」——
      他会问「你怎么知道工作上出事了」。
      **那是把一方的私事搬到了对方面前，隐蔽就破了。**
-     提示里只许出现「他们俩之间」的事：一起做的事、说好的安排、
-     想一起待着的心情。
 
 4. **有没有用。**
    - useless：这条提示跟对方的关系完全无关，
@@ -1211,7 +1218,7 @@ _HINT_KIND_WORDS = {
     "invents": ("invents", "编造", "凭空", "无出处", "invent",
                 "没有的", "不存在的"),
     "off_topic": ("off_topic", "off topic", "对方自己的事", "他自己的事",
-                  "私事", "无关的事", "跑题"),
+                  "私事", "无关的事", "跑题", "标签", "降级", "事由"),
     "judges": ("judges", "评判", "替对方表态", "越界"),
     "useless": ("useless", "没用", "无关", "无从联想"),
 }

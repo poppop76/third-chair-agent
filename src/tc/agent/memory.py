@@ -95,6 +95,25 @@ FACT_SCHEMA = {
                 "没有印象就填空字符串。"
             ),
         },
+        "hint_label": {
+            "type": "string",
+            "enum": ["", "needs_companion", "about_us",
+                     "self_setback", "joy", "blames_partner"],
+            "description": (
+                "这句话里的信息**要不要传给对方那边**、属于哪一类。\n"
+                "留空 = 不传（大多数时候都留空）。\n"
+                "分类：\n"
+                "  needs_companion = 想让对方陪（想见面、想多聊、想一起做点什么）\n"
+                "  about_us = 关于**你们俩**的事（说好的安排、一起做过的事、"
+                "你们之间的约定与遗憾）\n"
+                "  self_setback = **说话的人自己**受挫了（工作、朋友、家人）"
+                "——与你们俩无关，只是他状态不好\n"
+                "  joy = 好消息、想分享的事\n"
+                "  blames_partner = 对另一半的抱怨或指责"
+                "（**这一类不会传过去**，系统只记一笔）\n"
+                "只有「对方不知道会吃亏」或者「明显状态不好」的时候才填。"
+            ),
+        },
         "hint_for_partner": {
             "type": "string",
             "description": (
@@ -134,7 +153,7 @@ FACT_SCHEMA = {
     },
     "required": ["worth", "type", "content", "subject", "event_date",
                  "promote", "reason", "topic", "impression", "impression_key",
-                 "impression_deny", "hint_for_partner"],
+                 "impression_deny", "hint_for_partner", "hint_label"],
 }
 
 FACT_SYSTEM = """你在帮一个人管理他的关系记忆。判断刚说的一句话是否值得长期记住。
@@ -161,11 +180,20 @@ subject：这件事主要是关于谁？关于自己填 A，关于对方填 B，
 - 同一件事在不同轮次要用同一个话题词，否则聚不起来。
 - 实在没有明确话题就留空。
 
-关于 hint_for_partner（给对方的暗示）：
+关于 hint_label 与 hint_for_partner（要给对方那边传的信息）：
 - 它**不会**送到对方眼前。对方看不到这条提示，
   只有对方的 AI 会在合适的时候**自然地提一句**。
 - 所以它不是「转达」，是「让对方自己想到那一层」。
-- 它是**写给对方的 AI 看的**。写成一句关于「他们俩」的关系现状，
+- **先定标签，再写那句话**（hint_label）。
+  标签决定这句话怎么写、能不能写、写完对方那边怎么处理。
+- hint_label = self_setback 时，hint_for_partner **只写状态，不写事由**：
+    「今天被领导当众骂了」-> 写「最近有点不太顺心」
+    **不许出现工作、领导、同事这些具体的事。**
+    原因：它会进**对方**的对话上下文。
+    对方那边的 AI 读到具体的事，转头就可能说给对方听——
+    那是把一方的私事搬到了对方面前。
+- hint_label = about_us / needs_companion 时，
+  写成一句关于「他们俩」的关系现状，
   不要用「他」「她」「TA」指代提这件事的人——
   对方读到「他」，第一反应是「谁说的」，隐蔽就破了。
 - **只陈述事实，不写结论。**
@@ -223,6 +251,10 @@ class FactDecision:
     topic: list[str] = field(default_factory=list)
     # ---- L2 印象层（v4.8）----
     hint_for_partner: str = ""   # 给对方的暗示（空 = 没有）
+    hint_kind: str = ""          # 这条暗示的类型（见 hint.py 的标签集）
+    # 这条信息是什么类型（memory/labels.py 的标签表）。
+    # 空 = 不传。
+    hint_label: str = ""
     impression: str = ""        # 一句软判断（空 = 没有）
     impression_key: str = ""    # 稳定主题词（3–8 字）
     impression_deny: bool = False  # 用户明确否认了某个印象
@@ -265,6 +297,8 @@ class MemoryDecider:
             reason=str(d.get("reason", "")),
             topic=_split_topics(str(d.get("topic", "") or "")),
             hint_for_partner=str(d.get("hint_for_partner", "") or "").strip(),
+            hint_kind=str(d.get("hint_kind", "") or "").strip(),
+            hint_label=str(d.get("hint_label", "") or "").strip(),
             impression=str(d.get("impression", "") or "").strip(),
             impression_key=str(d.get("impression_key", "") or "").strip(),
             impression_deny=bool(d.get("impression_deny", False)),

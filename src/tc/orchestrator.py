@@ -48,6 +48,9 @@ from .llm.client import Client
 from .memory.drill import DrillController
 from .memory.gate import REJECT, decide_scope
 from .memory.hint import Hint, hint_block
+from .memory.labels import (
+    ALL_LABELS, LABEL_BLAMES_PARTNER, LABEL_NONE, label_name, may_transmit,
+)
 from .memory.impression import Evidence
 from .memory.scope import make_context, with_injected
 from .memory.store import Entry, MemoryStore
@@ -641,6 +644,10 @@ class Orchestrator:
             - 引擎接了提示池与通道。
         """
         draft = str(getattr(fact, "hint_for_partner", "") or "").strip()
+        # 标签也要跟着走：它决定这条提示**能不能传**
+        # （「抱怨对方」那一类由代码红线拦下），
+        # 也决定对方那边的 AI 拿到它之后怎么处理。
+        label = str(getattr(fact, "hint_label", "") or "").strip()
         if not draft:
             return
         if getattr(ctx, "mode", "") == "mediation":
@@ -655,15 +662,16 @@ class Orchestrator:
             # 它跟这一轮的检索记账不能混在一起。
             worker_ctx = replace(ctx, injection=InjectionLog())
             t = threading.Thread(target=self._hint_worker,
-                                 args=(draft, message, worker_ctx),
+                                 args=(draft, message, worker_ctx, label),
                                  name="tc-hint", daemon=True)
             self._hint_job = t
         t.start()
 
-    def _hint_worker(self, draft: str, message: str, ctx: Context) -> None:
+    def _hint_worker(self, draft: str, message: str, ctx: Context,
+                     label: str = "") -> None:
         report = Report(stage="hint", user=ctx.user, mode=ctx.mode)
         try:
-            self._produce_hint_draft(draft, ctx, message, report)
+            self._produce_hint_draft(draft, ctx, message, report, label)
         except Exception as e:
             self._log("hint_failed", {"error": str(e)})
             report.status = STATUS_FAILED
@@ -695,7 +703,8 @@ class Orchestrator:
                       report: Report | None = None):
         """兼容入口：从记忆判定结果里取草稿，再走正式流程。"""
         draft = str(getattr(fact, "hint_for_partner", "") or "").strip()
-        return self._produce_hint_draft(draft, ctx, message, report)
+        label = str(getattr(fact, "hint_label", "") or "").strip()
+        return self._produce_hint_draft(draft, ctx, message, report, label)
 
     def _shared_context(self, ctx: Context, message: str,
                         limit: int = 12) -> list[str]:
@@ -730,7 +739,8 @@ class Orchestrator:
             return []
 
     def _rewrite_hint(self, topic: str, raw: str, ctx,
-                       shared: list[str] | None = None) -> str:
+                       shared: list[str] | None = None,
+                       label: str = ""):
         """草稿没过审稿时，让**专门的改写器**重写一遍。
 
         为什么要有这一层：
@@ -742,16 +752,17 @@ class Orchestrator:
         """
         writer = self.hint_writer
         if writer is None:
-            return ""
+            return None
         try:
-            d = writer.write(topic=topic, raw=raw, shared=shared, ctx=ctx)
+            return writer.write(topic=topic, raw=raw, label=label,
+                                shared=shared, ctx=ctx)
         except Exception as e:
             self._log("hint_rewrite", {"error": str(e)})
-            return ""
-        return d.text if d.ok else ""
+            return None
 
     def _produce_hint_draft(self, draft: str, ctx: Context, message: str,
-                            report: Report | None = None):
+                            report: Report | None = None,
+                            label: str = ""):
         """把「与对方有关、对方不知道会吃亏」的事变成一条提示。
 
         四道关，任何一道不过这条提示就不存在：
@@ -772,6 +783,14 @@ class Orchestrator:
         """
         if report is None:
             report = Report(stage="hint")
+        # 「抱怨对方」这一类**不传递**——它是告状，不是提醒。
+        # 这一档由**代码**拦下，不靠模型自觉。
+        if label == LABEL_BLAMES_PARTNER:
+            report.route(TARGET_HINT, scope=f"p_{'B' if ctx.user == 'A' else 'A'}",
+                         status=ROUTE_DROPPED,
+                         reason="这一类是「对另一半的抱怨」，按红线不传递")
+            self._log("hint_blocked", {"user": ctx.user, "label": label})
+            return None
         if not draft:
             return None
         raw = draft
@@ -794,25 +813,74 @@ class Orchestrator:
         text = raw
         # 共同记忆：判「陪我陪」指什么、以及提示能不能挂在对方已知的事上。
         shared = self._shared_context(ctx, message)
-        crit = self.critic.critique_hint(raw=message, hint=text,
-                                          shared=shared, ctx=ctx)
-        if crit.ok and not crit.passes and crit.blocking:
-            self._log("hint_rejected", {"user": ctx.user,
-                                        "issues": len(crit.blocking)})
-            text = self._rewrite_hint(raw, message, ctx, shared)
-            if not text:
+
+        # ---- 缺类别：先让改写器把类别也定了 ----
+        #
+        # 为什么不让它直接过：
+        #     类别决定对方那边的 AI 怎么用它，也决定「能不能传」。
+        #     没有类别的提示到了对面是无从处理的。
+        #     而实测提取器确实会「写了内容却漏填类别」
+        #     （矩阵 S11：好消息那条就是这么丢的）。
+        #     所以缺类别不是「这条不要」，是「这条还没分类」。
+        if not label:
+            d = self._rewrite_hint(raw, message, ctx, shared, "")
+            if d is None or not d.ok or not d.text:
                 report.route(TARGET_HINT, scope=to_scope, status=ROUTE_DROPPED,
-                             reason="审稿未通过，且改写不出来：" + (crit.summary or ""))
+                             reason="没有类别，改写器也写不出来")
+                return None
+            text = d.text
+            label = d.label or ""
+            if not label:
+                report.route(TARGET_HINT, scope=to_scope, status=ROUTE_DROPPED,
+                             reason="改写器也没给出类别，不传递")
                 return None
             crit = self.critic.critique_hint(raw=message, hint=text,
-                                              shared=shared, ctx=ctx)
+                                              label=label, shared=shared,
+                                              ctx=ctx)
             if crit.ok and not crit.passes and crit.blocking:
                 report.route(TARGET_HINT, scope=to_scope, status=ROUTE_DROPPED,
                              reason="审稿未通过：" + (crit.summary or ""))
                 return None
+        else:
+            crit = self.critic.critique_hint(raw=message, hint=text,
+                                              label=label, shared=shared,
+                                              ctx=ctx)
+            if crit.ok and not crit.passes and crit.blocking:
+                self._log("hint_rejected", {"user": ctx.user,
+                                            "issues": len(crit.blocking)})
+                d = self._rewrite_hint(raw, message, ctx, shared, label)
+                if d is None or not d.ok or not d.text:
+                    report.route(TARGET_HINT, scope=to_scope,
+                                 status=ROUTE_DROPPED,
+                                 reason="审稿未通过，且改写不出来："
+                                        + (crit.summary or ""))
+                    return None
+                text = d.text
+                label = d.label or label
+                crit = self.critic.critique_hint(raw=message, hint=text,
+                                                  label=label, shared=shared,
+                                                  ctx=ctx)
+                if crit.ok and not crit.passes and crit.blocking:
+                    report.route(TARGET_HINT, scope=to_scope, status=ROUTE_DROPPED,
+                                 reason="审稿未通过：" + (crit.summary or ""))
+                    return None
+
+        # 标签也要跟着过通道：B 那边 AI 靠它分辨这是哪一类的事。
+        # 写出来的标签如果不在表里（模型乱填），按「不传」处理——
+        # 宁可少一条，也不要一个来路不明的类型进对方的上下文。
+        if label and label not in ALL_LABELS:
+            report.route(TARGET_HINT, scope=to_scope, status=ROUTE_DROPPED,
+                         reason=f"类别「{label}」不在表里，不传递")
+            self._log("hint_blocked", {"user": ctx.user, "label": label})
+            return None
+        out_label = label if label in ALL_LABELS else LABEL_NONE
+        if out_label and not may_transmit(out_label):
+            report.route(TARGET_HINT, scope=to_scope, status=ROUTE_DROPPED,
+                         reason=f"标签「{label_name(out_label)}」不允许传递")
+            return None
 
         hint = Hint(text=text, to_scope=to_scope, from_scope=f"p_{ctx.user}",
-                    note=crit.summary or "")
+                    label=out_label, basis="", note=crit.summary or "")
 
         # ---- 3. 观察模式 ----
         if (self.observe_store is not None

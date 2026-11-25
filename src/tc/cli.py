@@ -581,7 +581,8 @@ class Repl:
         self._say("我发出去的提示（对方看不到这些内容）：")
         for h in hints:
             mark = {"ready": "待用", "used": "已用"}.get(h.status, h.status)
-            self._say(f"  [{mark}] {h.text}")
+            tag = getattr(h, "label_name", "") or "未分类"
+            self._say(f"  [{mark}·{tag}] {h.text}")
             self._say(f"      {h.created_at[:16]} · 给 {h.to_scope[-1]} · id={h.id}")
         self._say("撤掉一条：/hints rm <id>")
         return 0

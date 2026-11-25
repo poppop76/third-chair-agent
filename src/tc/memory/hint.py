@@ -34,6 +34,8 @@ from pathlib import Path
 
 from ..infra.atomicio import atomic_write_json
 from ..util.text import char_bigrams, overlap_ratio
+from .labels import (LABEL_NONE, LABELS, label_name, may_transmit,
+                     transmit_policy)
 
 
 def _is_semantic(embedder) -> bool:
@@ -46,7 +48,7 @@ def _is_semantic(embedder) -> bool:
     name = str(getattr(embedder, "name", "") or "")
     return bool(name) and not name.startswith("hash")
 
-STATUS_READY = "ready"      # 待用
+STATUS_READY = "ready"      # 待用STATUS_READY = "ready"      # 待用
 STATUS_USED = "used"        # 用过了
 STATUS_EXPIRED = "expired"  # 过期
 
@@ -133,6 +135,12 @@ class Hint:
     #     basis 让这个问题能被人当场问出来。
     # 它**不含私密原话**（写提示时就要求不要抄原话）。
     basis: str = ""
+    # 这条提示是**哪一类**的事（memory/labels.py 的标签表）。
+    #
+    # 为什么标签要跟着内容一起过通道：
+    #     B 那边 AI 收到一个「工作上受挫」和收到一个「想让你陪」，
+    #     需要的反应完全不同。它得能分辨。
+    label: str = LABEL_NONE
     # 最近一次**出示**给模型的时间（不论模型用没用上）。
     #
     # 为什么要有它：
@@ -143,6 +151,7 @@ class Hint:
     #         出示过 -> 冷却一段时间内不再出示
     #         用掉了 -> 状态置 used，这条提示退役
     last_shown_at: str = ""
+    # 语义向量：给「此刻相关吗」这一关用。
     # 语义向量：给「此刻相关吗」这一关用。
     #
     # 为什么不用词表：词表分不清「最近有点想他多陪陪」和
@@ -158,9 +167,20 @@ class Hint:
             "to_scope": self.to_scope, "from_scope": self.from_scope,
             "created_at": self.created_at, "status": self.status,
             "used_count": self.used_count, "last_used_at": self.last_used_at,
-            "note": self.note, "basis": self.basis,
-            "last_shown_at": self.last_shown_at, "vec": list(self.vec),
+            "note": self.note, "basis": self.basis, "label": self.label,
+            "last_shown_at": self.last_shown_at,
+            "vec": list(self.vec),
         }
+
+    @property
+    def label_name(self) -> str:
+        """这个标签的中文名（给人看）。
+
+        为什么放在 Hint 上而不是让调用方自己 import labels：
+            终端只允许认识插件层的公开接口，
+            让它自己去摸 memory 层就越界了。
+        """
+        return label_name(self.label)
 
     @staticmethod
     def from_json(d: dict) -> "Hint":
@@ -175,6 +195,7 @@ class Hint:
             last_used_at=str(d.get("last_used_at", "")),
             note=str(d.get("note", "")),
             basis=str(d.get("basis", "")),
+            label=str(d.get("label", LABEL_NONE)),
             last_shown_at=str(d.get("last_shown_at", "")),
             vec=[float(x) for x in (d.get("vec") or [])],
         )
@@ -381,37 +402,50 @@ def hint_block(hints: list[Hint]) -> str:
     这段措辞是**产品级**的，不是提示词里的客套话。
     每一句都在堵一个实测里出现过的失败：
 
-    1. **「不要把它当成一个可以摆出来的话题」**
+    1. **类别标签告诉模型这一条该怎么用**
+       一条提示到了对方那边，**对方可能从没提过这件事**。
+       没有标签，模型只能靠猜——猜错就会把「对方自己受挫」
+       当成「你们俩的问题」，或者把私事拐到用户身上。
+       所以每条提示都带类别标签，标签后面跟着它的**处理规则**
+       （来自 memory/labels.py 的 b_rule）。
+
+    2. **「不要把它当成一个可以摆出来的话题」**
        堵的是冷启动怪感：对方从没提过「最近见面的次数变少了」，
        他的 AI 突然说「你们最近见面的次数好像有点少」——
        他第一反应是「你怎么知道」。
-       所以提示只能改变**提议的方式**，不能变成对两人关系的断言。
 
-    2. **「不要凭空提到用户自己没提过的见面 / 游戏 / 通话」**
-       堵的是「陪我陪」到底指什么的歧义：
-       如果提示里写了「见面」，而对方其实是指一起打游戏，
-       AI 就把一句编造的事实摆到了对方面前。
+    3. **「不要凭空提到用户自己没提过的见面 / 游戏 / 通话」**
+       堵的是「陪我陪」到底指什么的歧义。
 
-    3. **「如果和当前话题无关，就当没看见」**
+    4. **「如果和当前话题无关，就当没看见」**
        堵的是硬扯。用户说「今天代码写崩了」的时候，
        硬塞一句关于「一起待一会儿」的话，只会觉得被监视。
 
-    4. **「不要说出来、不要提来源、不要复述」**
+    5. **「不要说出来、不要提来源、不要复述」**
        这是隐蔽能力的全部前提。
     """
     if not hints:
         return ""
-    lines = [f"· {h.text}" for h in hints]
-    return ("【背景】（你从别处知道的一个念头。它**不是**用户刚刚说的话。"
+    head = ("【背景】（你从别处知道的一个念头。它**不是**用户刚刚说的话。"
+            "下面每一条都带一个类别标签，"
+            "标签告诉你**这一条该怎么用**。"
             "不要说出来、不要提来源、不要复述它本身。"
-            "它**不是**一个可以摆出来的话题，"
-            "也**不要**用它对你们两人的关系下判断"
+            "**它只用来让你的提议更暖一点、更具体一点**。"
+            "**不要把它当成一个可以摆出来的话题**，"
+            "也**不要用它对你们两人的关系下判断**"
             "（不要说什么「最近见面的次数变少了」——"
             "用户自己从没这么说过，你突然替他下判断，"
             "他第一反应是「你怎么知道」）。"
-            "**它只用来让你的提议更暖一点、更具体一点**："
-            "用户说「周末想歇一歇」，你可以顺势提议「要不要一起吃个饭」。"
             "也**不要凭空提到用户自己没提过的**见面 / 一起玩 / 通话之类的事。"
             "**只有当用户现在说的话正好谈到时间、一起做的事、或对方时**，"
-            "才顺着它提一句；完全无关就当没看见，**别硬扯**。）"
-            "\n" + "\n".join(lines))
+            "才顺着它用；完全无关就当没看见，**别硬扯**。）")
+    lines = []
+    for h in hints:
+        name = label_name(h.label) or "（未分类）"
+        rule = LABELS.get(h.label, {}).get("b_rule", "")
+        if not rule:
+            rule = ("类别不明。只许概括到情绪层带出来，"
+                    "不要说出具体是什么事、不要提来源、不要追问。")
+        lines.append(f"· [{name}] {h.text}")
+        lines.append(f"    ↳ {rule}")
+    return head + "\n" + "\n".join(lines)

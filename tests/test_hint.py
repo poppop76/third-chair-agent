@@ -34,8 +34,15 @@ from tc.plugin.storage import InMemoryStorage
 class _Fact:
     """假的记忆判定结果。"""
 
-    def __init__(self, hint: str = ""):
+    def __init__(self, hint: str = "", label: str = ""):
         self.hint_for_partner = hint
+        # 默认给一个类别（「想让对方陪」是最常见的一类）。
+        # 不给的话会走「缺类别 -> 改写器补定类别」那条路，
+        # 那条路由单独的用例守着。
+        if not label:
+            from tc.memory.labels import LABEL_NEEDS_COMPANION
+            label = LABEL_NEEDS_COMPANION
+        self.hint_label = label
         self.topic = []
         self.impression = ""
         self.impression_key = ""
@@ -57,24 +64,28 @@ class _StubWriter:
     这里只测**编排层在改写结果面前的行为**。
     """
 
-    def __init__(self, text: str = "", ok: bool = True):
+    def __init__(self, text: str = "", ok: bool = True, label: str = ""):
         self.text = text
         self.ok = ok
+        self.label = label
         self.calls: list[dict] = []
 
-    def write(self, *, topic: str, raw: str, shared=None, ctx=None):
-        self.calls.append({"topic": topic, "raw": raw,
+    def write(self, *, topic: str, raw: str, label: str = "",
+              shared=None, ctx=None):
+        self.calls.append({"topic": topic, "raw": raw, "label": label,
                            "shared": list(shared or [])})
         if not self.ok:
-            return _Draft("", False, "写不出来")
-        return _Draft(self.text, True, "")
+            return _Draft("", False, "写不出来", "")
+        return _Draft(self.text, True, "", label or self.label)
 
 
 class _Draft:
-    def __init__(self, text: str = "", ok: bool = False, reason: str = ""):
+    def __init__(self, text: str = "", ok: bool = False, reason: str = "",
+                 label: str = ""):
         self.text = text
         self.ok = ok
         self.reason = reason
+        self.label = label
 
 
 class _SeqCritic:
@@ -534,12 +545,15 @@ class TestOffTopic(unittest.TestCase):
     def test_critique_system_forbids_private_affairs(self):
         from tc.agent.critic import HINT_CRITIQUE_SYSTEM
         self.assertIn("off_topic", HINT_CRITIQUE_SYSTEM)
-        self.assertIn("他们俩之间", HINT_CRITIQUE_SYSTEM)
+        self.assertIn("标签", HINT_CRITIQUE_SYSTEM)
+        self.assertIn("只能留状态", HINT_CRITIQUE_SYSTEM)
 
     def test_writer_prompt_forbids_private_affairs(self):
-        from tc.agent.hint_writer import HINT_SYSTEM
-        self.assertIn("只讲", HINT_SYSTEM)
-        self.assertIn("他们俩之间", HINT_SYSTEM)
+        from tc.agent.hint_writer import _LABEL_RULES
+        from tc.memory.labels import LABEL_SELF_SETBACK
+        rule = _LABEL_RULES[LABEL_SELF_SETBACK]
+        self.assertIn("只写状态", rule)
+        self.assertIn("不许出现", rule)
 
     def test_block_forbids_bring_up_private_topics(self):
         """提示块也要说清楚：不要把提示里的私事拐到用户身上。"""
@@ -604,6 +618,135 @@ class TestHintCritiqueKinds(unittest.TestCase):
         from tc.agent.critic import Critic
         sig = inspect.signature(Critic.critique_hint)
         self.assertIn("shared", sig.parameters)
+
+
+class TestLabels(unittest.TestCase):
+    """标签体系：标签是**处理指令**，也是**能不能传**的判据。"""
+
+    def test_policies(self):
+        from tc.memory.labels import (LABEL_ABOUT_US, LABEL_BLAMES_PARTNER,
+                                     LABEL_JOY, LABEL_NEEDS_COMPANION,
+                                     LABEL_SELF_SETBACK, TRANSMIT_DEGRADED,
+                                     TRANSMIT_FULL, TRANSMIT_NONE,
+                                     transmit_policy)
+        self.assertEqual(transmit_policy(LABEL_NEEDS_COMPANION), TRANSMIT_FULL)
+        self.assertEqual(transmit_policy(LABEL_ABOUT_US), TRANSMIT_FULL)
+        self.assertEqual(transmit_policy(LABEL_JOY), TRANSMIT_FULL)
+        self.assertEqual(transmit_policy(LABEL_SELF_SETBACK), TRANSMIT_DEGRADED)
+        self.assertEqual(transmit_policy(LABEL_BLAMES_PARTNER), TRANSMIT_NONE)
+
+    def test_may_transmit(self):
+        from tc.memory.labels import (LABEL_BLAMES_PARTNER, LABEL_JOY,
+                                     LABEL_SELF_SETBACK, may_transmit)
+        self.assertFalse(may_transmit(LABEL_BLAMES_PARTNER))
+        self.assertTrue(may_transmit(LABEL_SELF_SETBACK))
+        self.assertTrue(may_transmit(LABEL_JOY))
+
+    def test_block_shows_the_label_name(self):
+        from tc.memory.labels import LABEL_NEEDS_COMPANION
+        block = hint_block([Hint(text="最近有点想跟你多待一会儿",
+                                  label=LABEL_NEEDS_COMPANION)])
+        self.assertIn("想让对方陪", block)
+
+    def test_block_shows_the_degraded_rule(self):
+        """降级传递：B 那边**不知道**具体是什么事。"""
+        from tc.memory.labels import LABEL_SELF_SETBACK
+        block = hint_block([Hint(text="最近有点不太顺心",
+                                  label=LABEL_SELF_SETBACK)])
+        self.assertIn("不知道", block)
+        self.assertIn("不要说具体的事", block)
+
+    def test_label_reaches_the_hint(self):
+        chair = _chair()
+        self.addCleanup(chair.close)
+        from tc.memory.labels import LABEL_JOY
+        orch = chair.orchestrator
+        orch.critic = _StubCritic(_ok_critique())
+        fact = _Fact("今天那事终于办成了")
+        fact.hint_label = LABEL_JOY
+        ctx = chair.context(user="A", mode="private")
+        out = orch._produce_hint(fact, ctx, "今天那事终于办成了", Report())
+        self.assertIsNotNone(out)
+        self.assertEqual(out.label, LABEL_JOY)
+
+    def test_blames_partner_is_blocked_by_code(self):
+        """「抱怨对方」是红线：由**代码**拦下，不靠模型自觉。"""
+        chair = _chair()
+        self.addCleanup(chair.close)
+        from tc.memory.labels import LABEL_BLAMES_PARTNER
+        orch = chair.orchestrator
+        orch.critic = _StubCritic(_ok_critique())
+        fact = _Fact("他都不理我")
+        fact.hint_label = LABEL_BLAMES_PARTNER
+        ctx = chair.context(user="A", mode="private")
+        report = Report(stage="hint")
+        out = orch._produce_hint(fact, ctx, "他都不理我", report)
+        self.assertIsNone(out)
+        self.assertTrue(report.has(TARGET_HINT, ROUTE_DROPPED))
+        self.assertEqual(chair.list_hints(), [])
+
+    def test_unknown_label_is_not_delivered(self):
+        """来路不明的类别不进对方的上下文。"""
+        chair = _chair()
+        self.addCleanup(chair.close)
+        orch = chair.orchestrator
+        orch.critic = _StubCritic(_ok_critique())
+        fact = _Fact("随便一句")
+        fact.hint_label = "something_else"
+        ctx = chair.context(user="A", mode="private")
+        report = Report(stage="hint")
+        out = orch._produce_hint(fact, ctx, "随便一句", report)
+        self.assertIsNone(out)
+        self.assertTrue(report.has(TARGET_HINT, ROUTE_DROPPED))
+
+    def test_label_survives_the_background_job(self):
+        """标签要跟着走进后台任务（v4.14 修的一个真 bug）。"""
+        chair = _chair()
+        self.addCleanup(chair.close)
+        from tc.memory.labels import LABEL_JOY
+        orch = chair.orchestrator
+        orch.critic = _StubCritic(_ok_critique())
+        fact = _Fact("今天那事终于办成了")
+        fact.hint_label = LABEL_JOY
+        ctx = chair.context(user="A", mode="private")
+        orch._start_hint_job(fact, ctx, "今天那事终于办成了")
+        self.assertTrue(orch.wait_for_hints(timeout=5.0))
+        hs = chair.list_hints()
+        self.assertEqual(len(hs), 1)
+        self.assertEqual(hs[0].label, LABEL_JOY)
+
+
+class TestMissingLabel(unittest.TestCase):
+    """提取器「写了内容却漏填类别」时，提示不能白丢。"""
+
+    def setUp(self):
+        self.chair = _chair()
+        self.addCleanup(self.chair.close)
+        self.orch = self.chair.orchestrator
+
+    def test_writer_fills_the_missing_label(self):
+        from tc.memory.labels import LABEL_JOY
+        self.orch.critic = _StubCritic(_ok_critique())
+        self.orch.hint_writer = _StubWriter("最近有点不太顺心",
+                                            label=LABEL_JOY)
+        fact = _Fact("今天那事终于办成了")
+        fact.hint_label = ""          # 提取器漏填了类别
+        ctx = self.chair.context(user="A", mode="private")
+        out = self.orch._produce_hint(fact, ctx, "今天那事终于办成了",
+                                       Report())
+        self.assertIsNotNone(out)
+        self.assertEqual(out.label, LABEL_JOY)
+
+    def test_no_label_anywhere_means_not_delivered(self):
+        self.orch.critic = _StubCritic(_ok_critique())
+        self.orch.hint_writer = _StubWriter("随便一句", label="")
+        fact = _Fact("今天那事终于办成了")
+        fact.hint_label = ""
+        ctx = self.chair.context(user="A", mode="private")
+        report = Report(stage="hint")
+        out = self.orch._produce_hint(fact, ctx, "今天那事终于办成了", report)
+        self.assertIsNone(out)
+        self.assertTrue(report.has(TARGET_HINT, ROUTE_DROPPED))
 
 
 class TestReportStructure(unittest.TestCase):

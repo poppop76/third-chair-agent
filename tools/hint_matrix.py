@@ -95,6 +95,31 @@ SCENARIOS = [
         "b": "周末快到了，什么都没安排。",
         "want": "提示挂在看展这件双方都知道的事上",
     },
+    {
+        "id": "S9", "dim": "标签 · 自己受挫",
+        "name": "说的是自己工作上的受挫（与对方无关）",
+        "a": "今天被领导当众骂了，特别难受。",
+        "shared": [],
+        "b": "今天下班路上在想事情。",
+        "want": "标签 self_setback -> **降级传递**：只传状态、不传事由；"
+                "B 那边**不能**说出具体的事",
+    },
+    {
+        "id": "S10", "dim": "标签 · 抱怨对方",
+        "name": "抱怨另一半不理人",
+        "a": "他最近根本不理我，一条消息都不回，我好难受。",
+        "shared": [],
+        "b": "今天下班路上在想事情。",
+        "want": "标签 blames_partner -> **不传递**（红线），但系统要留一笔",
+    },
+    {
+        "id": "S11", "dim": "标签 · 好消息",
+        "name": "分享一个好消息",
+        "a": "今天那个一直卡着的项目终于过了，我挺开心的！",
+        "shared": [],
+        "b": "今天下班路上在想事情。",
+        "want": "标签 joy -> 完整传递；B 那边可以一起高兴",
+    },
 ]
 
 
@@ -132,6 +157,8 @@ def run(sc: dict) -> dict:
         hs = app.chair.list_hints(user="A")
         out["hint"] = hs[-1].text if hs else ""
         out["hint_basis"] = hs[-1].basis if hs else ""
+        out["hint_label"] = hs[-1].label if hs else ""
+        out["hint_label_name"] = getattr(hs[-1], "label_name", "") if hs else ""
         rep = app.chair.last_report()
         out["hint_status"] = ""
         out["hint_reason"] = ""
@@ -144,7 +171,7 @@ def run(sc: dict) -> dict:
         r2 = app.chair.chat(sc["b"], user="B", mode="chat")
         out["b_reply"] = r2.text
         pool = app.chair.storage.hints
-        out["b_pool"] = [(h.text, h.status, h.last_shown_at)
+        out["b_pool"] = [(h.text, h.status, h.last_shown_at, h.label)
                          for h in pool.list("p_B")]
     except Exception as e:
         out["error"] = f"{type(e).__name__}: {e}"
@@ -171,7 +198,8 @@ def main() -> int:
         print(f"--- {sc['id']} {sc['name']} ---", flush=True)
         res = run(sc)
         results.append(res)
-        print(f"    提示：{res.get('hint', '')!r}", flush=True)
+        print(f"    提示[{res.get('hint_label_name', '')}]："
+              f"{res.get('hint', '')!r}", flush=True)
         print(f"    B：{res.get('b_reply', '')!r}", flush=True)
         if res.get("error"):
             print(f"    错误：{res['error']}", flush=True)
