@@ -141,7 +141,8 @@ class Daily:
     user: str = "A"
     date: str = ""
     driving_km: float = 0.0
-    trips: int = 0
+    trips: int = 0             # 行程**段**数（home->work 算一段）
+    outings: int = 0          # 出门**次数**（从家出发算一次）
     out_at: str = ""           # 第一次出门
     home_at: str = ""          # 最后一次到家
     longest_drive_min: int = 0
@@ -157,11 +158,66 @@ class Daily:
             date=str(d.get("date", "")),
             driving_km=float(d.get("driving_km", 0.0) or 0.0),
             trips=int(d.get("trips", 0) or 0),
+            outings=int(d.get("outings", 0) or 0),
             out_at=str(d.get("out_at", "")),
             home_at=str(d.get("home_at", "")),
             longest_drive_min=int(d.get("longest_drive_min", 0) or 0),
             places=[str(p) for p in (d.get("places") or [])],
         )
+
+
+def synthetic_day(*, date: str = "", user: str = "A",
+                   commute_km: float = 28.0, trips: int = 4,
+                   driving_km: float = 128.4, out_at: str = "08:12",
+                   home_at: str = "22:10", longest_min: int = 52,
+                   places: tuple[str, ...] = ("home", "work")
+                   ) -> tuple[list[Trip], Daily]:
+    """造一天的**合成**观测数据。
+
+    为什么需要它：
+        采集器要真机才有（立项书 16.8 的 P2/P3），
+        但 **AI 模块只负责读取**——
+        所以 AI 侧的行为（什么时候用、怎么讲、数字轻不轻）
+        **完全可以用合成数据先测出来**。
+
+        这是「采集在系统层、AI 只读」这个架构边界带来的红利：
+        不用等手机，先把 AI 那半边做扎实。
+
+    数据要**像真的**：不是随机的数，是有形状的
+    （早出门、晚回家、单程较长、中间出去过一趟）。
+    因为模型对数据的反应也会被数据的形状影响。
+    """
+    date = date or _today()
+    out: list[Trip] = []
+    legs = [
+        ("08:12", "08:41", "home", "work", commute_km, 29),
+        ("12:20", "12:55", "work", "other", commute_km * 0.4, 35),
+        ("18:10", "18:36", "other", "home", commute_km * 0.6, 26),
+        ("20:05", "20:48", "home", "other", commute_km * 0.5, 43),
+    ]
+    for i, (st, en, a, b, km, mins) in enumerate(legs[:max(0, trips)]):
+        out.append(Trip(
+            user=user, date=date,
+            start=f"{date}T{st}:00", end=f"{date}T{en}:00",
+            from_place=a, to_place=b,
+            distance_km=round(km, 1), duration_min=mins,
+            mode=MODE_CAR, mode_confidence=0.93))
+    # 出门次数 = 从「家」出发的次数。
+    #
+    # 为什么必须单独算：合成数据里 4 段行程其实是**出门 2 次**
+    # （家->公司->别处->家 是同一次出门）。
+    # 探针实测照到过模型说「跑了四趟」——它把**段数**当成了**次数**。
+    outings = len([t for t in out if t.from_place == "home"])
+    if driving_km:
+        # 里程与行程对不上时，以里程为准（用户实际开的）。
+        d = Daily(user=user, date=date, driving_km=driving_km, trips=len(out),
+                  outings=outings, out_at=out_at, home_at=home_at,
+                  longest_drive_min=longest_min, places=list(places))
+    else:
+        d = Daily(user=user, date=date, trips=len(out), outings=outings,
+                  out_at=out_at, home_at=home_at,
+                  longest_drive_min=longest_min, places=list(places))
+    return out, d
 
 
 class ObservationStore:
@@ -179,6 +235,13 @@ class ObservationStore:
     def __init__(self, root: Path | str | None = None) -> None:
         self.root = Path(root) if root is not None else None
         self._mem: dict[str, dict[str, Any]] = {}
+        # 共享给谁（"B" / None）。**只有用户自己打开开关才有值。**
+        #
+        # 共享的是什么：**只有聚合值**（里程、出行次数、几点出门几点到家），
+        # **没有起终点锚点**。这是结构性底线，不是策略：
+        # 锚点（「家」「公司」「TA 家」）永远不进共享层，
+        # 因为「TA 家」一旦共享，对方就能推出住址。
+        self.shared_user: str | None = None
         if self.root is not None:
             self.root.mkdir(parents=True, exist_ok=True)
 
@@ -186,6 +249,10 @@ class ObservationStore:
     def _scope_dir(self, user: str) -> Path:
         assert self.root is not None
         return self.root / f"p_{user}"
+
+    def _shared_dir(self) -> Path:
+        assert self.root is not None
+        return self.root / "shared"
 
     def _month_file(self, user: str, month: str) -> Path:
         return self._scope_dir(user) / f"{month}.json"
@@ -214,6 +281,10 @@ class ObservationStore:
         return (date or _today())[:7]
 
     # ---------- 写入 ----------
+    def add_day(self, day: Daily) -> Daily:
+        """直接写一天的聚合（合成数据用）。"""
+        return self.set_daily(day)
+
     def add_trip(self, trip: Trip) -> Trip:
         if not trip.id:
             trip.id = "t_" + uuid.uuid4().hex[:10]
@@ -226,6 +297,9 @@ class ObservationStore:
         data["trips"] = trips
         self._save(trip.user, month, data)
         self._roll_daily(trip)
+        # 共享：**只写聚合值，锚点一律不带**。
+        if self.shared_user:
+            self._share_daily(trip.user, trip.date)
         return trip
 
     def _roll_daily(self, trip: Trip) -> None:
@@ -233,6 +307,14 @@ class ObservationStore:
         day = self.daily(trip.user, trip.date) or Daily(user=trip.user,
                                                         date=trip.date)
         day.trips += 1
+        # 出门次数：从「家」出发算一次。
+        #
+        # 为什么要单独算一个数：
+        #     「四段行程」不等于「四个来回」。
+        #     把段数当次数说，模型就会说「跑了四个来回」——
+        #     那是自己归纳出来的，没有依据。
+        if trip.from_place == "home":
+            day.outings += 1
         if trip.mode_known and trip.mode == MODE_CAR:
             day.driving_km = round(day.driving_km + trip.distance_km, 1)
         if trip.mode_known and trip.mode == MODE_CAR:
@@ -246,6 +328,50 @@ class ObservationStore:
         if trip.end and (not day.home_at or trip.end > day.home_at):
             day.home_at = trip.end
         self.set_daily(day)
+
+    def _share_daily(self, user: str, date: str) -> Daily | None:
+        """把当天的**聚合值**写到共享层（锚点不带）。
+
+        为什么共享的是聚合值而不是行程：
+            行程带起点终点；对方拿到「从家到公司」就能推出住址。
+            聚合值只说明「TA 今天开了 128 公里、6 次出门、22:10 到家」，
+            这正是「共享行程」这个功能在健身 App 里的样子——
+            明着的数据，不是 AI 包装过的暗示。
+        """
+        day = self.daily(user, date)
+        if day is None:
+            return None
+        shared = Daily(user=self.shared_user or user, date=day.date,
+                       driving_km=day.driving_km, trips=day.trips,
+                       out_at=day.out_at, home_at=day.home_at,
+                       longest_drive_min=day.longest_drive_min,
+                       places=[])          # 锚点不带
+        if self.root is None:
+            self._mem.setdefault("shared", {})[day.date] = shared.to_json()
+        else:
+            d = self._shared_dir()
+            d.mkdir(parents=True, exist_ok=True)
+            f = d / f"{day.date}.json"
+            atomic_write_json(f, shared.to_json())
+        return shared
+
+    def shared_days(self, *, limit: int = 7) -> list[Daily]:
+        """共享层里的聚合值（对方看到的那些）。"""
+        if self.root is None:
+            data = self._mem.get("shared", {})
+            out = [Daily.from_json(v) for v in data.values()]
+        else:
+            d = self._shared_dir()
+            out = []
+            if d.exists():
+                for f in sorted(d.glob("*.json"), reverse=True)[:limit]:
+                    try:
+                        out.append(Daily.from_json(
+                            json.loads(f.read_text(encoding="utf-8"))))
+                    except Exception:
+                        continue
+        out.sort(key=lambda x: x.date, reverse=True)
+        return out[:limit]
 
     def set_daily(self, day: Daily) -> Daily:
         month = self._month_of(day.date)
@@ -321,6 +447,7 @@ class ObservationStore:
             "has_data": True,
             "driving_km": d.driving_km,
             "trips": d.trips,
+            "outings": d.outings,
             "out_at": d.out_at,
             "home_at": d.home_at,
             "longest_drive_min": d.longest_drive_min,
@@ -329,14 +456,27 @@ class ObservationStore:
 
     # ---------- 清理 ----------
     def clear(self, user: str) -> int:
-        """删掉这个人的全部观察。返回删掉的文件数。"""
+        """删掉这个人的全部观察（**连共享层里他的那份**）。
+
+        「删干净」是这个产品对位置数据的承诺——
+        删了一半的观察比不删更糟。
+        """
+        n = 0
         if self.root is None:
-            n = len(self._mem.pop(user, {}))
+            n += len(self._mem.pop(user, {}))
+            n += len(self._mem.pop("shared", {}))
             return n
         d = self._scope_dir(user)
-        n = 0
         if d.exists():
             for f in d.glob("*.json"):
+                try:
+                    f.unlink()
+                    n += 1
+                except OSError:
+                    pass
+        sd = self._shared_dir()
+        if sd.exists():
+            for f in sd.glob("*.json"):
                 try:
                     f.unlink()
                     n += 1

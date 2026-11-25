@@ -220,6 +220,9 @@ class ThirdChair:
         # 所以插件层不强制它们存在。
         self.hints = getattr(self.storage, "hints", None)
         self.hint_channel = getattr(self.storage, "hint_channel", None)
+        # 没有 state_dir 的宿主（内存后端）也要能记住这个开关，
+        # 所以内存态自己留一份。
+        self._device_share_mem: dict = {}
         self.observe_store = getattr(self.storage, "observe_store", None)
         # 属性名不能和公开方法同名：
         # 否则 __init__ 里的赋值会把方法盖掉（reports() 变成对象）。
@@ -420,6 +423,61 @@ class ThirdChair:
         return False
 
     # ---------- 观察模式（v4.11） ----------
+
+    # ---------- 设备观察的共享开关 ----------
+
+    def device_share(self, user: str | None = None) -> bool:
+        """「我的行程数据让 TA 看到」开没开。
+
+        默认**关**。
+        位置数据的敏感度决定这一项必须是**用户自己按的**，
+        不能由产品替他决定，也不能默认打开。
+        """
+        u = user or self.user
+        data = self._load_device_share()
+        return bool((data.get(u) or {}).get("share", False))
+
+    def set_device_share(self, enabled: bool,
+                         user: str | None = None) -> bool:
+        """开 / 关「让 TA 看到我的行程数据」。
+
+        开了之后共享的是**聚合值**（里程、出行次数、作息），
+        **没有起终点**——那是结构性的底线，不是策略。
+        """
+        u = user or self.user
+        data = self._load_device_share()
+        data[u] = {"share": bool(enabled)}
+        self._save_device_share(data)
+        obs = getattr(self.storage, "observations", None)
+        if obs is not None:
+            obs.shared_user = ("B" if u == "A" else "A") if enabled else None
+        return bool(enabled)
+
+    def _device_share_path(self):
+        from pathlib import Path
+        state_dir = getattr(self.storage, "state_dir", None)
+        if state_dir is None:
+            return None
+        return Path(state_dir) / "device_share.json"
+
+    def _load_device_share(self) -> dict:
+        p = self._device_share_path()
+        if p is None:
+            return dict(self._device_share_mem)
+        if not p.exists():
+            return {}
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+    def _save_device_share(self, data: dict) -> None:
+        p = self._device_share_path()
+        if p is None:
+            self._device_share_mem = dict(data)
+            return
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
     def observe_enabled(self) -> bool:
         store = getattr(self.storage, "observe_store", None)

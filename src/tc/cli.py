@@ -81,7 +81,8 @@ COMMANDS = [
     Command("/observe", "[on|off|approve <id>|discard <id>]",
             "观察模式：先不真的发出去，给人看过再放行"),
     Command("/report", "[<轮数>]", "最近几轮的去向记录与状态"),
-    Command("/device", "[clear]", "AI 从设备上看到了什么（行程/里程/作息）"),
+    Command("/device", "[clear|share on|off]",
+            "AI 从设备上看到了什么；share = 让 TA 看到我的行程数据"),
     Command("/history", "[<轮数>]", "看当前会话的最近几轮对话"),
     Command("/sessions", "", "列出所有会话"),
     Command("/new", "[<名字>]", "新建一个会话（旧的留着，可 /resume 回去）"),
@@ -658,8 +659,19 @@ class Repl:
             n = store.clear(self.app.user)
             self._say(f"删掉了 {n} 份设备观察记录。")
             return 0
+        if arg.startswith("share"):
+            rest = arg[5:].strip().lower()
+            if rest in ("on", "off"):
+                on = self.chair.set_device_share(rest == "on")
+                self._say("已开启：TA 那边能看到你的行程统计（里程、出行次数、作息）。"
+                          if on else
+                          "已关闭：你的行程数据不会出现在 TA 那边。")
+                self._say("（共享的是**统计**，不含起点终点——那永远不出设备。）")
+                return 0
+            self._say("用法：/device share on|off")
+            return 1
         if arg:
-            self._say("用法：/device [clear]")
+            self._say("用法：/device [clear|share on|off]")
             return 1
         self._say(f"AI 从设备上知道的（{self.app.user}）：")
         days = store.days(self.app.user, limit=7)
@@ -678,7 +690,10 @@ class Repl:
             if d.home_at:
                 bits.append(f"到家 {str(d.home_at)[11:16]}")
             self._say(f"  {d.date}  " + (" · ".join(bits) if bits else "—"))
-        self._say("删掉：/device clear")
+        shared = self.chair.device_share()
+        self._say(f"TA 共享给我的行程：{'有' if self.chair.device_share() else '没有'}")
+        self._say("（我让 TA 看到我的行程：" + ("开" if shared else "关") + "）")
+        self._say("删掉：/device clear　开关：/device share on|off")
         return 0
 
     # ---------- 结构化报告 ----------

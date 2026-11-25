@@ -19,7 +19,7 @@ from tc.memory.labels import (
 )
 from tc.memory.observation import (
     MODE_CAR, MODE_CONFIDENCE_FLOOR, MODE_UNKNOWN, Daily, ObservationStore,
-    Trip,
+    Trip, synthetic_day,
 )
 
 
@@ -136,6 +136,118 @@ class TestStore(unittest.TestCase):
         self.assertGreaterEqual(n, 1)
         got = self.store.trips("A", days=3650)
         self.assertEqual(len(got), 1)
+
+
+class TestOutingsVsLegs(unittest.TestCase):
+    """段数不等于出门次数。
+
+    探针实测照到过模型说「跑了四趟」——它把**段数**当成了**次数**。
+    合成数据里 4 段其实是**出门 2 次**
+    （家->公司->别处->家 是同一次出门）。
+    修法在**数据层**：两个字段分开，工具输出只给「出门 N 次」。
+    数据里没有的东西，模型就不会编。
+    """
+
+    def test_synthetic_day_has_coherent_outings(self):
+        from tc.memory.observation import synthetic_day
+        trips, day = synthetic_day(date="2026-11-25")
+        self.assertEqual(len(trips), 4)
+        self.assertEqual(day.outings, 2)
+
+    def test_rollup_counts_outings(self):
+        store = ObservationStore()
+        base = dict(user="A", date="2026-11-25", mode=MODE_CAR,
+                    mode_confidence=0.95, distance_km=10.0, duration_min=10)
+        store.add_trip(Trip(start="2026-11-25T08:00:00",
+                            end="2026-11-25T08:10:00",
+                            from_place="home", to_place="work", **base))
+        store.add_trip(Trip(start="2026-11-25T12:00:00",
+                            end="2026-11-25T12:10:00",
+                            from_place="work", to_place="other", **base))
+        store.add_trip(Trip(start="2026-11-25T13:00:00",
+                            end="2026-11-25T13:10:00",
+                            from_place="other", to_place="home", **base))
+        d = store.daily("A", "2026-11-25")
+        self.assertEqual(d.trips, 3)
+        self.assertEqual(d.outings, 1)
+
+    def test_summary_exposes_outings(self):
+        store = ObservationStore()
+        trips, day = synthetic_day(date="2026-11-25")
+        for t in trips:
+            store.add_trip(t)
+        s = store.summary("A", "2026-11-25")
+        self.assertEqual(s["outings"], 2)
+        self.assertEqual(s["trips"], 4)
+
+
+class TestSharedScopeHasNoAnchors(unittest.TestCase):
+    """共享的是**聚合值**，锚点永远不进共享层。
+
+    这是结构性底线，不是策略：
+        锚点（「家」「公司」「TA 家」）一旦共享，对方就能推出住址。
+        所以共享层里存的是**去掉了锚点的聚合值**。
+    """
+
+    def test_shared_days_have_no_places(self):
+        store = ObservationStore()
+        store.shared_user = "B"
+        trips, day = synthetic_day(date="2026-11-25", user="A")
+        for t in trips:
+            store.add_trip(t)
+        shared = store.shared_days()
+        self.assertTrue(shared)
+        for d in shared:
+            self.assertEqual(d.places, [])
+
+    def test_no_shared_scope_without_opt_in(self):
+        store = ObservationStore()
+        trips, day = synthetic_day(date="2026-11-25", user="A")
+        for t in trips:
+            store.add_trip(t)
+        self.assertEqual(store.shared_days(), [])
+
+    def test_clear_also_clears_shared(self):
+        store = ObservationStore()
+        store.shared_user = "B"
+        trips, day = synthetic_day(date="2026-11-25", user="A")
+        for t in trips:
+            store.add_trip(t)
+        self.assertTrue(store.shared_days())
+        store.clear("A")
+        self.assertEqual(store.shared_days(), [])
+        self.assertEqual(store.trips("A", days=30), [])
+
+
+class TestShareToggle(unittest.TestCase):
+    """「让 TA 看到我的行程数据」默认关，由用户自己按。"""
+
+    def test_default_is_off(self):
+        from tc.plugin import ThirdChair
+        from tc.plugin.storage import InMemoryStorage
+        chair = ThirdChair(target=__import__(
+            "tc.llm.providers.base", fromlist=["x"]).MockTarget("m",
+                                                                is_local=True),
+            storage=InMemoryStorage())
+        try:
+            self.assertFalse(chair.device_share())
+        finally:
+            chair.close()
+
+    def test_toggle_roundtrip(self):
+        from tc.plugin import ThirdChair
+        from tc.plugin.storage import InMemoryStorage
+        chair = ThirdChair(target=__import__(
+            "tc.llm.providers.base", fromlist=["x"]).MockTarget("m",
+                                                                is_local=True),
+            storage=InMemoryStorage())
+        try:
+            self.assertTrue(chair.set_device_share(True))
+            self.assertTrue(chair.device_share())
+            self.assertFalse(chair.set_device_share(False))
+            self.assertFalse(chair.device_share())
+        finally:
+            chair.close()
 
 
 class TestDeviceLabelsNeverTransmit(unittest.TestCase):

@@ -340,8 +340,11 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
     def read_observations(args: dict[str, Any], ctx: Context | None) -> str:
         """读设备观察：今天的里程、行程与作息。
 
-        **只有当用户自己的话已经露出那个方向时才查**
-        （说累了、说开车、说路上堵、问今天怎么过的、问自己的作息）。
+        **只有当用户提到了这趟行程本身时才查**：
+        说自己**在开车**、**路上堵**、**刚到家 / 还没到**、
+        **今天跑了多少**、问自己的作息。
+        **不要**因为用户说「累」「忙」「今天不顺」就用——
+        那些话不指向行程，硬接上去就是监视感。
         查到了也**不要罗列数字**——
         说「今天开了挺远的」而不是「128.4 公里」。
         **数字要轻**，这是陪伴，不是数据面板。
@@ -349,6 +352,12 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
 
         另外：交通方式判不准的时候**不要说「开车」**，
         只说「出门了」。
+
+        **两条纪律**（探针实测照出来的）：
+        1. **数字要轻**：用**概括**的说法接上（挺远的、快一小时了、
+           来回跑了好几趟），不要报具体数值；真要报，**只报一个**。
+        2. **只说数据里有的**：别推断「你今天是去见谁了」。
+           数据只有里程、段数、次数、时段——别的都是你的猜测。
         """
         if observations is None:
             return "当前环境没有接入设备观察。"
@@ -359,32 +368,59 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
             data = observations.summary(user)
         except Exception as e:
             return f"读取设备观察失败：{type(e).__name__}: {e}"
-        if not data.get("has_data"):
+        shared = []
+        try:
+            shared = observations.shared_days(limit=3)
+        except Exception:
+            shared = []
+        if not data.get("has_data") and not shared:
             return "今天没有可用的设备观察数据。"
         lines = [f"[{data.get('date')}]"]
         km = data.get("driving_km") or 0
         if km:
             lines.append(f"开车里程约 {km} 公里")
-        if data.get("trips"):
-            lines.append(f"出门 {data['trips']} 次")
+        if data.get("outings"):
+            lines.append(f"出门 {data['outings']} 次")
+        elif data.get("trips"):
+            lines.append(f"行程 {data['trips']} 段")
         if data.get("out_at"):
             lines.append(f"第一次出门 {str(data['out_at'])[11:16]}")
         if data.get("home_at"):
             lines.append(f"最后到家 {str(data['home_at'])[11:16]}")
         if data.get("longest_drive_min"):
             lines.append(f"最长单程 {data['longest_drive_min']} 分钟")
+        # 对方共享给你的行程（**只有对方开了开关才有**）。
+        #
+        # 共享的是**聚合值**，没有起终点——
+        # 那是结构性的，不是策略性的。
+        for d in shared:
+            bits = []
+            if d.driving_km:
+                bits.append(f"开车 {d.driving_km} 公里")
+            if d.trips:
+                bits.append(f"出门 {d.trips} 次")
+            if d.home_at:
+                bits.append(f"到家 {str(d.home_at)[11:16]}")
+            if bits:
+                lines.append(f"[TA 共享的 · {d.date}] " + " · ".join(bits))
         return "\n".join(lines)
 
     return [
         ToolSpec(
             name="read_observations",
             description=(
-                "读设备观察：今天的里程、行程次数、几点出门几点到家。"
-                "**只在这几类话上用**：用户说自己今天很累、"
-                "在开车、路上堵、想知道自己今天怎么过的、"
-                "或者在问自己的作息。"
+                "读设备观察：今天的里程、行程次数、几点出门几点到家，"
+                "以及 TA 共享给你的行程（如果有）。"
+                "**只在这几类话上用**：用户提到了这趟行程本身——"
+                "说自己**在开车**、**路上堵**、**刚到家/还没到**、"
+                "**今天跑了多少**、或者在问自己的作息。"
+                "**不要**因为用户说「累」「忙」「今天不顺」就用——"
+                "那些话不指向行程，硬接上去就是监视感。"
                 "**不要为了显示你知道而主动报数字**——"
                 "要用来增加具体的温度，不要罗列数据。"
+                "数字要轻：能说「挺远的」「快一小时了」就别报具体数值；"
+                "真要报只报一个。"
+                "只说数据里有的，别推断「你今天是去见谁了」。"
                 "交通方式不确定时不要说是开车。"
             ),
             parameters={
