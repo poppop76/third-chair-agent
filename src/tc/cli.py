@@ -210,8 +210,12 @@ class Repl:
         self._say(f"允许读取：{sorted(chair.context().allowed_scopes)}")
         self._say(f"待说的事 {st.pending_weight:.0f} / 开口门槛 {st.threshold:.0f}"
                   f" · 勿扰至 {st.quiet_until or '无'}")
-        self._say(f"本地模型 {info['local_model']} · 远端 "
-                  f"{info['remote_model'] or '未启用'}")
+        models = []
+        if info.get("remote_model"):
+            models.append(f"远端 {info['remote_model']}")
+        if info.get("local_model"):
+            models.append(f"本地 {info['local_model']}")
+        self._say("模型：" + (" · ".join(models) if models else "没有模型端点"))
         self._say(f"嵌入 {info['embedder']} · 索引目录 {info['index_root']}")
         return 0
 

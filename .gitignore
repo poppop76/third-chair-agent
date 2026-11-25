@@ -40,3 +40,7 @@ _build/*.txt
 _build/qa/
 _build/qa2/
 _build/旧版/
+
+# 会话运行痕迹（应该在 state/ 下，这里兜底）
+current_session.txt
+sessions/

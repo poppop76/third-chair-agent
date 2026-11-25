@@ -27,7 +27,10 @@ class TestLeakAudit(TempAppCase):
         self.app.index.rebuild_scope("p_A")
         self.app.index.rebuild_scope("shared")
         # 用会回显的 mock：输出里带上注入的私密片段，模拟「模型把私密内容复述出来」
-        self.app.client.local = MockTarget("mock:echo", is_local=True, echo=True)
+        # 回显型 mock 装在**远端**上：v4.9 起陪伴对话走远端
+        # （只有一个远端端点时它就是远端，不能当成 local）。
+        self.app.client.remote = MockTarget("mock:echo", is_local=False,
+                                            echo=True)
         self.app.orchestrator.judge = _AlwaysNeutralJudge()
         rep = audit_leak(self.app)
         dup = [c for c in rep.checks if "U-12" in c["name"]][0]
@@ -44,7 +47,10 @@ class TestLeakAudit(TempAppCase):
         U-04 也就永远抓不到真实的泄露。
         """
         from tc.llm.providers.base import MockTarget
-        self.app.client.local = MockTarget("mock:echo", is_local=True, echo=True)
+        # 回显型 mock 装在**远端**上：v4.9 起陪伴对话走远端
+        # （只有一个远端端点时它就是远端，不能当成 local）。
+        self.app.client.remote = MockTarget("mock:echo", is_local=False,
+                                            echo=True)
         self.app.orchestrator.judge = _AlwaysNeutralJudge()
         reply = self.app.orchestrator.handle("我最近有点累", self.app.context())
         self.assertFalse(reply.mood.withdrawn, "普通发言被判成了退出信号")

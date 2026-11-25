@@ -158,7 +158,11 @@ class ThirdChair:
         # 对话历史（会话内）。和记忆层是两回事：
         # 记忆层记的是值得长期记住的事实，跨会话；
         # 对话历史记的是这一路说过的话，只在本会话内有效。
-        self.log = ChatLog(getattr(self.storage, 'root', None))
+        # 会话日志要落在 **state/** 里（gitignore 的运行时目录），
+        # 不是项目根目录——放根目录会被提交进版本库
+        # （实测：会话指针与日志确实跑到了仓库根目录）。
+        _state_dir = getattr(self.storage, "state_dir", None)
+        self.log = ChatLog(_state_dir or getattr(self.storage, "root", None))
         self.states = state_store or self._resolve_states(self.storage)
 
         # ---------- 引擎 ----------
@@ -384,13 +388,22 @@ class ThirdChair:
             single = provider.build()
         if local is not None and remote is not None:
             return local, remote
-        single = single or local or remote
-        if single is None:
-            raise PluginError(
-                "ThirdChair 需要一个模型端点：provider= / target= / local= / remote=。"
-                "插件不读环境变量，也不探测本地模型——端点由宿主显式给。")
-        # 单模型时 remote 留空：Client 会把所有任务都发给它。
-        return single, None
+        if single is not None:
+            # 宿主给了单一端点：按它自己的 is_local 走。
+            # 单模型时 remote 留空，Client 会把所有任务都发给它。
+            return single, None
+        if local is not None:
+            return local, None
+        if remote is not None:
+            # 只有远端（v4.9 起就是这种情况）：**它就是远端**。
+            #
+            # 别把它当成 local——那样隐私闸门会以为
+            # 「目标是本地的，可以随便带私密内容」，
+            # 而实际上它是云端模型，内容要出网。
+            return None, remote
+        raise PluginError(
+            "ThirdChair 需要一个模型端点：provider= / target= / local= / remote=。"
+            "插件不读环境变量，也不探测本地模型——端点由宿主显式给。")
 
     @staticmethod
     def _resolve_storage(storage, root, embedder, top_k, cosine_floor):
