@@ -425,6 +425,42 @@ class ThirdChair:
 
     # ---------- 观察模式（v4.11） ----------
 
+    # ---------- 给前端的数据视图 ----------
+
+    def observation_view(self, user: str | None = None) -> dict:
+        """给前端渲染用的数据视图（**按权限裁剪**）。
+
+        三块：
+            mine          我自己的（完整，含锚点 -> 界面能画地图）
+            shared_with_me 对方共享给我的（**已经是裁剪过的**）
+            my_share      对方能看到我的哪些（按我开的小权限，
+                          外加一份预览，好让用户看清自己共享了什么）
+
+        为什么要有这个接口，而不是让界面自己去读那两份 JSON：
+            界面的需求和模型的需求不一样，而且——
+            **权限关掉的字段不是「不显示」，是「不存在」**。
+            界面拿到一个空壳自己判断显示什么，
+            等于把权限判断分散到每一个界面元素上，迟早漏一个。
+        """
+        obs = getattr(self.storage, "observations", None)
+        u = user or self.user
+        if obs is None:
+            return {}
+        from ..memory.observation import SHARE_FIELDS
+        my_fields = set(self.device_share_fields(u))
+        return {
+            "mine": obs.render_view(u),
+            "shared_with_me": obs.render_view(u, fields=my_fields)
+            if self.device_share(u) else obs.shared_view(),
+            "my_share": {
+                "on": self.device_share(u),
+                "fields": sorted(my_fields),
+                "all_fields": list(SHARE_FIELDS),
+                "view": (obs.render_view(u, fields=my_fields)
+                         if self.device_share(u) else {"days": []}),
+            },
+        }
+
     # ---------- 约会模式 ----------
 
     def start_date_mode(self, *, partner: str | None = None,

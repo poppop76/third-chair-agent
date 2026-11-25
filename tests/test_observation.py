@@ -339,6 +339,98 @@ class TestShareFields(unittest.TestCase):
             self.assertEqual(d.driving_km, 0.0)
 
 
+class TestFrontendView(unittest.TestCase):
+    """给前端的视图：权限关掉的字段不是「不显示」，是「不存在」。"""
+
+    def setUp(self):
+        from tc.llm.providers.base import MockTarget
+        from tc.plugin import ThirdChair
+        from tc.plugin.storage import InMemoryStorage
+        self.chair = ThirdChair(target=MockTarget("m", is_local=True),
+                                storage=InMemoryStorage())
+        self.store = self.chair.storage.observations
+
+    def tearDown(self):
+        self.chair.close()
+
+    def _fill(self):
+        from tc.memory.observation import synthetic_day
+        trips, day = synthetic_day(date="2026-11-25", user="A")
+        for t in trips:
+            self.store.add_trip(t)
+        self.store.add_day(day)
+
+    def test_mine_has_everything(self):
+        self._fill()
+        v = self.chair.observation_view(user="A")
+        d = v["mine"]["days"][0]
+        self.assertIn("driving_km", d)
+        self.assertIn("out_at", d)
+        self.assertIn("longest_stay_min", d)
+        self.assertIn("map", d)
+
+    def test_places_off_means_no_map_at_all(self):
+        """没有锚点就画不出地图——地图段整体不存在，
+        不是「画一条没有地名的线」（那还是有信息）。"""
+        from tc.memory.observation import SHARE_PLACES
+        self.chair.set_device_share(True, user="A")
+        self._fill()
+        v = self.chair.observation_view(user="A")
+        d = v["my_share"]["view"]["days"][0]
+        self.assertNotIn("map", d)
+        self.assertIn("driving_km", d)
+
+    def test_places_on_means_map_is_there(self):
+        from tc.memory.observation import SHARE_PLACES
+        self.chair.set_device_share(True, user="A")
+        self.chair.set_device_share_field(SHARE_PLACES, True, user="A")
+        self._fill()
+        v = self.chair.observation_view(user="A")
+        d = v["my_share"]["view"]["days"][0]
+        self.assertIn("map", d)
+        self.assertTrue(d["map"]["segments"])
+
+    def test_mileage_off_means_no_mileage_in_the_shared_view(self):
+        from tc.memory.observation import SHARE_MILEAGE
+        self.chair.set_device_share(True, user="A")
+        self.chair.set_device_share_field(SHARE_MILEAGE, False, user="A")
+        self._fill()
+        v = self.chair.observation_view(user="A")
+        d = v["my_share"]["view"]["days"][0]
+        self.assertNotIn("driving_km", d)
+        self.assertNotIn("outings", d)
+
+    def test_map_carries_anchors_not_coordinates(self):
+        self._fill()
+        v = self.chair.observation_view(user="A")
+        segs = v["mine"]["days"][0]["map"]["segments"]
+        self.assertTrue(segs)
+        for seg in segs:
+            self.assertIn("from", seg)
+            self.assertIn("to", seg)
+            for bad in ("lat", "lng", "coords", "points"):
+                self.assertNotIn(bad, seg)
+
+    def test_share_off_means_the_other_side_sees_nothing(self):
+        """共享关着 -> 对方什么都看不到（不只是字段被过滤过）。"""
+        self._fill()
+        self.chair.set_device_share(False, user="A")
+        v = self.chair.observation_view(user="A")
+        self.assertEqual(v["my_share"]["view"]["days"], [])
+        self.assertFalse(v["my_share"]["on"])
+
+    def test_share_on_means_the_other_side_sees_something(self):
+        self._fill()
+        self.chair.set_device_share(True, user="A")
+        v = self.chair.observation_view(user="A")
+        self.assertTrue(v["my_share"]["view"]["days"])
+
+    def test_view_has_three_parts(self):
+        v = self.chair.observation_view(user="A")
+        for k in ("mine", "shared_with_me", "my_share"):
+            self.assertIn(k, v)
+
+
 class TestDeviceLabelsNeverTransmit(unittest.TestCase):
     """设备观察**默认不出设备**。
 

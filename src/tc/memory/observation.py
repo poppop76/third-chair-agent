@@ -620,6 +620,91 @@ class ObservationStore:
                 continue
         return out
 
+    def shared_view(self, *, days: int = 7) -> dict:
+        """共享层给别人看的视图（已经按小权限裁剪过了）。"""
+        out_days = []
+        for d in self.shared_days(limit=days):
+            item: dict = {"date": d.date}
+            if d.driving_km:
+                item["driving_km"] = d.driving_km
+            if d.outings:
+                item["outings"] = d.outings
+            if d.out_at:
+                item["out_at"] = d.out_at
+            if d.home_at:
+                item["home_at"] = d.home_at
+            if d.longest_stay_min:
+                item["longest_stay_min"] = d.longest_stay_min
+            if d.stays:
+                item["stays"] = d.stays
+            out_days.append(item)
+        return {"days": out_days}
+
+    # ---------- 前端视图（给界面渲染的） ----------
+
+    def render_view(self, user: str, *, fields: set[str] | None = None,
+                    days: int = 7) -> dict:
+        """给前端渲染用的结构。
+
+        **为什么要有这个，而不是让界面自己去读那两份 JSON**：
+            界面的需求和模型的需求不一样。
+            模型要的是「结构化的数字」（自己判断怎么说）；
+            界面要的是「能直接画出来的东西」。
+            而且——**权限关掉的字段，不是「不显示」，是「不存在」**：
+            界面拿到一个空壳自己判断显示什么，
+            等于把权限判断分散到了每一个界面元素上，迟早漏一个。
+
+        fields=None 表示「全部」（本人看自己的）。
+        传一个集合表示「只有这些小权限开着」（对方看我的）。
+
+        **地图为什么必须有 places 才画得出来**：
+            这一层**没有坐标**（见模块注释的规矩一），
+            界面画的是**锚点之间的行程**（「家 -> 公司」），
+            锚点对应的真实坐标由 app 本地持有。
+            所以没有 places = 没有锚点 = **地图段整体不存在**，
+            不是「画一条没有地名的线」（那还是有信息）。
+        """
+        allow = fields
+        out_days = []
+        for d in self.days(user, limit=days):
+            item: dict = {"date": d.date}
+            if allow is None or SHARE_MILEAGE in allow:
+                item["driving_km"] = d.driving_km
+                item["outings"] = d.outings
+            if allow is None or SHARE_SCHEDULE in allow:
+                item["out_at"] = d.out_at
+                item["home_at"] = d.home_at
+            if allow is None or SHARE_STAYS in allow:
+                item["longest_stay_min"] = d.longest_stay_min
+                item["stays"] = d.stays
+            if allow is None or SHARE_PLACES in allow:
+                m = self.render_map(user, date=d.date, days=days)
+                if m:
+                    item["map"] = m
+            out_days.append(item)
+        return {"days": out_days}
+
+    def render_map(self, user: str, *, date: str = "",
+                   days: int = 7) -> dict:
+        """地图要画的：行程段 + 停留点（都是**锚点**，不是坐标）。"""
+        segs = []
+        for t in self.trips(user, days=days):
+            if date and t.date != date:
+                continue
+            if not (t.from_place or t.to_place):
+                continue
+            segs.append({"from": t.from_place, "to": t.to_place,
+                         "km": t.distance_km, "minutes": t.duration_min,
+                         "mode": t.mode if t.mode_known else MODE_UNKNOWN,
+                         "start": t.start, "end": t.end})
+        stays = [{"place": s.place, "minutes": s.minutes,
+                  "start": s.start, "end": s.end}
+                 for s in self.stays(user, days=days)
+                 if (not date or s.date == date) and s.place]
+        if not segs and not stays:
+            return {}
+        return {"segments": segs, "stays": stays}
+
     # ---------- 摘要（给模型看的） ----------
     def summary(self, user: str, date: str | None = None) -> dict:
         """给模型看的一份**结构化**摘要。

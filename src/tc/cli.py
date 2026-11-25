@@ -739,8 +739,34 @@ class Repl:
                 return 0
             self._say("用法：/device share [on|off|list|<名字> on|off]")
             return 1
+        if arg == "view":
+            import json
+            from tc.memory.observation import SHARE_FIELD_LABELS
+            view = self.chair.observation_view()
+            self._say("—— 对方能看到我的（按我开的小权限裁剪）——")
+            mine = view.get("my_share", {}).get("view", {})
+            for d in mine.get("days", []):
+                bits = []
+                if "driving_km" in d:
+                    bits.append(f"里程 {d['driving_km']} 公里")
+                if "outings" in d:
+                    bits.append(f"出门 {d['outings']} 次")
+                if "out_at" in d:
+                    bits.append(f"出门 {str(d['out_at'])[11:16]}")
+                if "home_at" in d:
+                    bits.append(f"到家 {str(d['home_at'])[11:16]}")
+                if "longest_stay_min" in d:
+                    bits.append(f"最长停留 {d['longest_stay_min']} 分钟")
+                if "map" in d:
+                    segs = d["map"].get("segments", [])
+                    bits.append(f"地图 {len(segs)} 段")
+                self._say(f"  {d['date']}  " + (" · ".join(bits) if bits else "—"))
+            self._say("（这就是对方界面上能看到的东西。）")
+            self._say("完整结构：")
+            self._say(json.dumps(view, ensure_ascii=False, indent=2)[:2000])
+            return 0
         if arg:
-            self._say("用法：/device [clear|share on|off]")
+            self._say("用法：/device [clear|view|share on|off]")
             return 1
         self._say(f"AI 从设备上知道的（{self.app.user}）：")
         days = store.days(self.app.user, limit=7)
