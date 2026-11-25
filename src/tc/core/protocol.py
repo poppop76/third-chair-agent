@@ -36,19 +36,68 @@ def allowed_scopes_for(mode: str, user: str) -> frozenset[str]:
     return ALLOWED[key]
 
 
+class InjectionLog:
+    """记录这一轮**真正把哪些层的内容放进了提示词**。
+
+    为什么必须有它（v4.9 查出来的）：
+        隐私闸门判断「这次能不能发往远端」，依据是「注入了哪些层」——
+        而这个数**从来没被设置过**。
+        于是两条本该拦住的规则全是空转：
+            router：注入含私密层 -> 走本地
+            client：私密上下文禁止发往远端
+        而记忆检索的结果是通过**工具消息**回灌进上下文的，
+        闸门只看初始 ctx、不看工具结果——
+        结果是**私密记忆的原文一直在发给远端模型**
+        （实测 5 次远端调用里有 2 次带着私密原文）。
+
+        闸门要有输入，先得有人记账。这就是那个人。
+
+    只记层与条数，**不记原文**——它会被写进日志。
+    """
+
+    def __init__(self) -> None:
+        self.scopes: set[str] = set()
+        self.counts: dict[str, int] = {}
+
+    def note(self, scope: str, count: int = 1) -> None:
+        """记一笔：往提示词里放了 count 条 scope 层的内容。"""
+        if not scope:
+            return
+        self.scopes.add(scope)
+        self.counts[scope] = self.counts.get(scope, 0) + max(0, int(count))
+
+    def clear(self) -> None:
+        self.scopes.clear()
+        self.counts.clear()
+
+    def as_dict(self) -> dict:
+        return {"scopes": sorted(self.scopes), "counts": dict(self.counts)}
+
+
 @dataclass(frozen=True)
 class Context:
     """一次请求的全部上下文。
 
-    injected_scopes 由检索层在检索完成时写入，隐私闸门（4.4.2）据此判断
-    这次请求能不能发往远端。它不是一个可以由调用方随意填写的字段。
+    injection（注入记账）由检索层在检索完成时写入，
+    隐私闸门据此判断这次请求能不能发往远端。
+    它不是一个可以由调用方随意填写的字段。
+
+    release 是**明确授权外发**的层：
+    只有「转达 / 提示」这类**用户点了头**的通道才会带上它。
+    为空 = 没有任何私密内容被授权离开本机。
     """
 
     mode: str                       # chat | private | mediation
     user: str                       # A | B
     allowed_scopes: frozenset[str]  # 当前形态允许读取的层集合
     extra_material: tuple[str, ...] = ()   # 调解时双方本次提交的陈述
-    injected_scopes: frozenset[str] = frozenset()  # 本次实际注入了哪些层
+    injection: InjectionLog = field(default_factory=InjectionLog)
+    release: frozenset[str] = frozenset()   # 明确授权外发的层
+
+    @property
+    def injected_scopes(self) -> frozenset[str]:
+        """本次实际注入了哪些层（供闸门与审计读）。"""
+        return frozenset(self.injection.scopes)
 
     def __post_init__(self) -> None:
         """一致性不变式：allowed_scopes 必须与 (mode, user) 对应。

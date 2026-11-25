@@ -44,6 +44,13 @@ hybrid_cos = 0.6
 hybrid_kw = 0.25
 type_prior = 0.15
 max_entries_per_scope = 3000
+# 「AI 能不能用你私下说过的事」（v4.9）。
+#   开：检索会拿私密层的记忆，AI 能翻出你私下说过的事来回应你。
+#   关：只用共享层（双方都知道的事）。
+# 终端里也可以 /privacy on|off 切，切换会记在 state/privacy.json。
+# 注意：这挡的不是跨用户隔离（对方永远读不到你的私密层），
+# 也不是「你的话会不会出网」（当面说的话本来就要给模型）。
+cloud_private = true
 consolidate_ratio = 0.8
 
 [proactive]

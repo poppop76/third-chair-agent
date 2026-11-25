@@ -216,7 +216,8 @@ class TestQuoteGuard(unittest.TestCase):
                                      now=NOW)
             tools = {t.name: t for t in memory_tools(fs, store=fs)}
             out = tools["recall_episodes"].handler(
-                {"query": "房子"}, make_context("chat", "A"))
+                {"query": "房子"},
+                make_context("chat", "A", release=frozenset({"p_A"})))
             self.assertIn("原话", out)
             self.assertIn("不是事实", out)
         finally:
@@ -259,11 +260,19 @@ class TestToolAndVisibilityGate(unittest.TestCase):
                                      assistant_text="听着就挺难受的",
                                      now=NOW)
             tools = {t.name: t for t in memory_tools(fs, store=fs)}
-            out = tools["recall_episodes"].handler(
+            # 情景层在 p_A（私密）-> 未授权时不给（v4.9 闸门）
+            out0 = tools["recall_episodes"].handler(
                 {"query": "工作压力"}, make_context("chat", "A"))
+            self.assertNotIn("今天又被领导批评了", out0,
+                             "未授权的私密层不该给模型")
+            # 授权后才给
+            out = tools["recall_episodes"].handler(
+                {"query": "工作压力"},
+                make_context("chat", "A", release=frozenset({"p_A"})))
             self.assertIn("今天又被领导批评了", out)
             out_b = tools["recall_episodes"].handler(
-                {"query": "工作压力"}, make_context("chat", "B"))
+                {"query": "工作压力"},
+                make_context("chat", "B", release=frozenset({"p_B"})))
             self.assertNotIn("今天又被领导批评了", out_b,
                              "B 不该看到 A 的话题段")
         finally:

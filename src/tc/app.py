@@ -61,6 +61,14 @@ class App:
                              daily_calls=cfg.budget.daily_remote_calls,
                              monthly_usd=cfg.budget.monthly_usd)
 
+        # v4.9：只接 API 模型，不再有本地小模型这一档。
+        #
+        # 为什么去掉（不只是「手机跑不动」这么简单的理由）：
+        #   1. 手机是主场景，而手机跑不动 7B（整机内存就那么多）；
+        #   2. 把本地模型搬到服务器上，它就不再是「本地」——
+        #      隐私承诺从「不出设备」变成「到我们的服务器」；
+        #   3. 成本还比按量调 API 更贵（要租着 GPU 跑 24/7）。
+        # 所以：**一个模型全搞定**。
         self.local = self._build_local()
         self.remote = self._build_remote()
 
@@ -68,6 +76,7 @@ class App:
         self.chair = ThirdChair(
             local=self.local,
             remote=self.remote,
+            cloud_private=getattr(cfg.memory, "cloud_private", False),
             storage=FileStorage(
                 cfg.root,
                 embedder=load_embedder(cfg),
@@ -86,10 +95,11 @@ class App:
             span_log=self.span_log,
             budget=self.budget,
         )
-        # 探测本地模型是否可用（一次）。
-        # 本地是首选不是前提：没装 Ollama 也能跑完整产品，只是慢一点、贵一点。
-        # 注意隐私闸门不受影响——私密内容永远不出网，与本地是否可用无关。
-        self.chair.client.local_available = self._probe_local()
+        # 本地模型不再参与（v4.9）。
+        self.chair.client.local_available = False
+        # 隐私档位：文件优先于配置（用户改过就以用户为准）。
+        self.chair.load_cloud_private(
+            getattr(cfg.memory, "cloud_private", False))
 
         # ---------- 兼容视图 ----------
         # 下面这些属性是给工具脚本（bench / scenario / 审计）用的，
@@ -120,37 +130,37 @@ class App:
 
     # ---------- 目标装配 ----------
     def _build_local(self):
-        if self.use_mock:
-            return MockTarget("mock:local", is_local=True, span_log=self.span_log)
-        return OllamaTarget(self.cfg.llm.base_url, self.cfg.llm.model,
-                            span_log=self.span_log,
-                            timeout_s=self.cfg.llm.timeout_s)
+        """本地目标：**没有**（v4.9 起只用 API 模型）。
+
+        保留这个方法，是为了让「宿主自己接一个本地 Target」这条路还在——
+        插件层的意义就是宿主可以换实现（立项书第 12 章）。
+        """
+        return None
 
     def _build_remote(self):
         cfg = self.cfg.remote
+        if self.use_mock:
+            # mock 优先于「远端有没有配」——
+            # 否则测试环境（没有密钥）会一个端点都没有。
+            return MockTarget("mock:remote", is_local=False, span_log=self.span_log)
         if not cfg.enabled or not cfg.base_url:
             return None
         key = remote_api_key(self.cfg)
         if not key:
             print(f"[warn] 已启用远端但环境变量 {cfg.api_key_env} 未设置，远端调用会被拒绝")
             return None
-        if self.use_mock:
-            return MockTarget("mock:remote", is_local=False, span_log=self.span_log)
         return OpenAICompatibleTarget(
             cfg.base_url, cfg.model, key, span_log=self.span_log,
             supports_json_schema=cfg.supports_json_schema,
             timeout_s=cfg.timeout_s, max_output_tokens=cfg.max_output_tokens)
 
     def _probe_local(self) -> bool:
-        """探测本地模型是否可用（一次，超时很短）。"""
-        if self.use_mock:
-            return True
-        try:
-            self.local.chat([{"role": "user", "content": "ping"}],
-                            max_tokens=1, timeout_s=2.0, purpose="probe")
-            return True
-        except Exception:
-            return False
+        """探测本地模型是否可用。
+
+        v4.9 起没有本地模型了，永远返回 False——
+        状态面板要如实显示「没接本地模型」，而不是「本地模型坏了」。
+        """
+        return False
 
     # ---------- 生命周期 ----------
     def startup(self) -> dict:

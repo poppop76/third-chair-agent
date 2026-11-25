@@ -145,7 +145,8 @@ class ThirdChair:
                  reply_system: str | None = None,
                  name: str = "第三把椅子",
                  aliases: tuple[str, ...] = (),
-                 mention_prefix: str = "@") -> None:
+                 mention_prefix: str = "@",
+                 cloud_private: bool = False) -> None:
         # ---------- 模型端点 ----------
         local_target, remote_target = self._resolve_targets(
             provider, target, local, remote)
@@ -165,6 +166,9 @@ class ThirdChair:
         self.span_log = span_log
         self.mode = mode
         self.user = user
+        # 「AI 能不能用你私下说过的事」（见 release_scopes）。
+        # 默认**关**：代码层默认禁止私密内容离开本机。
+        self.cloud_private = bool(cloud_private)
 
         # 它的名字。宿主在群聊里靠 @ 这个名字唤起它。
         self.name = name
@@ -423,7 +427,74 @@ class ThirdChair:
         形态 + 身份 -> 允许读取的层集合，由 core/protocol.py 统一裁决。
         换身份请走这里，不要自己拼 Context（那会漏掉重算允许范围）。
         """
-        return make_context(mode or self.mode, user or self.user)
+        u = user or self.user
+        return make_context(mode or self.mode, u,
+                            release=self.release_scopes(u))
+
+    # ---------- 隐私档位 ----------
+
+    def release_scopes(self, user: str | None = None) -> frozenset[str]:
+        """这一轮**明确授权**可以离开本机的层。
+
+        为什么需要它（v4.9）：
+            检索层现在会**记录**实际注入了哪些层，
+            隐私闸门据此判断能不能发往远端。
+            而「用户私下跟 AI 说的话」本来就要进模型（模型得看到才能回），
+            所以这里挡的**不是跨用户泄露**（那由 allowed_scopes 挡），
+            挡的是「AI 能不能翻出你私下说过的事来回应你」。
+
+            所以这一项是个**产品开关**，不是安全开关：
+            关掉它 = AI 只能用共享层的记忆（双方都知道的事），
+            私下说过的事它翻不出来。
+        """
+        u = user or self.user
+        if not getattr(self, "cloud_private", False):
+            return frozenset()
+        return frozenset({f"p_{u}"})
+
+    def set_cloud_private(self, enabled: bool) -> bool:
+        """开关「AI 能不能用你私下说过的事」。返回设置后的状态。
+
+        状态存在 state/privacy.json——它是个**产品选择**，
+        不是一个安全开关（安全由 allowed_scopes 与闸门保证），
+        所以要持久化：用户不该每次重启都要重设一次。
+        """
+        self.cloud_private = bool(enabled)
+        try:
+            import json
+            p = self._privacy_path()
+            if p is None:
+                return self.cloud_private
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps({"cloud_private": self.cloud_private}),
+                         encoding="utf-8")
+        except Exception:
+            pass
+        return self.cloud_private
+
+    def _privacy_path(self):
+        base = getattr(self.storage, "state_dir", None)
+        if base is None:
+            base = getattr(self.storage, "root", None)
+            if base is None:
+                return None
+            base = Path(base) / "state"
+        return Path(base) / "privacy.json"
+
+    def load_cloud_private(self, default: bool = False) -> bool:
+        """读回上次的设置（文件优先于配置）。"""
+        try:
+            import json
+            p = self._privacy_path()
+            if p is not None and p.exists():
+                d = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(d, dict) and "cloud_private" in d:
+                    self.cloud_private = bool(d["cloud_private"])
+                    return self.cloud_private
+        except Exception:
+            pass
+        self.cloud_private = bool(default)
+        return self.cloud_private
 
     # ---------- 能力：陪伴对话 ----------
 

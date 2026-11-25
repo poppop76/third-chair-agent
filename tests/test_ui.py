@@ -120,6 +120,17 @@ class TestDrawing(unittest.TestCase):
         self.assertIn("\r\x1b[2K", out[-40:], f"结束要擦干净：{out[-20:]!r}")
         self.assertTrue(out.endswith("\x1b[?25h"), "结束要恢复光标")
 
+    def test_relay_phase_has_its_own_label(self):
+        """转达要能被一眼认出来，不能混在「思考中」里。"""
+        line = frame_for("relay", 3)
+        self.assertIn("帮你递一句", line)
+        self.assertNotEqual(frame_for("relay", 0), frame_for("think", 0))
+
+    def test_relay_phase_event_maps(self):
+        ui = PixelUI(enabled=True, stream=_FakeTTY())
+        ui.handle_event({"kind": "phase", "name": "relay"})
+        self.assertEqual(ui.phase, "relay")
+
     def test_tool_event_maps_to_phase(self):
         buf = _FakeTTY()
         ui = PixelUI(buf)

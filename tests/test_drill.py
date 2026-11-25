@@ -236,10 +236,19 @@ class TestDrillInTool(unittest.TestCase):
                 now=NOW)
             tools = {t.name: t for t in memory_tools(
                 fs, store=fs, drill=DrillController())}
+            # 情景层在 p_A（私密）-> 未授权时**不进**工具输出（v4.9 闸门）
             out = tools["search_memory"].handler(
                 {"query": "生日 蛋糕"}, make_context("chat", "A"))
-            self.assertIn("原话", out, "情景层必须标成原话")
-            self.assertIn("蛋糕", out)
+            # 注意：查询词本身会出现在「没找到」那句话里，
+            # 所以要查的是**原文的独特片段**，不是查询词。
+            self.assertNotIn("下周二是她的生日", out,
+                             "未授权的私密层不该给模型")
+            # 授权后才进，而且必须标成原话
+            out2 = tools["search_memory"].handler(
+                {"query": "生日 蛋糕"},
+                make_context("chat", "A", release=frozenset({"p_A"})))
+            self.assertIn("原话", out2, "情景层必须标成原话")
+            self.assertIn("蛋糕", out2)
         finally:
             shutil.rmtree(root, ignore_errors=True)
 

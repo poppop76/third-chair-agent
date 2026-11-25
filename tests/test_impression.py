@@ -341,19 +341,28 @@ class TestRetrievalIntegration(unittest.TestCase):
                           ev("p_A/b.md#L3", days_ago=5),
                           ev("p_A/c.md#L3", days_ago=12)],
                 now=NOW)
+            from tc.memory.scope import make_context
             tools = {t.name: t for t in memory_tools(fs, store=fs)}
+            # 印象在 p_A（私密）-> 未授权时**不进**工具输出（v4.9 闸门）
             out = tools["search_memory"].handler(
                 {"query": "她是不是不喜欢被追问"}, self._ctx("chat", "A"))
-            self.assertIn("印象", out)
-            self.assertIn("软判断", out, "印象必须看起来不像事实")
+            self.assertNotIn("印象", out, "未授权的私密层不该给模型")
+            out_imp = tools["list_impressions"].handler({}, self._ctx("chat", "A"))
+            self.assertNotIn("TA 似乎不太喜欢被追问", out_imp,
+                             "未授权的私密层不该给模型")
             # 对方看不到
             out_b = tools["search_memory"].handler(
                 {"query": "她是不是不喜欢被追问"}, self._ctx("chat", "B"))
             self.assertNotIn("TA 似乎不太喜欢被追问", out_b)
-            # 工具清单
-            out_imp = tools["list_impressions"].handler({}, self._ctx("chat", "A"))
-            self.assertIn("TA 似乎不太喜欢被追问", out_imp)
-            self.assertIn("软判断", out_imp)
+            # 授权后才进，而且必须看起来不像事实
+            ctx_ok = make_context("chat", "A", release=frozenset({"p_A"}))
+            out2 = tools["search_memory"].handler(
+                {"query": "她是不是不喜欢被追问"}, ctx_ok)
+            self.assertIn("印象", out2)
+            self.assertIn("软判断", out2, "印象必须看起来不像事实")
+            out_imp2 = tools["list_impressions"].handler({}, ctx_ok)
+            self.assertIn("TA 似乎不太喜欢被追问", out_imp2)
+            self.assertIn("软判断", out_imp2)
         finally:
             shutil.rmtree(root, ignore_errors=True)
 

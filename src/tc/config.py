@@ -74,6 +74,15 @@ class MemoryCfg:
     type_prior: float = 0.15
     max_entries_per_scope: int = 3000
     consolidate_ratio: float = 0.8
+    # 「AI 能不能用你私下说过的事」（v4.9）。
+    #
+    # 关着 = 检索只会拿共享层的记忆（双方都知道的事），
+    #        私下说过的事它翻不出来。
+    # 开着 = 私密层的记忆也可以随对话进入模型。
+    #
+    # 注意它挡的**不是**跨用户泄露（那由 allowed_scopes 硬隔离），
+    # 也不是「你的话会不会出网」（你当场说的话本来就要给模型）。
+    cloud_private: bool = True
 
 
 @dataclass

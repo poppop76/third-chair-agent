@@ -76,6 +76,7 @@ COMMANDS = [
     Command("/impressions", "[deny <主题词>]", "查看我对对方的印象 / 否认一条"),
     Command("/episodes", "[<关键词>|rm <id>]", "翻我过去聊过的话题段（原文）"),
     Command("/drill", "", "看最近一次分级下钻的留痕（停在哪一层、为什么）"),
+    Command("/privacy", "[on|off]", "AI 能不能用你私下说过的事（默认开）"),
     Command("/history", "[<轮数>]", "看当前会话的最近几轮对话"),
     Command("/sessions", "", "列出所有会话"),
     Command("/new", "[<名字>]", "新建一个会话（旧的留着，可 /resume 回去）"),
@@ -163,6 +164,7 @@ class Repl:
             "/impressions": self._impressions,
             "/episodes": self._episodes,
             "/drill": self._drill,
+            "/privacy": self._privacy,
             "/history": self._history,
             "/sessions": self._sessions,
             "/new": self._new,
@@ -503,6 +505,34 @@ class Repl:
                       f"新增 {t.new_tokens} tok，增益 {t.gain:.2f}"
                       + (f"，停在：{t.stop}" if t.stop else ""))
         self._say(f"  累计 {last.total_tokens} tok，停止原因：{last.stop_reason}")
+        return 0
+
+    def _privacy(self, arg: str = "") -> int:
+        """看 / 切「AI 能不能用你私下说过的事」。
+
+        说清楚它到底管什么：
+            它**不是**「你的话会不会出网」——
+            你当面跟 AI 说的话本来就要给模型（模型得看到才能回）。
+            它也不是「对方会不会看到」——
+            那由层的硬隔离保证（对方永远读不到你的私密层）。
+
+            它管的是：**AI 能不能翻出你私下说过的事来回应你**。
+            关掉它，检索只拿共享层的记忆（双方都知道的事）。
+        """
+        arg = (arg or "").strip().lower()
+        if arg in ("on", "off"):
+            state = self.chair.set_cloud_private(arg == "on")
+            self._say("已开启：AI 会用到你私下说过的事。" if state
+                      else "已关闭：AI 只用双方都知道的事，私下说过的话它翻不出来。")
+            return 0
+        if arg:
+            self._say("用法：/privacy [on|off]")
+            return 1
+        state = bool(getattr(self.chair, "cloud_private", False))
+        self._say("当前：" + ("开 —— AI 会用到你私下说过的事"
+                            if state else "关 —— AI 只用双方都知道的事"))
+        self._say("（这不影响跨用户隔离：对方永远读不到你的私密层）")
+        self._say("切换：/privacy on  或  /privacy off")
         return 0
 
     def _history(self, arg: str = "") -> int:

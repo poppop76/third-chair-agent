@@ -302,6 +302,11 @@ class Orchestrator:
 
         # 9 落盘与留痕
         _emit(on_event, {"kind": "phase", "name": "write"})
+        # 转达：这一轮模型给出了一句「改写后可送达对方」的话。
+        # 终端里必须能看见它——不然用户以为只是普通倾诉，
+        # 不知道自己的原话正在被改写、并且要递到对方那里去。
+        if str(data.get("relay_text") or "").strip():
+            _emit(on_event, {"kind": "phase", "name": "relay"})
         wrote, pending = self._write_if_warranted(data, ctx, fact)
         # 9.5 L2 印象层：把模型归纳出的印象固化成**可核对、可衰减**的记录。
         #

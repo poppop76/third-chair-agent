@@ -37,17 +37,32 @@ def contains_private(scopes) -> bool:
     return bool(set(scopes) & PRIVATE_SCOPES)
 
 
-def make_context(mode: str, user: str, extra_material: tuple[str, ...] = ()) -> Context:
+def make_context(mode: str, user: str, extra_material: tuple[str, ...] = (),
+                 release: frozenset[str] = frozenset()) -> Context:
+    """构造一次请求的上下文。
+
+    release 是**明确授权可以离开本机**的层。
+    默认空 = 没有任何私密内容被授权外发（代码层默认禁止）。
+    """
     return Context(
         mode=mode,
         user=user,
         allowed_scopes=allowed_scopes(mode, user),
         extra_material=extra_material,
+        release=frozenset(release),
     )
 
 
 def with_injected(ctx: Context, scopes) -> Context:
-    return replace(ctx, injected_scopes=frozenset(scopes))
+    """记下「这一轮注入了哪些层」。
+
+    注意它**不再**用 replace 换掉整个 ctx——
+    换了就会丢掉注入记账（replace 会造一个新的 InjectionLog），
+    而闸门正是靠这个记账判断的。
+    """
+    for sc in scopes or ():
+        ctx.injection.note(sc)
+    return ctx
 
 
 def with_user(ctx: Context, user: str) -> Context:
@@ -57,10 +72,12 @@ def with_user(ctx: Context, user: str) -> Context:
     会让新身份继承旧身份的读取权限。
     """
     return replace(ctx, user=user,
-                   allowed_scopes=allowed_scopes_for(ctx.mode, user))
+                   allowed_scopes=allowed_scopes_for(ctx.mode, user),
+                   injection=ctx.injection)
 
 
 def with_mode(ctx: Context, mode: str) -> Context:
     """换形态，并重算 allowed_scopes。"""
     return replace(ctx, mode=mode,
-                   allowed_scopes=allowed_scopes_for(mode, ctx.user))
+                   allowed_scopes=allowed_scopes_for(mode, ctx.user),
+                   injection=ctx.injection)

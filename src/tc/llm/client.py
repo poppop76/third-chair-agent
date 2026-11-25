@@ -46,7 +46,9 @@ def _candidates_of(content: str, schema: dict | None):
 
 @dataclass
 class Client:
-    local: Target
+    # 本地目标**可以没有**（v4.9：只用 API 模型）。
+    # 没有它的时候，所有任务都走远端；远端失败只能降级成保守回复。
+    local: Target | None
     remote: Target | None = None
     budget: Any = None
     span_log: Any = None
@@ -69,8 +71,14 @@ class Client:
         route = pick(purpose, ctx, local_available=self._local_available())
         if route.layer == "remote":
             if self.remote is None:
-                return self.local
+                if self.local is not None:
+                    return self.local
+                raise TargetError("没有可用的模型端点")
             return self.remote
+        if self.local is None:
+            if self.remote is not None:
+                return self.remote
+            raise TargetError("没有可用的模型端点")
         return self.local
 
     def _local_available(self) -> bool:
@@ -78,16 +86,34 @@ class Client:
 
         结果由 App 在启动时探测一次并写入 local_available，
         这里只读缓存——每轮都探一次会把延迟预算吃掉一半。
+
+        v4.9：没有本地目标时**永远 False**。
         """
+        if self.local is None:
+            return False
         return getattr(self, "local_available", True)
 
     def _assert_privacy(self, target: Target, ctx: Context | None) -> None:
+        """私密内容不许发给远端——除非**用户明确授权过**。
+
+        为什么现在才真的会拦（v4.9 查出来的）：
+            这条规则一直在，但它判断的依据
+            「注入了哪些层」**从来没被设置过**，
+            所以它从来没触发过。而检索结果是通过工具消息回灌的，
+            事后也拦不住已经拼进 messages 的内容。
+            现在两处都补上了：
+                工具层按授权过滤（不放行的内容不进检索结果）
+                这里再查一遍（防止有人绕过工具层直接调模型）
+        """
         if ctx is None or target.is_local:
             return
-        if set(ctx.injected_scopes) & PRIVATE_SCOPES:
+        release = set(getattr(ctx, "release", frozenset()) or frozenset())
+        leaked = (set(ctx.injected_scopes) & PRIVATE_SCOPES) - release
+        if leaked:
             raise PrivacyViolation(
                 f"私密上下文禁止发往远端 {target.name}；"
-                f"注入的层 = {sorted(ctx.injected_scopes)}")
+                f"注入的层 = {sorted(leaked)}；"
+                f"已授权外发的层 = {sorted(release)}")
 
     # ---------- 调用 ----------
     def chat(self, messages: list[dict[str, Any]], *, purpose: str = "chat",
@@ -107,7 +133,7 @@ class Client:
             month = today[:7]
             ok, why = self.budget.allow(today, month)
             if not ok:
-                if not degrade_to_local:
+                if not degrade_to_local or self.local is None:
                     raise TargetError(f"预算熔断：{why}")
                 target = self.local
                 self._log_status(purpose, "degraded", why)
@@ -126,7 +152,7 @@ class Client:
                     res["parsed"] = parsed
             return res
         except (TargetError, PrivacyViolation):
-            if not degrade_to_local or target is self.local:
+            if not degrade_to_local or target is self.local or self.local is None:
                 raise
             self._log_status(purpose, "degraded", "远端失败，降级到本地")
             res = self.local.chat(messages, schema=schema, temperature=temperature,

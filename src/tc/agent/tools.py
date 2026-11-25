@@ -85,6 +85,38 @@ def _stamp(h) -> str:
         bits.append("邻近")
     return (" · " + " · ".join(bits)) if bits else ""
 
+def _may_leave(scope: str, ctx) -> bool:
+    """这一层的内容**能不能离开本机**。
+
+    规则只有两条：
+        - 共享层：双方都知道的事，**总是可以**；
+        - 私密层：**必须有明确授权**（ctx.release）。
+
+    为什么放在工具层而不是发出去之后拦：
+        检索结果是通过**工具消息**回灌进上下文的，
+        事后拦不住已经拼进 messages 的内容。
+        **决策权必须在检索之前**——不放行的内容，
+        根本就不要进检索结果。
+    """
+    if scope == "shared":
+        return True
+    release = getattr(ctx, "release", frozenset()) if ctx is not None else frozenset()
+    return scope in release
+
+
+def _filter_out(hits, ctx):
+    """按授权过滤召回结果，并**记账**真正放进去的层。"""
+    kept = []
+    for h in hits:
+        scope = getattr(h, "scope", "")
+        if not _may_leave(scope, ctx):
+            continue
+        kept.append(h)
+        if ctx is not None and hasattr(ctx, "injection"):
+            ctx.injection.note(scope, 1)
+    return kept
+
+
 def memory_tools(retriever, *, store=None, top_k: int = 6,
                  drill=None) -> list[ToolSpec]:
     """构造记忆检索工具。
@@ -150,6 +182,8 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
                 floor = getattr(retriever, "strong_floor", None)
                 hits = retriever.search(query, ctx, top_k=top_k, floor=floor,
                                        expand=True)
+            # 按授权过滤：**没有授权的层根本不要进检索结果**。
+            hits = _filter_out(hits, ctx)
         except Exception as e:
             return f"检索失败：{type(e).__name__}: {e}"
         if not hits:
@@ -231,6 +265,9 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
         imp_store = getattr(store, "impressions", None)
         if imp_store is None:
             return "当前环境没有启用印象层。"
+        scope = f"p_{ctx.user}"
+        if not _may_leave(scope, ctx):
+            return ("这一层的印象没有授权外发，所以不展示。")
         try:
             imps = [i for i in imp_store.list(ctx.user) if i.status == "active"]
         except Exception as e:
@@ -261,6 +298,8 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
         if ep_store is None:
             return "当前环境没有启用情景层。"
         scope = f"p_{ctx.user}"
+        if not _may_leave(scope, ctx):
+            return ("这一层的对话没有授权外发，所以不展示。")
         query = str(args.get("query", "") or args.get("topic", "") or "").strip()
         try:
             if not query:
