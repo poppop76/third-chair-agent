@@ -28,6 +28,8 @@ _TOOL_PHASE = {
     "list_shared": "search",
     "recall_episodes": "episode",
     "list_impressions": "impression",
+    "read_date_mode": "date",
+    "read_observations": "observe",
 }
 
 

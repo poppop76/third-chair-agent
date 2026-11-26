@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from tc.ui import PixelUI                           # noqa: E402
+from tc.ui.pixel import _TOOL_PHASE                        # noqa: E402
 from tc.ui.sprites import frame_for, ramp_char, sweep_line   # noqa: E402
 
 
@@ -130,6 +131,33 @@ class TestDrawing(unittest.TestCase):
         ui = PixelUI(enabled=True, stream=_FakeTTY())
         ui.handle_event({"kind": "phase", "name": "relay"})
         self.assertEqual(ui.phase, "relay")
+
+    def test_new_tools_map_to_phases(self):
+        """约会模式与设备观察要能被一眼认出来。"""
+        ui = PixelUI(enabled=True, stream=_FakeTTY())
+        ui.handle_event({"kind": "tool", "name": "read_date_mode"})
+        self.assertEqual(ui.phase, "date")
+        ui.handle_event({"kind": "tool", "name": "read_observations"})
+        self.assertEqual(ui.phase, "observe")
+
+    def test_every_engine_tool_has_a_phase(self):
+        """引擎每个工具都得有相位——漏一个，用户就少看见一步。
+
+        这是 UI 侧唯一允许知道引擎工具名的地方：
+        它读源码，不 import 引擎（引擎也不许认识 UI）。
+        """
+        import re
+        names = set()
+        for path in (ROOT / "src" / "tc").rglob("*.py"):
+            try:
+                src = path.read_text(encoding="utf-8")
+            except Exception:
+                continue
+            names |= set(re.findall(r'ToolSpec\(\s*name="([a-z_]+)"', src, re.S))
+        self.assertTrue(names, "应该至少找到几个工具")
+        missing = names - set(_TOOL_PHASE)
+        self.assertEqual(missing, set(),
+                         f"这些工具没有相位，UI 会一直停在「思考中」：{sorted(missing)}")
 
     def test_tool_event_maps_to_phase(self):
         buf = _FakeTTY()

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import unittest
 from dataclasses import fields
+from datetime import date
 
 from helpers import TempAppCase  # noqa: F401  （把 src/ 放进 sys.path）
 from tc.memory.labels import (
@@ -510,9 +511,12 @@ class TestReadObservationsTool(unittest.TestCase):
         from tc.agent.tools import memory_tools
         from tc.core.protocol import Context
         store = ObservationStore()
-        store.add_trip(Trip(user="A", date="2026-11-25",
-                            start="2026-11-25T08:12:00",
-                            end="2026-11-25T08:41:00",
+        # summary() 只统计「今天」，所以这里不能写死某一天——
+        # 否则过了那天这条用例就会自己变红。
+        today = date.today().isoformat()
+        store.add_trip(Trip(user="A", date=today,
+                            start=today + "T08:12:00",
+                            end=today + "T08:41:00",
                             from_place="home", to_place="work",
                             distance_km=29.4, duration_min=29,
                             mode=MODE_CAR, mode_confidence=0.95))

@@ -1819,7 +1819,7 @@ class Builder:
 
 
 
-        p = self.doc.add_heading(t, 1)
+        p = self.doc.add_heading(str(t).replace("**", ""), 1)
 
 
 
@@ -1858,7 +1858,7 @@ class Builder:
 
 
 
-        return self.doc.add_heading(t, 2)
+        return self.doc.add_heading(str(t).replace("**", ""), 2)
 
 
 
@@ -1879,7 +1879,7 @@ class Builder:
 
 
 
-        return self.doc.add_heading(t, 3)
+        return self.doc.add_heading(str(t).replace("**", ""), 3)
 
 
 
@@ -1927,7 +1927,7 @@ class Builder:
 
 
 
-        font(p.add_run(t), CN, 13, bold=True, color=PRIMARY)
+        font(p.add_run(str(t).replace("**", "")), CN, 13, bold=True, color=PRIMARY)
 
 
 
@@ -2356,7 +2356,7 @@ class Builder:
 
 
 
-        font(p.add_run(label + "  "), CN, 10, bold=True,
+        font(p.add_run(str(label).replace("**", "") + "  "), CN, 10, bold=True,
 
 
 
@@ -2488,7 +2488,7 @@ class Builder:
 
 
 
-            font(p.add_run(caption), CN, 9, bold=True, color=MUTED)
+            add_rich(p, caption, 9, MUTED)
 
 
 
@@ -2680,7 +2680,7 @@ class Builder:
 
 
 
-            font(p.add_run(caption), CN, 9, bold=True, color=MUTED)
+            add_rich(p, caption, 9, MUTED)
 
 
 
@@ -3278,7 +3278,7 @@ class Builder:
 
 
 
-            font(p2.add_run(detail), CN, 9.5)
+            add_rich(p2, detail, size=9.5)
 
 
 
@@ -3623,7 +3623,7 @@ class Builder:
 
 
 
-    def header_footer(self, header_text):
+    def header_footer(self, header_text, footer_text=None):
 
 
 
@@ -3758,7 +3758,9 @@ class Builder:
 
 
 
-        font(p0.add_run("第三把椅子 · 立项书 v4.22（待评审）"), CN, 8, color=MUTED)
+        if footer_text is None:
+            footer_text = "第三把椅子 · 立项书 v4.23（待评审）"
+        font(p0.add_run(footer_text), CN, 8, color=MUTED)
 
 
 

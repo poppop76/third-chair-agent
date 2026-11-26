@@ -17,6 +17,8 @@
 
 
 完整设计与决策依据见同目录的《第三把椅子-项目立项书》。
+功能、业务流程与具体实现见《第三把椅子-项目书》；
+还没定下来的部分集中在项目书第 11 章「待定区域」。
 
 
 
@@ -1974,13 +1976,39 @@ python tools/memory_bench.py --layer answers  # 回答：回答里有没有用�
 
 ## 文档
 
-立项书只有**最新一版**在仓库里：
-`第三把椅子-项目立项书-v<版本>.docx` / `.pdf`，以及一份 20 页的**评审版**。
+仓库里只有**最新一版**：
+
+| 文档 | 文件 | 回答什么 |
+| --- | --- | --- |
+| **立项书** | `第三把椅子-项目立项书-v<版本>.docx` / `.pdf` | 为什么做、验证什么、什么条件下停 |
+| 立项书评审版 | `第三把椅子-立项书-评审版-v<版本>.docx` / `.pdf` | 给评审会看的 20 页精简版 |
+| **项目书** | `第三把椅子-项目书-v<版本>.docx` / `.pdf` | 有什么功能、每块干什么、怎么实现 |
+
 历年的旧版一律删除——它们的历史都记在**附录 H 的变更记录**里
 （每一条一句话：改了什么、为什么）。
 
-出了新版本要做三件事：改 `.gitignore` 里那四行的版本号、
+出了新版本要做三件事：改 `.gitignore` 里那几行的版本号、
 `git rm` 上一版、删掉上一版的文件。
+
+### 怎么重建这两份文档
+
+```powershell
+cd _build
+python charter_main.py        # 立项书       -> ../第三把椅子-项目立项书-v<版本>.docx
+python make_review.py         # 立项书评审版 -> ../第三把椅子-立项书-评审版-v<版本>.docx
+python project_main.py        # 项目书       -> ../第三把椅子-项目书-v<版本>.docx
+cd ..
+
+# 导出 PDF（走 Word COM，本机要装 Word）
+powershell -ExecutionPolicy Bypass -File _build\export.ps1
+powershell -ExecutionPolicy Bypass -File _build\export_review.ps1
+powershell -ExecutionPolicy Bypass -File _build\export_project.ps1
+```
+
+源码分片：`_build/charter_s1..s10.py` 是立项书，`_build/project_p1..p4.py` 是项目书，
+公共排版库是 `_build/charter_lib.py`（`Builder`：h1/h2/h3、body、bullet、table、flow、code、note）。
+
+**改版本号要改三处**：`charter_main.py`、`make_review.py`、`export*.ps1`。
 
 ## 当前状态
 
