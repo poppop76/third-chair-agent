@@ -1885,6 +1885,18 @@ class Builder:
 
 
 
+    def h4(self, t):
+
+
+
+
+
+        return self.doc.add_heading(str(t).replace("**", ""), 4)
+
+
+
+
+
 
 
 
@@ -3575,7 +3587,7 @@ class Builder:
 
 
 
-    def toc(self):
+    def toc(self, levels="1-2"):
 
 
 
@@ -3602,7 +3614,7 @@ class Builder:
 
 
 
-        field(p, ' TOC \\o "1-2" \\h \\z \\u ', "（在 Word 中按 Ctrl+A 后按 F9 可刷新目录）")
+        field(p, ' TOC \\o "%s" \\h \\z \\u ' % levels, "（在 Word 中按 Ctrl+A 后按 F9 可刷新目录）")
 
 
 

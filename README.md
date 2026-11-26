@@ -16,9 +16,13 @@
 当前形态是**终端命令行**——这是实现顺序，不是产品边界。
 
 
-完整设计与决策依据见同目录的《第三把椅子-项目立项书》。
-功能、业务流程与具体实现见《第三把椅子-项目书》；
-还没定下来的部分集中在项目书第 11 章「待定区域」。
+两份正式文档在同目录：
+
+- **《第三把椅子-项目立项书》**（70 页）——为什么做、验证什么、什么条件下停、
+  每个技术选择的拍板理由。
+- **《第三把椅子-项目启动书》**（220 页）——有什么功能、每块干什么、怎么实现、
+  数据格式、接口契约、隐私边界、部署与工程实践。
+  还没定下来的部分集中在**第 16 章「待定区域」**。
 
 
 
@@ -1980,9 +1984,12 @@ python tools/memory_bench.py --layer answers  # 回答：回答里有没有用�
 
 | 文档 | 文件 | 回答什么 |
 | --- | --- | --- |
-| **立项书** | `第三把椅子-项目立项书-v<版本>.docx` / `.pdf` | 为什么做、验证什么、什么条件下停 |
-| 立项书评审版 | `第三把椅子-立项书-评审版-v<版本>.docx` / `.pdf` | 给评审会看的 20 页精简版 |
-| **项目书** | `第三把椅子-项目书-v<版本>.docx` / `.pdf` | 有什么功能、每块干什么、怎么实现 |
+| **立项书** | `第三把椅子-项目立项书-v<版本>.docx` / `.pdf` | 为什么做、验证什么、什么条件下停、每个选择的拍板理由 |
+| 立项书评审版 | `第三把椅子-立项书-评审版-v<版本>.docx` / `.pdf` | 给评审会看的 26 页精简版 |
+| **项目启动书** | `第三把椅子-项目启动书-v<版本>.docx` / `.pdf` | 有什么功能、每块干什么、怎么实现、数据、接口、隐私、部署 |
+
+**两份文档不重复**：立项书只写「为什么这么定」，
+启动书只写「是什么、怎么做的」。
 
 历年的旧版一律删除——它们的历史都记在**附录 H 的变更记录**里
 （每一条一句话：改了什么、为什么）。
@@ -1996,7 +2003,7 @@ python tools/memory_bench.py --layer answers  # 回答：回答里有没有用�
 cd _build
 python charter_main.py        # 立项书       -> ../第三把椅子-项目立项书-v<版本>.docx
 python make_review.py         # 立项书评审版 -> ../第三把椅子-立项书-评审版-v<版本>.docx
-python project_main.py        # 项目书       -> ../第三把椅子-项目书-v<版本>.docx
+python project_main.py        # 项目启动书   -> ../第三把椅子-项目启动书-v<版本>.docx
 cd ..
 
 # 导出 PDF（走 Word COM，本机要装 Word）
@@ -2005,8 +2012,12 @@ powershell -ExecutionPolicy Bypass -File _build\export_review.ps1
 powershell -ExecutionPolicy Bypass -File _build\export_project.ps1
 ```
 
-源码分片：`_build/charter_s1..s10.py` 是立项书，`_build/project_p1..p4.py` 是项目书，
-公共排版库是 `_build/charter_lib.py`（`Builder`：h1/h2/h3、body、bullet、table、flow、code、note）。
+源码分片：`_build/charter_s*.py` 是立项书，`_build/project_p1..p6.py` 是项目启动书，
+公共排版库是 `_build/charter_lib.py`（`Builder`：h1-h4、body、bullet、table、flow、code、note）。
+
+**项目启动书的技术章节是从立项书搬过来的**，由 `_build/gen_project.py`
+自动生成 `_build/project_gen.py`：搬内容、重编号、改正文里的交叉引用。
+要改技术内容，改立项书对应章节后重新生成（不要手改 `project_gen.py`）。
 
 **改版本号要改三处**：`charter_main.py`、`make_review.py`、`export*.ps1`。
 

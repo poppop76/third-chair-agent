@@ -158,7 +158,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 
-FULL = os.path.join(ROOT, "第三把椅子-项目立项书-v4.23.docx")
+FULL = os.path.join(ROOT, "第三把椅子-项目立项书-v5.0.docx")
 
 
 
@@ -174,7 +174,7 @@ FULL = os.path.join(ROOT, "第三把椅子-项目立项书-v4.23.docx")
 
 
 
-REVIEW = os.path.join(ROOT, "第三把椅子-立项书-评审版-v4.23.docx")
+REVIEW = os.path.join(ROOT, "第三把椅子-立项书-评审版-v5.0.docx")
 
 
 
@@ -207,117 +207,13 @@ REVIEW = os.path.join(ROOT, "第三把椅子-立项书-评审版-v4.23.docx")
 
 
 KEEP = {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     "一页纸总览",
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     "1  项目概述",
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     "2  产品成立的必要条件与取舍判据",
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     "3  使用形态与系统承诺",
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    "11  技术评审清单",
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    "附录 F  技术选择的拍板结果",
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+    "4  技术选择与拍板理由",
+    "10  技术评审清单",
+    "附录 A  自测剧本",
 }
 
 
@@ -766,7 +662,7 @@ for row in meta.rows:
 
 
 
-        set_cell(c[3], 'v4.23 · 评审版')
+        set_cell(c[3], 'v5.0 · 评审版')
 
 
 
@@ -1198,7 +1094,7 @@ if note_tbl is not None:
 
 
 
-            font(p.add_run('它是《第三把椅子 · 项目立项书 v4.23》的节选，'
+            font(p.add_run('它是《第三把椅子 · 项目立项书 v5.0》的节选，'
 
 
 
@@ -1326,7 +1222,7 @@ for section in doc.sections:
 
 
 
-        if '立项书 v4.23' in p.text:
+        if '立项书 v5.0' in p.text:
 
 
 
@@ -1374,7 +1270,7 @@ for section in doc.sections:
 
 
 
-            font(p.add_run('第三把椅子 · 立项书 · 评审版 v4.23'), FCN, 8, color=MUTED)
+            font(p.add_run('第三把椅子 · 立项书 · 评审版 v5.0'), FCN, 8, color=MUTED)
 
 
 
@@ -1486,7 +1382,7 @@ for section in doc.sections:
 
 
 
-doc.core_properties.title = "第三把椅子 立项书 · 评审版 v4.10"
+doc.core_properties.title = "第三把椅子 立项书 · 评审版 v5.0"
 
 
 
@@ -1502,7 +1398,7 @@ doc.core_properties.title = "第三把椅子 立项书 · 评审版 v4.10"
 
 
 
-doc.core_properties.comments = ("评审版 v4.8：封面 + 一页纸总览 + 第 1–3 章 + 第 11 章 + 附录 F；新增 L2 印象层与检索链路 P0 故障的摘要")
+doc.core_properties.comments = ("评审版 v5.0：封面 + 一页纸总览 + 第 1-4 章 + 第 10 章 + 附录 A")
 
 
 
