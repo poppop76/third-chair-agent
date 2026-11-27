@@ -351,7 +351,8 @@ class Orchestrator:
                  persona_of=None,
                  hints=None, hint_channel=None, hint_writer=None,
                  observe_store=None, reports=None,
-                 fact_timeout_s: float = 6.0) -> None:
+                 fact_timeout_s: float = 6.0,
+                 max_tool_turns: int = 2) -> None:
         self.store = store
         self.retriever = retriever
         self.client = client
@@ -395,6 +396,9 @@ class Orchestrator:
         # 6 秒是量出来的：提取的正常耗时是 2–4 秒，6 秒能覆盖绝大多数；
         # 再往上加，省下的那点时间会被「提取超时 → 记忆质量下降」吃掉。
         self.fact_timeout_s = max(0.0, float(fact_timeout_s))
+        # 工具回合上限（前 N 回合可以调工具，之后只能 submit）。
+        # 见 agent/loop.py 的 LoopBudget.max_tool_turns。
+        self.max_tool_turns = max(1, int(max_tool_turns))
         # 后台提示任务。
         #
         # 为什么放后台：提示的生成要调远端（审稿，必要时再重写一遍），
@@ -734,7 +738,8 @@ class Orchestrator:
                 on_event=on_event,
                 purpose="chat", temperature=0.35,
                 budget=LoopBudget(max_turns=4, max_tool_calls=6,
-                                  deadline_s=60.0, max_tokens=1500),
+                                  deadline_s=60.0, max_tokens=1500,
+                                  max_tool_turns=self.max_tool_turns),
                 text_field="reply",
                 # 形态复核：只有形状可疑时才问（见 guard.py / verifier.py）。
                 verifier=self._verifier(),

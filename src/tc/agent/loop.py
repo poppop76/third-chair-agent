@@ -316,6 +316,8 @@ class AgentLoop:
         turn = 0
         max_turns = budget.max_turns
         pending_defect = ""
+        # 这一轮的工具有没有返回「真东西」。
+        got_material = False
         while turn < max_turns:
             turn += 1
             if should_stop is not None and should_stop():
@@ -336,6 +338,10 @@ class AgentLoop:
             # 工具回合封顶（见 LoopBudget.max_tool_turns 的说明）：
             # 过了这个回合就只剩 submit——模型必须交卷。
             tool_turns_left = (turn <= budget.max_tool_turns)
+            # 这一轮拿到材料了就别再给了——
+            # 实测模型会拿着已有的结果再查两轮（4 次工具调用、3 次往返）。
+            if got_material:
+                tool_turns_left = False
             if (submit_tool is not None
                     and (is_last or not tool_turns_left)):
                 openai_tools = [submit_tool.to_openai()]
@@ -649,6 +655,11 @@ class AgentLoop:
                 output, status = _split_status(output)
                 if status:
                     status_texts.append(status)
+                elif output.strip():
+                    # 拿到**真东西** -> 模型有材料了，可以收口交卷。
+                    # 空串不算材料：那是「这一趟白跑」，
+                    # 还得让模型换个词再查一次。
+                    got_material = True
                 msgs.append({
                     "role": "tool",
                     "tool_call_id": tc.get("id", ""),

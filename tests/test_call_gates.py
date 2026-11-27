@@ -172,11 +172,57 @@ class TestCallRetry(unittest.TestCase):
         tgt = _FlakyTarget(fail_times=0, script=[tool_call] * 6)
         loop = self._loop(tgt)
         res = self._run(loop)
-        # 第 1、2 回合有工具；第 3 回合起只有 submit。
+        # 第 1 回合有工具；第 2 回合起只有 submit。
         self.assertEqual(sorted(tgt.seen_tools[0]), ["search_memory", "submit"])
-        self.assertEqual(sorted(tgt.seen_tools[1]), ["search_memory", "submit"])
-        self.assertEqual(tgt.seen_tools[2], ["submit"])
+        self.assertEqual(tgt.seen_tools[1], ["submit"])
         self.assertLessEqual(res.turns, 3)
+
+    def test_empty_result_allows_one_more_lookup(self):
+        """全是「没找到」-> 允许再查一轮（那叫迭代检索，不是打转）。"""
+        tool_call = {"content": "", "usage": {}, "raw": {},
+                     "tool_calls": [{"id": "c1", "name": "search_memory",
+                                     "arguments": json.dumps({"query": "x"})}]}
+        tgt = _FlakyTarget(fail_times=0, script=[tool_call] * 6)
+        loop = self._loop(tgt)
+
+        from tc.agent.loop import ToolSpec
+        tools = [ToolSpec(name="search_memory", description="d",
+                          parameters={"type": "object",
+                                      "properties": {"query": {"type": "string"}},
+                                      "required": ["query"]},
+                          handler=lambda a, c: "@@status@@没有找到相关记忆。")]
+        res = loop.run([{"role": "user", "content": "我有点累"}],
+                       tools=tools, submit_schema=REPLY_SCHEMA,
+                       text_field="reply",
+                       budget=LoopBudget(max_turns=4, deadline_s=20))
+        # 拿到的是「没找到」-> 第 2 回合仍然可以查。
+        self.assertEqual(sorted(tgt.seen_tools[1]), ["search_memory", "submit"])
+
+
+    def test_empty_tool_output_does_not_count_as_material(self):
+        """工具返回空串 -> 不算「拿到材料」，还能再查一轮。
+
+        空串是「这一趟白跑」，不是「查到了东西」。
+        把它算成材料会让模型被立刻收口交卷——
+        而它其实一个字都没拿到。
+        """
+        tool_call = {"content": "", "usage": {}, "raw": {},
+                     "tool_calls": [{"id": "c1", "name": "search_memory",
+                                     "arguments": json.dumps({"query": "x"})}]}
+        tgt = _FlakyTarget(fail_times=0, script=[tool_call] * 6)
+        loop = self._loop(tgt)
+
+        from tc.agent.loop import ToolSpec
+        tools = [ToolSpec(name="search_memory", description="d",
+                          parameters={"type": "object",
+                                      "properties": {"query": {"type": "string"}},
+                                      "required": ["query"]},
+                          handler=lambda a, c: "")]
+        loop.run([{"role": "user", "content": "我有点累"}],
+                 tools=tools, submit_schema=REPLY_SCHEMA,
+                 text_field="reply",
+                 budget=LoopBudget(max_turns=4, deadline_s=20))
+        self.assertEqual(sorted(tgt.seen_tools[1]), ["search_memory", "submit"])
 
 
 class TestCancel(unittest.TestCase):
