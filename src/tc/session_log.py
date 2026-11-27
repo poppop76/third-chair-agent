@@ -42,7 +42,13 @@ class ChatLog:
     落盘格式：state/sessions/<sid>.jsonl，一行一条记录。
     """
 
-    def __init__(self, root: Path | str | None = None) -> None:
+    def __init__(self, root: Path | str | None = None,
+                 me: str = "A") -> None:
+        # 会话历史**按身份隔离**。
+        # 不隔离的话，两个身份共用同一个 sid，A 的对话会被当成
+        # B 的上下文喂给模型——这是跨用户泄露的一条路径：
+        # 它**不经过记忆层**，所以隐私闸门拦不住它。
+        self.me = me
         self.root = Path(root) if root is not None else None
         self.dir = (self.root / "sessions") if self.root is not None else None
         if self.dir is not None:
@@ -51,9 +57,13 @@ class ChatLog:
 
     # ---------- 路径 ----------
 
+    def _key(self, sid: str) -> str:
+        """落盘键：带身份前缀。"""
+        return "%s__%s" % (self.me, sid)
+
     def path(self, sid: str) -> Path:
         assert self.dir is not None
-        return self.dir / f"{sid}.jsonl"
+        return self.dir / f"{self._key(sid)}.jsonl"
 
     # ---------- 写入 ----------
 
@@ -67,7 +77,7 @@ class ChatLog:
         rec = {"ts": ts or _now(), "role": role, "mode": mode,
                "text": text or ""}
         if self.dir is None:
-            self._mem.setdefault(sid, []).append(rec)
+            self._mem.setdefault(self._key(sid), []).append(rec)
             return rec
         with open(self.path(sid), "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -119,7 +129,7 @@ class ChatLog:
 
     def _read_all(self, sid: str) -> list[dict]:
         if self.dir is None:
-            return list(self._mem.get(sid, []))
+            return list(self._mem.get(self._key(sid), []))
         p = self.path(sid)
         if not p.exists():
             return []
@@ -147,7 +157,7 @@ class ChatLog:
         """新建一个会话，返回它的 id。"""
         sid = sid or self._new_id()
         if self.dir is None:
-            self._mem.setdefault(sid, [])
+            self._mem.setdefault(self._key(sid), [])
         else:
             p = self.path(sid)
             if not p.exists():
@@ -162,12 +172,19 @@ class ChatLog:
         """列出所有会话：id、开始时间、最后活动时间、轮数。"""
         out: list[dict] = []
         if self.dir is None:
+            pref = self.me + "__"
             for sid, recs in self._mem.items():
-                out.append(self._summary(sid, recs))
+                if not sid.startswith(pref):
+                    continue
+                out.append(self._summary(sid[len(pref):], recs))
             return out
+        pref = self.me + "__"
         for p in sorted(self.dir.glob("*.jsonl")):
             sid = p.stem
-            out.append(self._summary(sid, self._read_all(sid)))
+            if not sid.startswith(pref):
+                continue          # 别人的会话不看
+            out.append(self._summary(sid[len(pref):],
+                                     self._read_all(sid[len(pref):])))
         out.sort(key=lambda s: s.get("updated_at") or "", reverse=True)
         return out
 
@@ -183,12 +200,12 @@ class ChatLog:
 
     def exists(self, sid: str) -> bool:
         if self.dir is None:
-            return sid in self._mem
+            return self._key(sid) in self._mem
         return self.path(sid).exists()
 
     def delete(self, sid: str) -> bool:
         if self.dir is None:
-            return self._mem.pop(sid, None) is not None
+            return self._mem.pop(self._key(sid), None) is not None
         p = self.path(sid)
         if p.exists():
             p.unlink()
@@ -199,9 +216,13 @@ class ChatLog:
 
     @property
     def _pointer(self) -> Path | None:
+        """当前会话指针：按身份分文件。
+
+        共享一个指针的话，A 新建会话会把 B 也切走。
+        """
         if self.root is None:
             return None
-        return self.root / "current_session.txt"
+        return self.root / "sessions" / f"{self.me}.current"
 
     def current_id(self, default: str = "default") -> str:
         """当前会话 id（跨进程保留）。"""

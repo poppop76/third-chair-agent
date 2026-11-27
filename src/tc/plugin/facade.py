@@ -166,7 +166,8 @@ class ThirdChair:
         # 不是项目根目录——放根目录会被提交进版本库
         # （实测：会话指针与日志确实跑到了仓库根目录）。
         _state_dir = getattr(self.storage, "state_dir", None)
-        self.log = ChatLog(_state_dir or getattr(self.storage, "root", None))
+        self.log = ChatLog(_state_dir or getattr(self.storage, "root", None),
+                          me=user)
         self.states = state_store or self._resolve_states(self.storage)
 
         # ---------- 引擎 ----------
@@ -269,6 +270,12 @@ class ThirdChair:
         ch = getattr(self.storage, "hint_channel", None)
         if ch is not None:
             ch.me = v
+        # 会话历史也跟着身份走：
+        # 不换的话，A 会去读 B 的对话历史（跨用户泄露）。
+        try:
+            self.log.me = v
+        except AttributeError:
+            pass
 
     # ---------- 性格 ----------
 

@@ -10,6 +10,16 @@ from __future__ import annotations
 import json
 import urllib.error
 import urllib.request
+
+# urllib 默认会读 HTTP_PROXY / ALL_PROXY 环境变量。
+# 本项目的其它请求路径（_post_json_once）走裸 socket，**根本不走代理**，
+# 所以 SSE 走代理会变成两条路行为不一致：
+# 机器上有代理配置时，只有流式这条路会挂（报的还像网络故障）。
+#
+# 统一：**所有请求都不读代理环境变量**。
+# 真要走代理的场景不在这条路径上；需要时在这里显式加。
+_NO_PROXY_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}))
 from typing import Any, Iterator
 
 
@@ -228,7 +238,7 @@ def get_json(url: str, *, timeout: float = 15.0,
     for k, v in (headers or {}).items():
         req.add_header(k, v)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         raise HttpError(e.code, e.read().decode("utf-8", "replace")) from e
@@ -273,7 +283,7 @@ def _post_sse_once(url, payload, timeout, headers) -> Iterator[dict[str, Any]]:
     for k, v in (headers or {}).items():
         req.add_header(k, v)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
             for raw in resp:
                 line = raw.decode("utf-8", "replace").strip()
                 if not line or not line.startswith("data:"):
@@ -302,7 +312,7 @@ def post_stream(url: str, payload: dict[str, Any], *, timeout: float = 30.0,
     for k, v in (headers or {}).items():
         req.add_header(k, v)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
             for raw in resp:
                 line = raw.decode("utf-8", "replace").strip()
                 if not line:

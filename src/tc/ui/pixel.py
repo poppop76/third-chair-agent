@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from typing import Any
@@ -48,7 +49,10 @@ class PixelUI:
 
     def __init__(self, stream: Any = None, *, enabled: bool = True,
                  fps: float = 14.0, color: bool = True) -> None:
-        self.stream = stream
+        # 没传就用 stdout。
+        # （传 None 会让 start() 里的 write 抛异常，异常被吞掉后动效**静默关闭**——
+        #  症状是「终端里没有动效」，但代码看起来完全正常。）
+        self.stream = stream if stream is not None else sys.stdout
         self.enabled = can_animate(stream, enabled=enabled)
         self.fps = max(1.0, float(fps))
         # 颜色：光带本身表示进度，颜色再表示「离头多近」。

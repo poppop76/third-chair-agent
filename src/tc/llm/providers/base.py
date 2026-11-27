@@ -176,6 +176,79 @@ class OpenAICompatibleTarget(BaseTarget):
             # MiniMax 会忽略它，但发过去没意义；格式由提示词里的行式说明负责
         return p
 
+    def chat_streaming(self, messages, *, schema=None, temperature=0.35,
+                       max_tokens=400, timeout_s=None, purpose="chat",
+                       tools=None, tool_choice=None,
+                       on_delta=None) -> dict[str, Any]:
+        """流式调用。**返回形状与 chat() 完全一致**，调用方可以互换。
+
+        on_delta(kind, payload)：
+            ("content", str)   正文增量
+            ("tool", {"index": int, "name": str, "args": str})
+                工具调用增量；name 只在第一次出现时带，args 是增量片段。
+
+        为什么要有 tool 增量：**本项目的可见回复不在正文里**，
+        它在 submit 工具的 arguments（JSON 的 reply 字段）里。
+        只流正文的话，用户看到的仍然是空的。
+        """
+        import time
+        t0 = time.perf_counter()
+        payload = self._payload(messages, schema, temperature, max_tokens,
+                                tools, tool_choice)
+        payload["stream"] = True
+        chunks: list[str] = []
+        tool_calls: list[dict[str, Any]] = []
+        names: dict[int, str] = {}
+        finish_reason = ""
+        usage: dict[str, Any] = {}
+        try:
+            for event in post_sse(f"{self.base_url}/chat/completions", payload,
+                                  timeout=timeout_s or self.timeout_s,
+                                  headers=self._headers()):
+                if event.get("usage"):
+                    usage = event["usage"]
+                choices = event.get("choices") or []
+                if not choices:
+                    continue
+                ch = choices[0]
+                if ch.get("finish_reason"):
+                    finish_reason = ch["finish_reason"]
+                delta = ch.get("delta") or {}
+                text = delta.get("content") or ""
+                if text:
+                    chunks.append(text)
+                    if on_delta is not None:
+                        on_delta("content", text)
+                for tc in (delta.get("tool_calls") or []):
+                    ti = int(tc.get("index", 0) or 0)
+                    while len(tool_calls) <= ti:
+                        tool_calls.append({"id": "", "name": "", "arguments": ""})
+                    slot = tool_calls[ti]
+                    if tc.get("id"):
+                        slot["id"] = tc["id"]
+                    fn = tc.get("function") or {}
+                    frag = fn.get("arguments") or ""
+                    name = fn.get("name") or ""
+                    if name and not names.get(ti):
+                        names[ti] = name
+                        slot["name"] = name
+                    if frag:
+                        slot["arguments"] += frag
+                    if on_delta is not None and (name or frag):
+                        on_delta("tool", {"index": ti,
+                                          "name": names.get(ti, ""),
+                                          "args": frag})
+        except HttpError as e:
+            raise TargetError(f"远端流式调用失败: {e}") from e
+        except Exception as e:
+            raise TargetError(f"远端流式不可达: {e}") from e
+        total_ms = (time.perf_counter() - t0) * 1000
+        self._record(purpose, {**payload, "usage": usage}, total_ms)
+        content = "".join(chunks)
+        return {"content": content, "usage": usage, "tool_calls": tool_calls,
+                "finish_reason": finish_reason, "raw": {}}
+
+
     def chat(self, messages, *, schema=None, temperature=0.35, max_tokens=400,
              timeout_s=None, purpose="chat", tools=None, tool_choice=None) -> dict[str, Any]:
         import time

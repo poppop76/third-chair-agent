@@ -89,6 +89,76 @@ class AgentResult:
     retried_after_truncation: bool = False
 
 
+
+
+def _partial_reply(args: str) -> str:
+    """从**半截 JSON** 里抠出 reply 字段的当前值（尽力而为）。
+
+    流式下工具参数是分片到达的，不能等 JSON 完整了再解析——
+    那就等于没有流式。所以这里扫一遍，把已经能确定的部分取出来。
+
+    遇到未闭合的转义就停在最后一个完整字符，等下一片到了再继续。
+    """
+    i = args.find('"reply"')
+    if i < 0:
+        return ""
+    j = args.find(":", i)
+    if j < 0:
+        return ""
+    k = j + 1
+    while k < len(args) and args[k] in " \t\r\n":
+        k += 1
+    if k >= len(args) or args[k] != '"':
+        return ""
+    out: list[str] = []
+    m = k + 1
+    while m < len(args):
+        c = args[m]
+        if c == "\\":
+            if m + 1 >= len(args):
+                break
+            nxt = args[m + 1]
+            simple = {"n": "\n", "t": "\t", "r": "\r", '"': '"',
+                      "\\": "\\", "b": "\b", "f": "\f"}
+            if nxt in simple:
+                out.append(simple[nxt]); m += 2; continue
+            if nxt == "u" and m + 6 <= len(args):
+                try:
+                    out.append(chr(int(args[m + 2:m + 6], 16))); m += 6; continue
+                except ValueError:
+                    break
+            break
+        if c == '"':
+            break
+        out.append(c)
+        m += 1
+    return "".join(out)
+
+
+def _delta_adapter(on_event):
+    """把 provider 的增量翻译成「回复正文」的增量事件。
+
+    只认 submit 工具的 reply 字段——
+    其他工具的中间产物不该出现在用户眼前。
+    """
+    args: dict[int, str] = {}
+    sent = 0
+
+    def cb(kind, payload):
+        nonlocal sent
+        if kind != "tool":
+            return
+        idx = int(payload.get("index", 0) or 0)
+        if payload.get("name") != "submit":
+            return
+        args[idx] = args.get(idx, "") + (payload.get("args") or "")
+        text = _partial_reply(args[idx])
+        if len(text) > sent:
+            on_event({"kind": "delta", "text": text[sent:]})
+            sent = len(text)
+
+    return cb
+
 class AgentLoop:
     """带工具调用的模型循环。"""
 
@@ -119,6 +189,12 @@ class AgentLoop:
         budget = budget or LoopBudget()
         t0 = time.perf_counter()
         target = target or self.client.target_for(purpose, ctx)
+        # 流式：只有远端且目标支持时才走。
+        # 本地 Ollama 的流式语义不一样，这里不接。
+        _streamer = None
+        if (on_event is not None and not getattr(target, "is_local", False)
+                and hasattr(target, "chat_streaming")):
+            _streamer = _delta_adapter(on_event)
 
         submit_tool = (as_tool("submit", "提交本次任务的最终结果", submit_schema)
                        if submit_schema is not None else None)
@@ -165,7 +241,18 @@ class AgentLoop:
             call_failed = False
             while True:
                 try:
-                    res = target.chat(
+                    if _streamer is not None:
+                        res = target.chat_streaming(
+                        msgs,
+                        tools=openai_tools or None,
+                        tool_choice=None,
+                        temperature=temperature,
+                        max_tokens=turn_tokens,
+                        purpose=purpose,
+                        on_delta=_streamer,
+                    )
+                    else:
+                        res = target.chat(
                         msgs,
                         tools=openai_tools or None,
                         tool_choice=None,

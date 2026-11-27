@@ -30,6 +30,33 @@ from .ui import PixelUI
 PROMPT = "> "
 
 
+# ---------- 形态说明 ----------
+MODE_DESC = {
+    "chat": "日常陪伴（说的话只有你知道）",
+    "private": "私密倾诉（写进只有你可见的那一层）",
+    "mediation": "冲突翻译（双方都在场才进行）",
+}
+
+
+def _role_lines(chair, mode: str) -> list[str]:
+    """这个 AI 的角色设定：它是谁、什么人格、和你的关系、不做什么。
+
+    这是**给人看的设定**，不是产品行为——所以放在 CLI 这一侧，不进引擎。
+    """
+    p = getattr(chair, "persona", None)
+    pname = getattr(p, "name", None) or "默认"
+    pdesc = getattr(p, "desc", "") or ""
+    return [
+        "  它是谁       %s —— 关系辅助型 AI 伴侣" % getattr(chair, "name", "第三把椅子"),
+        "  人格         %s%s" % (pname, ("（%s）" % pdesc) if pdesc else ""),
+        "  和你的关系   陪你聊、帮你记；你需要的时候，"
+        "替你把想说的话递到对方那边",
+        "  它不做       不替你表态 · 不把你的私话传给对方 · "
+        "不劝分劝合 · 不做心理诊断",
+        "  现在的形态   %s" % MODE_DESC.get(mode, mode),
+    ]
+
+
 def _local_time(ts: str) -> str:
     """时间戳转本地时间显示。
 
@@ -63,8 +90,9 @@ class Command:
 
 COMMANDS = [
     Command("/help", "", "显示命令表"),
-    Command("@名字", "<正文>", "在群聊里 @ 它来唤起；终端里直接说话也一样"),
+    Command("(直接说话)", "", "不用命令，直接说就行"),
     Command("/status", "", "显示当前形态、状态量、模型与索引状态"),
+    Command("/ai", "", "看这个 AI 的设定：它是谁、什么人格、和你的关系、不做什么"),
     Command("/mode", "<chat|private|mediation>", "切换形态"),
     Command("/as", "<A|B>", "切换身份（开发调试用）"),
     Command("/mem", "<list|scope>", "列出可见记忆 / 显示本次允许范围与召回来源"),
@@ -105,6 +133,11 @@ class Repl:
         self.app = app
         self.chair = app.chair
         self.pending: list = []
+        # 流式输出：已经逐字打出去的正文。
+        # 回复正文是从输出队列 flush 出来的，所以流式打过之后要**去重**，
+        # 否则同一段话会显示两遍。
+        self._streamed: list[str] = []
+        self._streaming = False
         # 终端动效。
         #
         # **它是可选的**：关掉 / 不是 TTY / 不支持 ANSI 时，
@@ -117,9 +150,33 @@ class Repl:
 
     # ---------- 输出 ----------
 
+    def _on_event(self, ev) -> None:
+        """回合里的事件：动效走 UI，流式正文直接打印。"""
+        self.ui.handle_event(ev)
+        if not isinstance(ev, dict) or ev.get("kind") != "delta":
+            return
+        t = ev.get("text") or ""
+        if not t:
+            return
+        if not self._streaming:
+            self._streaming = True
+            # 动效和正文抢同一行——正文来了就让位。
+            self.ui.stop()
+        self._streamed.append(t)
+        sys.stdout.write(t)
+        sys.stdout.flush()
+
     def _flush(self) -> None:
         for block in self.chair.drain():
+            if self._streamed and block.strip() == "".join(self._streamed).strip():
+                # 已经流式逐字打过，别再打一遍。
+                self._streamed = []
+                self._streaming = False
+                print()
+                continue
             print(block)
+        self._streamed = []
+        self._streaming = False
 
     def _say(self, text: str) -> None:
         print(text)
@@ -128,11 +185,16 @@ class Repl:
 
     def run(self) -> int:
         info = self.app.startup()
-        print(f"第三把椅子 · 终端  (用户 {self.app.user} · 形态 {self.app.mode})")
-        print(f"索引就绪：重建 {info.get('rebuilt', 0)} 个文件，跳过 {info.get('skipped', 0)} 个")
-        print(f"直接说话即可；也可以 @{self.chair.name} 开头"
-              f"（群里 @ 它才会唤起它）。")
-        print("输入 /help 看命令表。\n")
+        print(f"{self.chair.name} · 终端    你是 {self.app.user}")
+        print()
+        for line in _role_lines(self.chair, self.app.mode):
+            print(line)
+        print()
+        print("  记忆索引已就绪"
+              f"（新建 {info.get('rebuilt', 0)} 条，复用 {info.get('skipped', 0)} 条）")
+        print("  直接说话就行，不用敲命令。"
+              "/help 看命令表 · /ai 看它的设定 · /persona 换它的人格")
+        print()
         while True:
             self._flush()
             try:
@@ -159,6 +221,7 @@ class Repl:
         handlers = {
             "/help": self._help,
             "/status": self._status,
+        "/ai": self._ai,
             "/mode": self._mode,
             "/as": self._as,
             "/mem": self._mem,
@@ -214,14 +277,26 @@ class Repl:
 
     # ---------- 状态 ----------
 
+    def _ai(self, arg: str = "") -> int:
+        """看这个 AI 的完整设定。"""
+        self._say(f"{self.chair.name} 的设定")
+        self._say("")
+        for line in _role_lines(self.chair, self.app.mode):
+            self._say(line)
+        self._say("")
+        self._say("换人格：/persona gentle | cold | energetic | default")
+        self._say("换形态：/mode chat | private | mediation")
+        return 0
+
     def _status(self, arg: str = "") -> int:
         chair = self.chair
         st = chair.proactive.state(self.app.user)
         info = chair.describe()
         self._say(f"用户 {self.app.user} · 形态 {self.app.mode}")
         self._say(f"允许读取：{sorted(chair.context().allowed_scopes)}")
-        self._say(f"待说的事 {st.pending_weight:.0f} / 开口门槛 {st.threshold:.0f}"
-                  f" · 勿扰至 {st.quiet_until or '无'}")
+        self._say(f"想说的话攒了 {st.pending_weight:.0f} 份"
+                   f"（攒到 {st.threshold:.0f} 就会开口）"
+                   f" · 勿扰至 {st.quiet_until or '无'}")
         models = []
         if info.get("remote_model"):
             models.append(f"远端 {info['remote_model']}")
@@ -229,6 +304,9 @@ class Repl:
             models.append(f"本地 {info['local_model']}")
         self._say("模型：" + (" · ".join(models) if models else "没有模型端点"))
         self._say(f"嵌入 {info['embedder']} · 索引目录 {info['index_root']}")
+        self._say("")
+        self._say(f"它是 {getattr(self.chair.persona, 'name', '默认')}"
+                   " —— 关系辅助型 AI 伴侣（/ai 看完整设定）")
         return 0
 
     def _mode(self, arg: str = "") -> int:
@@ -937,7 +1015,7 @@ class Repl:
         try:
             reply = self.chair.chat(text, user=self.app.user, mode=self.app.mode,
                                     history=hist or None,
-                                    on_event=self.ui.handle_event)
+                                    on_event=self._on_event)
         finally:
             # 无论成功还是异常，动效都要停下来并擦干净——
             # 否则终端上会留下一行半截图形。
