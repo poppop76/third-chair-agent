@@ -89,6 +89,16 @@ REPLY_SCHEMA = {
         },
         "wants_continue": {"type": "boolean",
                            "description": "用户是否还想继续聊下去"},
+        "reply_closing": {
+            "type": "boolean",
+            "description": "**你这句回复是不是在收尾**"
+                           "（表示这段对话到此为止、不再往下聊了）。"
+                           "只有真正的收尾句才是 true——"
+                           "「你想说的时候再说」「先不说了」「好，先放着」"
+                           "这类；安抚、追问、建议都不是。"
+                           "如果它和 state 打架，以它为准："
+                           "写了收尾句，就别再追问、也别再记东西。",
+        },
         "addressing_partner": {"type": "boolean",
                                "description": "用户这句话是在对伴侣说，还是在对自己说"},
         # --- 记忆 ---
@@ -137,7 +147,8 @@ REPLY_SCHEMA = {
                            "的一句话；否则留空字符串。",
         },
     },
-    "required": ["reply", "state", "wants_continue", "addressing_partner",
+    "required": ["reply", "state", "wants_continue", "reply_closing",
+                 "addressing_partner",
                  "worth_remembering", "memory_type", "memory_content",
                  "memory_promote", "relay_text"],
 }
@@ -175,6 +186,14 @@ REPLY_SYSTEM = """你是「第三把椅子」——一段关系里的第三个�
 - 「今天好累」「我有点撑不住」-> 对自己说
 - 「你说我该怎么办」-> 对 AI 说
 拿不准时想想：这句话里有没有一个「你」指的是伴侣。
+
+关于 reply_closing：
+这问你**自己刚写的那句话**是什么形状——是不是在收尾。
+- 收尾句（用户想停下来）：「好，那就先不说」「你想说的时候再说」
+  「先放着，回头聊」——reply_closing = true。
+- 不是收尾：接住情绪、追问、给建议、提到共同记忆——reply_closing = false。
+写收尾句的时候 state 也要填 withdrawn，reply_closing 填 true。
+两处不一致时以 reply_closing 为准——代码靠它裁决要不要追问、要不要记东西。
 
 关于 state：
 - neutral：正常交流（分享、提问、抱怨但仍在互动）
@@ -233,6 +252,7 @@ REPLY_SYSTEM = """你是「第三把椅子」——一段关系里的第三个�
 reply: 你的回复内容
 state: neutral
 wants_continue: true
+reply_closing: false
 addressing_partner: false
 worth_remembering: false
 memory_type:
@@ -515,6 +535,20 @@ class Orchestrator:
         if state not in ("neutral", "escalated", "withdrawn"):
             state = "neutral"
         wants = bool(data.get("wants_continue", True))
+
+        # 收尾句优先。
+        #
+        # 为什么它比 state 可信：state 是模型对**用户状态**的判断，
+        # 会判错；reply_closing 问的是**它自己刚写的那句话**是什么形状，
+        # 那是一眼就知道的事。
+        #
+        # 判错的方向也要选对：
+        # 把收尾当成还在聊 -> 明明用户说「不说了」，AI 还追问、还问要不要记住；
+        # 把普通回复当成收尾 -> AI 突然不吭声，用户以为被无视。
+        # 后者更糟，所以收尾优先。
+        if data.get("reply_closing"):
+            state = "withdrawn"
+            wants = False
 
         if state == "withdrawn" or not wants:
             state = "withdrawn"

@@ -205,6 +205,26 @@ class Repl:
     def _say(self, text: str) -> None:
         print(text)
 
+    def _log_error(self, exc: Exception, line: str = "") -> None:
+        """把异常留痕，但不刷屏。
+
+        不留痕的话，终端上只看到一句「没能接住」，
+        事后完全查不出是哪一步坏的。
+        """
+        try:
+            log = getattr(self.app, "span_log", None)
+            if log is None:
+                return
+            from tc.core.protocol import Span
+            log.write(Span(
+                name="cli_error",
+                attributes={"error": type(exc).__name__,
+                            "detail": str(exc)[:200],
+                            "line": (line or "")[:80]},
+                status="error", duration_ms=0.0))
+        except Exception:
+            pass
+
     # ---------- 主循环 ----------
 
     def run(self) -> int:
@@ -226,7 +246,14 @@ class Repl:
             except (EOFError, KeyboardInterrupt):
                 print()
                 return 0
-            code = self.dispatch(line)
+            try:
+                code = self.dispatch(line)
+            except Exception as e:
+                # 命令也可能是任何一段代码崩了。
+                # 终端要活着——它是研发的窗口，死了就得重开。
+                self._say(f"（这条没能处理完：{type(e).__name__}）")
+                self._log_error(e, line)
+                code = 0
             if code == 0 and line.strip() in ("/quit", "/q"):
                 return 0
 
@@ -1040,6 +1067,14 @@ class Repl:
             reply = self.chair.chat(text, user=self.app.user, mode=self.app.mode,
                                     history=hist or None,
                                     on_event=self._on_event)
+        except Exception as e:
+            # 一轮对话崩了，**不该把整个终端带走**：
+            # 会话还在、记忆还在，用户还能接着说话。
+            # 兜底文案跟引擎用的一致（client.degraded_reply），
+            # 别让用户以为是自己说错了什么。
+            self._say(self.chair.client.degraded_reply())
+            self._log_error(e, text)
+            return 0
         finally:
             # 无论成功还是异常，动效都要停下来并擦干净——
             # 否则终端上会留下一行半截图形。

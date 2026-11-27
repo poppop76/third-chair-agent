@@ -48,6 +48,14 @@ from .guard import (
 )
 
 
+# 工具的「状态回执」前缀。
+#
+# 状态回执 = 「没有数据」「没权限」「出错了」这类**系统内部状态**的话。
+# 模型看到的是去掉前缀的正文；代码留一份，用来检查
+# 「模型是不是把系统内部的话原样念给了用户」。
+STATUS_PREFIX = "@@status@@"
+
+
 @dataclass
 class ToolSpec:
     """一个工具的完整声明：给模型的形状 + 给代码的执行体。"""
@@ -257,6 +265,8 @@ class AgentLoop:
         calls_made = 0
         text_retries = 0
         repairs = 0
+        # 这一轮里工具回过的「状态回执」。回复闸门要拿它做检查。
+        status_texts: list[str] = []
         result = AgentResult()
 
         # 回合上限是**硬预算**（模块说明里那条）：修复回合也从里面扣。
@@ -387,7 +397,8 @@ class AgentLoop:
 
             if submit_data is not None:
                 verdict = self._gate(submit_data, schema, text_field,
-                                      verifier, instructions, user_text)
+                                      verifier, instructions, user_text,
+                                      status_texts)
                 if verdict.ok:
                     result.data = submit_data
                     result.content = content
@@ -480,7 +491,8 @@ class AgentLoop:
                         return result
                     data = {text_field: prose}
                     verdict = self._gate(data, schema, text_field,
-                                          verifier, instructions, user_text)
+                                          verifier, instructions, user_text,
+                                          status_texts)
                     if not verdict.ok:
                         if repairs < max_repairs:
                             repairs += 1
@@ -557,6 +569,11 @@ class AgentLoop:
                     except Exception:
                         pass
                 output = self._run_tool(tc, tools, ctx, budget)
+                # 状态回执单独收起来：它是系统内部的话，
+                # 不该被模型原样转述给用户（见 guard 的 status_quote 判据）。
+                output, status = _split_status(output)
+                if status:
+                    status_texts.append(status)
                 msgs.append({
                     "role": "tool",
                     "tool_call_id": tc.get("id", ""),
@@ -569,7 +586,7 @@ class AgentLoop:
                 msgs.append({"role": "user", "content": final_instructions})
 
         result.elapsed_ms = (time.perf_counter() - t0) * 1000
-        if pending_defect:
+        if pending_defect and not result.stopped_because:
             # 修复没来得及做（预算用完了）——照样不能把那版回复发出去。
             result.ok = False
             result.stopped_because = f"回复未通过形态检查（{pending_defect}）"
@@ -612,7 +629,8 @@ class AgentLoop:
 
     # ---------- 形态闸门 ----------
     def _gate(self, data: dict, schema: dict, text_field: str | None,
-              verifier, instructions: str = "", user_text: str = "") -> Verdict:
+              verifier, instructions: str = "", user_text: str = "",
+              status_texts: list[str] | None = None) -> Verdict:
         """给一次提交把关。
 
         三道：
@@ -629,7 +647,8 @@ class AgentLoop:
             reply = str(data.get(text_field) or "")
             defects.extend(inspect(
                 reply, schema=schema, instructions=instructions,
-                field_name=text_field, user_text=user_text).defects)
+                field_name=text_field, user_text=user_text,
+                status_texts=status_texts).defects)
         d = memory_contract(data, schema)
         if d is not None:
             defects.append(d)
@@ -637,7 +656,13 @@ class AgentLoop:
         verdict = Verdict(ok=not fatal, text=reply, defects=defects)
         if verdict.needs_review and verifier is not None:
             try:
-                fv = verifier(reply)
+                fv = verifier(reply, user_message=user_text)
+            except TypeError:
+                # 自定义的复核器可能只收一个参数。
+                try:
+                    fv = verifier(reply)
+                except Exception:
+                    fv = None
             except Exception:
                 fv = None
             if fv is not None and getattr(fv, "ok", False) \
@@ -684,6 +709,19 @@ def _system_text(msgs: list[dict]) -> str:
     """
     return "\n".join(str(m.get("content") or "") for m in msgs
                      if m.get("role") == "system")
+
+
+def _split_status(text: str) -> tuple[str, str]:
+    """把工具回执拆成「给模型看的话」和「这是状态回执」。
+
+    前缀是约定好的，所以拆得开——**不靠词表**，
+    也不用猜哪句话像是系统在自说自话。
+    """
+    s = str(text or "")
+    if s.startswith(STATUS_PREFIX):
+        body = s[len(STATUS_PREFIX):]
+        return body, body
+    return s, ""
 
 
 def _emit_event(on_event, event: dict) -> None:

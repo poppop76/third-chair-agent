@@ -187,6 +187,30 @@ def echoed_template(value: str, field_name: str, instructions: str) -> bool:
     return bool(line) and line in _squash(instructions)
 
 
+def quoted_status(reply: str, status_texts, min_run: int = 6) -> str:
+    """回复里是不是把工具的「状态回执」原样念了出来。
+
+    工具回执（没有数据 / 没权限 / 出错）说的是**系统内部的状态**，
+    不是给用户听的话。原样念出来，用户会看到
+    「今天没有可用的设备观察数据」这种莫名其妙的东西。
+
+    判据是**原样重合**：回执是代码自己写的，模型要照抄才会重合。
+    「改写过的念法」结构上抓不到——那种交给提示词规则（见 orchestrator 的
+    REPLY_SYSTEM 第 8 条）。
+    """
+    if not reply or not status_texts:
+        return ""
+    for st in status_texts:
+        st = str(st or "").strip()
+        if len(st) < min_run:
+            continue
+        for i in range(len(st) - min_run + 1):
+            frag = st[i:i + min_run]
+            if frag in reply:
+                return frag
+    return ""
+
+
 def _sentences(text: str) -> list[str]:
     return [p for p in _SENT_SPLIT_RE.split(text) if p.strip()]
 
@@ -218,7 +242,8 @@ def _snippet_around(text: str, needle: str) -> str:
 
 def inspect(text: str, *, schema: dict | None = None,
             max_sent: int | None = None, instructions: str = "",
-            field_name: str = "reply", user_text: str = "") -> Verdict:
+            field_name: str = "reply", user_text: str = "",
+            status_texts=None) -> Verdict:
     """检查一段「给用户看的话」。
 
     返回的 Verdict：
@@ -265,6 +290,15 @@ def inspect(text: str, *, schema: dict | None = None,
         defects.append(Defect(
             "template", "回复是提示词里的格式模板原样抄回来的",
             clean[:40], fatal=True))
+
+    # 2.6 工具状态回执被原样念出来
+    frag = quoted_status(clean, status_texts)
+    if frag:
+        defects.append(Defect(
+            "status_quote",
+            "回复里原样念了工具的状态回执——那是系统内部的话，"
+            "不是给用户听的",
+            frag, fatal=True))
 
     # 3 协议自指：回复在谈协议，不是在跟用户说话
     low = clean.lower()

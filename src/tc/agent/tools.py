@@ -30,7 +30,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..core.protocol import Context
-from .loop import ToolSpec
+from .loop import STATUS_PREFIX, ToolSpec
 
 
 def _is_impression(h) -> bool:
@@ -267,13 +267,13 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
             return "当前环境没有启用印象层。"
         scope = f"p_{ctx.user}"
         if not _may_leave(scope, ctx):
-            return ("这一层的印象没有授权外发，所以不展示。")
+            return (STATUS_PREFIX + "这一层的印象没有授权外发，所以不展示。")
         try:
             imps = [i for i in imp_store.list(ctx.user) if i.status == "active"]
         except Exception as e:
-            return f"读取印象失败：{type(e).__name__}: {e}"
+            return STATUS_PREFIX + f"读取印象失败：{type(e).__name__}: {e}"
         if not imps:
-            return ("目前还没有形成稳定的印象。"
+            return (STATUS_PREFIX + "目前还没有形成稳定的印象。"
                     "印象需要反复出现的证据才成立，一次性的情绪不算。")
         lines = [f"- {i.statement}（置信 {i.confidence:.2f}，{len(i.evidence)} 条证据）"
                  for i in imps[:8]]
@@ -299,13 +299,13 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
             return "当前环境没有启用情景层。"
         scope = f"p_{ctx.user}"
         if not _may_leave(scope, ctx):
-            return ("这一层的对话没有授权外发，所以不展示。")
+            return (STATUS_PREFIX + "这一层的对话没有授权外发，所以不展示。")
         query = str(args.get("query", "") or args.get("topic", "") or "").strip()
         try:
             if not query:
                 eps = ep_store.list_episodes(scope)[-6:]
                 if not eps:
-                    return "还没有可翻的对话段。"
+                    return STATUS_PREFIX + "还没有可翻的对话段。"
                 rows = []
                 for e in eps:
                     topic = e.topic or "（没话题）"
@@ -346,15 +346,15 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
         只有当用户提到「见面 / 到哪了 / 还在路上 / 约好了几点」这类话时才查。
         """
         if date_mode is None:
-            return "当前环境没有启用约会模式。"
+            return STATUS_PREFIX + "当前环境没有启用约会模式。"
         if ctx is None:
             return "没有可用的会话上下文。"
         try:
             s = date_mode.active(getattr(ctx, "user", "") or "A")
         except Exception as e:
-            return f"读取约会模式失败：{type(e).__name__}: {e}"
+            return STATUS_PREFIX + f"读取约会模式失败：{type(e).__name__}: {e}"
         if s is None:
-            return "现在没有进行中的约会模式。"
+            return STATUS_PREFIX + "现在没有进行中的约会模式。"
         left = ""
         try:
             from datetime import datetime, timezone
@@ -391,21 +391,21 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
            数据只有里程、段数、次数、时段——别的都是你的猜测。
         """
         if observations is None:
-            return "当前环境没有接入设备观察。"
+            return STATUS_PREFIX + "当前环境没有接入设备观察。"
         if ctx is None:
             return "没有可用的会话上下文。"
         user = getattr(ctx, "user", "") or "A"
         try:
             data = observations.summary(user)
         except Exception as e:
-            return f"读取设备观察失败：{type(e).__name__}: {e}"
+            return STATUS_PREFIX + f"读取设备观察失败：{type(e).__name__}: {e}"
         shared = []
         try:
             shared = observations.shared_days(limit=3)
         except Exception:
             shared = []
         if not data.get("has_data") and not shared:
-            return "今天没有可用的设备观察数据。"
+            return STATUS_PREFIX + "今天没有可用的设备观察数据。"
         lines = [f"[{data.get('date')}]"]
         km = data.get("driving_km") or 0
         if km:

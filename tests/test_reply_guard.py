@@ -150,6 +150,36 @@ class TestInspect(unittest.TestCase):
         self.assertFalse(v.fatal)
 
 
+class TestStatusQuote(unittest.TestCase):
+    """工具的状态回执（没有数据 / 没权限）不许被原样念给用户。"""
+
+    def test_quoting_a_status_verbatim_is_rejected(self):
+        v = inspect("今天没有可用的设备观察数据，看起来就是累了。",
+                    schema=REPLY_SCHEMA,
+                    status_texts=["今天没有可用的设备观察数据。"])
+        self.assertFalse(v.ok)
+        self.assertIn("status_quote", [d.code for d in v.defects])
+
+    def test_paraphrase_is_not_caught_by_the_structural_check(self):
+        """改写过的念法结构上抓不到——那是提示词第 8 条管的。
+
+        这条用例把边界写清楚：不要以为结构判据能覆盖所有情况。
+        """
+        v = inspect("今天没有行程数据可看，看起来就是累了。",
+                    schema=REPLY_SCHEMA,
+                    status_texts=["今天没有可用的设备观察数据。"])
+        self.assertTrue(v.ok, v.summary)
+
+    def test_normal_reply_passes(self):
+        v = inspect("今天开了挺远的吧，先歇会儿。", schema=REPLY_SCHEMA,
+                    status_texts=["今天没有可用的设备观察数据。"])
+        self.assertTrue(v.ok, v.summary)
+
+    def test_no_status_texts_is_fine(self):
+        v = inspect("今天没有行程数据可看。", schema=REPLY_SCHEMA)
+        self.assertTrue(v.ok, v.summary)
+
+
 class TestMemoryContract(unittest.TestCase):
     def test_worth_true_but_empty_content_is_a_defect(self):
         d = memory_contract({"worth_remembering": True, "memory_content": ""},
@@ -251,6 +281,40 @@ class TestStreamingAbort(unittest.TestCase):
         adapter("tool", {"index": 0, "name": "submit",
                          "args": '挺累的。"'})
         self.assertEqual("".join(e["text"] for e in seen), "嗯，听着就挺累的。")
+
+
+class TestMoodCrossCheck(unittest.TestCase):
+    """state 与 wants_continue 打架时的裁决，以及收尾句优先。"""
+
+    def _mood(self, data):
+        from tc.orchestrator import Orchestrator
+        return Orchestrator._mood_from(data, None)
+
+    def test_closing_reply_wins_over_neutral_state(self):
+        """模型写了收尾句却把 state 填成 neutral -> 按收尾处理。
+
+        不这么做的话：用户说了「不说了」，AI 还在追问、
+        还在问「要记住吗」——用户明明已经收手了。
+        """
+        m = self._mood({"state": "neutral", "wants_continue": True,
+                        "reply_closing": True})
+        self.assertEqual(m.state, "withdrawn")
+        self.assertFalse(m.wants_continue)
+
+    def test_withdrawn_state_still_wins(self):
+        m = self._mood({"state": "withdrawn", "wants_continue": True,
+                        "reply_closing": False})
+        self.assertEqual(m.state, "withdrawn")
+
+    def test_wants_continue_false_still_wins(self):
+        m = self._mood({"state": "neutral", "wants_continue": False,
+                        "reply_closing": False})
+        self.assertEqual(m.state, "withdrawn")
+
+    def test_normal_reply_stays_neutral(self):
+        m = self._mood({"state": "neutral", "wants_continue": True,
+                        "reply_closing": False})
+        self.assertEqual(m.state, "neutral")
 
 
 class _LeakingTarget(MockTarget):

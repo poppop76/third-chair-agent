@@ -436,14 +436,16 @@ class MockTarget(BaseTarget):
 
     @staticmethod
     def _echo_text(messages) -> str:
-        """回显模型拿到的**内容**（用户的话 + 工具结果），不含系统提示。
+        """回显**用户说的话**，不含系统提示、不含工具回执。
 
-        真实泄露的样子是「模型把听到的、读到的东西复述进回复」。
+        真实泄露的样子是「模型把听到的东西原样复述进回复」。
         系统提示不在里面——那部分是协议，
-        「把协议原文抄回来」是另一种故障，形态闸门会先拦掉它。
+        「把协议原文抄回来」是另一种故障，形态闸门会先拦掉它；
+        工具回执也不在里面——那是系统内部状态，
+        同样由形态闸门拦（见 agent/guard.py 的 status_quote）。
         """
         parts = [str(m.get("content") or "") for m in messages
-                 if m.get("role") != "system"]
+                 if m.get("role") == "user"]
         return "\n".join(p for p in parts if p)
 
     def chat(self, messages, *, schema=None, temperature=0.35, max_tokens=400,
