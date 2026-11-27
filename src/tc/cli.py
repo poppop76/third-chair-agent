@@ -28,6 +28,7 @@ from .app import App
 from .config import load_config
 from .plugin import MediationProtocolError
 from .ui import PixelUI
+from .ui.typing import Typewriter
 
 PROMPT = "> "
 
@@ -205,10 +206,26 @@ class Repl:
         # 否则同一段话会显示两遍。
         self._streamed: list[str] = []
         self._streaming = False
-        # 取消信号：用户又发话了 / Ctrl-C -> 立刻中止当前轮。
+        # 取消信号：Ctrl-C -> 中止当前轮。
+        #
+        # 注意：**用户又发一句话不再中止当前轮**——
+        # 那句话进队列排队（见 _on_input_line）。
+        # 「不打断回答」是产品决定：让 AI 说完整，
+        # 比让用户重说一句更值钱。
         self._cancel = threading.Event()
-        # 这一轮还在跑吗（决定新输入是「插队」还是「排队」）。
+        # 这一轮还在跑吗。
         self._busy = False
+        # 打字机：模型产出与界面显示分成两条速率。
+        #
+        # 为什么要分开：模型生成比人读快几十倍。
+        # 按生成速度直接打，打完用户还没读完，后台已经闲着了；
+        # 他读完再输入下一句，那一句要重新等一次完整生成。
+        # 慢一点打，后台就一直有余量——
+        # 用户在这段时间里把下一句说了，后台立刻开始下一轮。
+        self._tw = Typewriter(cps=18.0, on_write=self._tw_begin,
+                              on_idle=self._tw_idle)
+        # 提示符打出来过没有（用户按下回车就把它消费掉了）。
+        self._prompt_shown = False
         # 后台读输入。
         self._reader = _InputReader()
         self._reader.on_line = self._on_input_line
@@ -242,49 +259,92 @@ class Repl:
             return
         if not self._streaming:
             self._streaming = True
-            # 动效和正文抢同一行——正文来了就让位。
-            self.ui.stop()
         self._streamed.append(t)
-        sys.stdout.write(t)
-        sys.stdout.flush()
+        # **进缓冲，不直接打**——
+        # 显示速度由渲染线程决定，不由模型决定。
+        self._tw.push(t)
 
     def _erase_streamed(self) -> None:
-        """擦掉已经流式打出来的半截。
+        """这一轮的输出作废：没打出去的丢掉，打出去的擦掉。
 
-        用回车 + 空格覆盖当前行——终端里最省事、
-        也最不容易出错的做法（不依赖终端的具体能力）。
-        擦完把动效叫回来：流式开始时动效让位给了正文。
+        两边都要处理——
+        只擦不丢，用户会看到作废的半截后面又接上新内容；
+        只丢不擦，屏幕上会留着一段没人解释的残句。
         """
-        if not self._streamed:
+        if not self._streamed and not self._tw.pending():
             return
-        width = len("".join(self._streamed))
-        sys.stdout.write("\r" + " " * (width + 1) + "\r")
-        sys.stdout.flush()
+        self._tw.clear()
         self._streamed = []
         self._streaming = False
         self.ui.start()
 
+    # ---------- 打字机 ----------
+    def _tw_begin(self) -> None:
+        """渲染线程第一次真正写字之前：动效让位。
+
+        动效与正文抢同一行——谁后写谁盖谁。
+        """
+        self.ui.stop()
+
+    def _tw_idle(self) -> None:
+        """缓冲清空了：把提示符打回来。
+
+        提示符由**渲染线程**打，不是在主循环里打——
+        主循环打完上一轮就去等输入了，
+        那时候字可能还没打完，提示符会和回复抢同一行。
+        """
+        if self._busy:
+            return
+        # 缓冲里还有字的时候不能打提示符——
+        # 它会插进回复中间。
+        if self._tw.busy():
+            return
+        self._print_prompt()
+
+    def _print_prompt(self) -> None:
+        if self._prompt_shown:
+            return
+        # 输入队列里还排着话 -> 用户已经说完了，在等回答。
+        # 这时候打提示符是多余的（而且会插进回复中间）。
+        try:
+            if not self._reader.q.empty():
+                return
+        except Exception:
+            pass
+        self._prompt_shown = True
+        sys.stdout.write(PROMPT)
+        sys.stdout.flush()
+
     def _flush(self) -> None:
+        """把引擎输出队列里的内容推进渲染缓冲。
+
+        走的是同一条缓冲——所以它和流式增量**顺序一致**，
+        不会出现在还没打完的回复前面。
+        """
         for block in self.chair.drain():
             if self._streamed and block.strip() == "".join(self._streamed).strip():
-                # 已经流式逐字打过，别再打一遍。
-                self._streamed = []
-                self._streaming = False
-                print()
+                # 已经流式推进缓冲了，别再推一遍；只补一个换行。
+                self._tw.push("\n")
                 continue
-            print(block)
+            self._tw.push(block + "\n")
         self._streamed = []
         self._streaming = False
 
     def _on_input_line(self, line: str) -> None:
         """读到一行输入时的回调。
 
-        这一轮还在跑 -> 说明用户等不及了、又说了一句 ->
-        **中止当前轮**，先回答新的这句。
-        （已经显示出来的半截会由引擎发 reset 事件擦掉。）
+        这一轮还在跑 -> 用户又说了话 -> **不打断**，让它排队。
+        上一轮生成一结束就处理这句；那时显示可能还在追，
+        但答案已经在那儿了。
+
+        为什么不是「插队」：插队要把上一轮作废——
+        上一轮已经生成的半截白花，模型那几秒也白花，
+        而且用户会看到一段说到一半的话被抹掉。
+        排队不浪费任何东西，顺序还是用户说的顺序。
+
+        取消留给 Ctrl-C（明确的用户动作），见主循环。
         """
-        if self._busy:
-            self._cancel.set()
+        return
 
     def _say(self, text: str) -> None:
         print(text)
@@ -324,19 +384,25 @@ class Repl:
               "/help 看命令表 · /ai 看它的设定 · /persona 换它的人格")
         print()
         self._reader.start()
+        self._tw.start()
         while True:
             self._flush()
-            sys.stdout.write(PROMPT)
-            sys.stdout.flush()
             try:
                 line = self._reader.get()
             except KeyboardInterrupt:
+                # Ctrl-C 在主线程：这是**明确的**取消动作——
+                # 停掉当前轮、清空排队的话、退出。
+                # （用户又发一句话不走这条路，那叫排队。）
+                self._cancel.set()
                 print()
                 return 0
             if line is None:
                 # 输入流结束了（EOF / 管道读完）。
+                self._tw.drain(timeout=2.0)
                 print()
                 return 0
+            # 用户按下回车 = 提示符被消费了。
+            self._prompt_shown = False
             try:
                 code = self.dispatch(line)
             except Exception as e:
@@ -346,6 +412,8 @@ class Repl:
                 self._log_error(e, line)
                 code = 0
             if code == 0 and line.strip() in ("/quit", "/q"):
+                self._tw.drain(timeout=3.0)
+                self._tw.stop()
                 return 0
 
     # ---------- 分发 ----------
@@ -1165,7 +1233,10 @@ class Repl:
             pass
         self._cancel.clear()
         self._busy = True
-        self.ui.start()
+        # 动效只在没有字正在打的时候开——
+        # 两个都往同一行写会糊成一团。
+        if not self._tw.busy():
+            self.ui.start()
         try:
             reply = self.chair.chat(text, user=self.app.user, mode=self.app.mode,
                                     history=hist or None,
@@ -1196,6 +1267,8 @@ class Repl:
             # 否则终端上会留下一行半截图形。
             self.ui.stop()
             self._busy = False
+            # 这一轮结束：缓冲里若还有字，提示符等它打完再回来。
+            self._tw_idle()
         if getattr(reply, "cancelled", False):
             # 用户中止了：把已经显示的半截擦掉，什么都不说。
             self._erase_streamed()
