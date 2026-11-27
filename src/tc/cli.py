@@ -1185,6 +1185,10 @@ class Repl:
             # 兜底文案跟引擎用的一致（client.degraded_reply），
             # 别让用户以为是自己说错了什么。
             self._say(self.chair.client.degraded_reply())
+            # 技术故障要单独报一行——
+            # 用户需要知道「不是我说话有问题」，
+            # 否则他只会以为 AI 不想理他。
+            self._say("⚠ 这一轮出了点问题")
             self._log_error(e, text)
             return 0
         finally:

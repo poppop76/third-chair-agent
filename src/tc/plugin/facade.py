@@ -891,6 +891,25 @@ class ThirdChair:
 
     # ---------- 能力：陪伴对话 ----------
 
+    def _log_chat_error(self, exc: Exception, message: str = "") -> None:
+        """技术故障留痕。
+
+        不留痕的话，宿主只看到一句「这一轮出了点问题」，
+        事后完全查不出是哪一步坏的。
+        """
+        if self.span_log is None:
+            return
+        try:
+            from ..core.protocol import Span
+            self.span_log.write(Span(
+                name="chat_error",
+                attributes={"error": type(exc).__name__,
+                            "detail": str(exc)[:200],
+                            "message": (message or "")[:80]},
+                status="error", duration_ms=0.0))
+        except Exception:
+            pass
+
     def chat(self, message: str, *, user: str | None = None,
              mode: str | None = None,
              history: list[dict] | None = None,
@@ -912,9 +931,29 @@ class ThirdChair:
         t0 = time.perf_counter()
         # 会话 id 决定这一轮进哪个话题段（跨会话也接得上）。
         sid = session_id if session_id is not None else self.current_session()
-        reply = self.orchestrator.handle(body, ctx, history=history,
-                                         session_id=sid, on_event=on_event,
-                                         should_stop=should_stop)
+        try:
+            reply = self.orchestrator.handle(body, ctx, history=history,
+                                             session_id=sid,
+                                             on_event=on_event,
+                                             should_stop=should_stop)
+        except Exception as e:
+            # 技术故障要**结构化**返回，不能把异常直接抛给宿主。
+            #
+            # 为什么：宿主（App / web 后端）拿到一个异常，只能自己
+            # try/except 猜这是什么错；拿到一个带 error_code 的结果，
+            # 才能直接渲染「连不上模型服务」这类提示——
+            # 用户需要知道「不是我说话有问题」。
+            #
+            # 分类口径见 orchestrator.classify_error：
+            # 那边的 code 是给宿主看的，这里的 internal 是兜底。
+            self._log_chat_error(e, body)
+            return ChatReply(
+                text=self.client.degraded_reply(),
+                degraded=True,
+                error_code="internal",
+                error_detail="这一轮出了点问题",
+                elapsed_ms=(time.perf_counter() - t0) * 1000,
+            )
         elapsed = (time.perf_counter() - t0) * 1000
         # 记一次「刚聊过」：主动消息要避开这个窗口。
         # 旧版靠「思念值被打掉 0.4 倍」表达同一件事，
