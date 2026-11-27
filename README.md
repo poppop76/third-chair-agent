@@ -1991,6 +1991,10 @@ python tools/memory_bench.py --layer answers  # 回答：回答里有没有用�
 **两份文档不重复**：立项书只写「为什么这么定」，
 启动书只写「是什么、怎么做的」。
 
+**目录可点击跳转**：docx 与 PDF 里都能点。构建时会把 Word 生成的
+「HYPERLINK 域」换成真正的 `<w:hyperlink w:anchor>` 元素——
+域在 Word 里能点，但 WPS / Pages / Google Docs 只认元素。
+
 历年的旧版一律删除——它们的历史都记在**附录 H 的变更记录**里
 （每一条一句话：改了什么、为什么）。
 
@@ -2018,6 +2022,12 @@ powershell -ExecutionPolicy Bypass -File _build\export_project.ps1
 **项目启动书的技术章节是从立项书搬过来的**，由 `_build/gen_project.py`
 自动生成 `_build/project_gen.py`：搬内容、重编号、改正文里的交叉引用。
 要改技术内容，改立项书对应章节后重新生成（不要手改 `project_gen.py`）。
+
+`_build/fix_toc_links.py` 在 Word 导出后跑一次，把目录里的
+「HYPERLINK 域」换成真正的超链接元素（导出脚本已经自动调用）。
+
+**构建需要一个带 lxml 的 Python**（脚本会自动找：`.venv` →
+Codex 自带运行时 → PATH 上的 `python`）。
 
 **改版本号要改三处**：`charter_main.py`、`make_review.py`、`export*.ps1`。
 
