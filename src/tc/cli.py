@@ -17,7 +17,9 @@
 
 from __future__ import annotations
 
+import queue
 import sys
+import threading
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -28,6 +30,71 @@ from .plugin import MediationProtocolError
 from .ui import PixelUI
 
 PROMPT = "> "
+
+
+class _InputReader:
+    """后台读输入的线程。
+
+    为什么要有：一轮对话要好几秒，这几秒里**没有人去读终端**——
+    用户敲的字会被终端回显出来，但一直没人取。
+    等这一轮跑完才读到，用户会觉得「我说了话它没听见」。
+
+    所以把读输入放到后台线程，主线程从队列里取。
+    读到一行时的回调（on_line）用来做一件事：
+    **如果这一轮还在跑，就把当前轮中止掉**——
+    用户等不及又说了话，那多半是想换个说法，
+    让它先说完再回答是浪费他时间。
+
+    Ctrl-C 归主线程处理（取消当前轮 / 退出），
+    这个线程里遇到 KeyboardInterrupt 就继续读。
+    """
+
+    def __init__(self) -> None:
+        self.q: "queue.Queue[str]" = queue.Queue()
+        self.on_line = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._run, daemon=True,
+                                       name="tc-input")
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                line = input()
+            except EOFError:
+                # 输入流结束了（管道读完 / Ctrl-D）。
+                # 塞一个 None 当哨兵——主线程在队列上等着，
+                # 没有哨兵它会一直等到天荒地老。
+                self.q.put(None)
+                break
+            except KeyboardInterrupt:
+                # Ctrl-C 是发给整个进程组的，主线程也会收到。
+                # 这里不退出，继续读——否则一次 Ctrl-C 之后终端就哑了。
+                continue
+            if self.on_line is not None:
+                try:
+                    self.on_line(line)
+                except Exception:
+                    pass
+            self.q.put(line)
+
+    def get(self, timeout: float | None = None) -> str | None:
+        """取一行。返回 None 表示「输入流结束了」。
+
+        注意：超时也返回 None，但超时只在**显式传了 timeout** 时才发生。
+        """
+        try:
+            return self.q.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+    def stop(self) -> None:
+        self._stop.set()
 
 
 # ---------- 形态说明 ----------
@@ -138,6 +205,13 @@ class Repl:
         # 否则同一段话会显示两遍。
         self._streamed: list[str] = []
         self._streaming = False
+        # 取消信号：用户又发话了 / Ctrl-C -> 立刻中止当前轮。
+        self._cancel = threading.Event()
+        # 这一轮还在跑吗（决定新输入是「插队」还是「排队」）。
+        self._busy = False
+        # 后台读输入。
+        self._reader = _InputReader()
+        self._reader.on_line = self._on_input_line
         # 终端动效。
         #
         # **它是可选的**：关掉 / 不是 TTY / 不支持 ANSI 时，
@@ -202,6 +276,16 @@ class Repl:
         self._streamed = []
         self._streaming = False
 
+    def _on_input_line(self, line: str) -> None:
+        """读到一行输入时的回调。
+
+        这一轮还在跑 -> 说明用户等不及了、又说了一句 ->
+        **中止当前轮**，先回答新的这句。
+        （已经显示出来的半截会由引擎发 reset 事件擦掉。）
+        """
+        if self._busy:
+            self._cancel.set()
+
     def _say(self, text: str) -> None:
         print(text)
 
@@ -239,11 +323,18 @@ class Repl:
         print("  直接说话就行，不用敲命令。"
               "/help 看命令表 · /ai 看它的设定 · /persona 换它的人格")
         print()
+        self._reader.start()
         while True:
             self._flush()
+            sys.stdout.write(PROMPT)
+            sys.stdout.flush()
             try:
-                line = input(PROMPT)
-            except (EOFError, KeyboardInterrupt):
+                line = self._reader.get()
+            except KeyboardInterrupt:
+                print()
+                return 0
+            if line is None:
+                # 输入流结束了（EOF / 管道读完）。
                 print()
                 return 0
             try:
@@ -1072,11 +1163,22 @@ class Repl:
             self.chair.log.append(sid, "user", text, mode=self.app.mode)
         except Exception:
             pass
+        self._cancel.clear()
+        self._busy = True
         self.ui.start()
         try:
             reply = self.chair.chat(text, user=self.app.user, mode=self.app.mode,
                                     history=hist or None,
-                                    on_event=self._on_event)
+                                    on_event=self._on_event,
+                                    should_stop=self._cancel.is_set)
+        except KeyboardInterrupt:
+            # Ctrl-C：停掉这一轮，**不要**停掉整个程序。
+            # 会话还在、记忆还在，用户还能接着说话。
+            self._cancel.set()
+            self._erase_streamed()
+            self.ui.stop()
+            self._say("（这一轮停了）")
+            return 0
         except Exception as e:
             # 一轮对话崩了，**不该把整个终端带走**：
             # 会话还在、记忆还在，用户还能接着说话。
@@ -1089,6 +1191,11 @@ class Repl:
             # 无论成功还是异常，动效都要停下来并擦干净——
             # 否则终端上会留下一行半截图形。
             self.ui.stop()
+            self._busy = False
+        if getattr(reply, "cancelled", False):
+            # 用户中止了：把已经显示的半截擦掉，什么都不说。
+            self._erase_streamed()
+            return 0
         # AI 那一半落进会话历史。
         # mode 跟着这一轮走：私密倾诉的话只在 private 的上下文里出现。
         # （用户那一半在调用模型之前就记了——见上面的注释。）
@@ -1098,6 +1205,14 @@ class Repl:
         except Exception:
             pass
         self._flush()
+        # 技术故障要给用户一条**技术提示**。
+        #
+        # 为什么不让 AI 自己说：那是系统内部的状态，
+        # AI 说「我连不上我的服务器」很奇怪；
+        # 而用户需要知道「不是我说话有问题」。
+        # 所以这句话由**宿主层**给，不经过模型。
+        if getattr(reply, "error_code", ""):
+            self._say(f"⚠ {reply.error_detail}")
         if reply.pending:
             self.pending = list(reply.pending)
             self._say("")

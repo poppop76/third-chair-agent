@@ -23,7 +23,11 @@ def _retryable(exc: Exception) -> bool:
     if isinstance(exc, HttpError):
         return exc.status in RETRYABLE_STATUS or exc.status >= 500
     if isinstance(exc, TransportError):
-        return True
+        # 「连不上」**不**在回合层重试：
+        # HTTP 层已经把这个节点的每个 IP 都轮过一遍了，
+        # 再来一次是同样的结果——快速失败比反复试快。
+        # （服务在、只是不痛快：429/5xx，那才值得再试。）
+        return False
     if isinstance(exc, TargetError):
         return bool(exc.retryable)
     return False

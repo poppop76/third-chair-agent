@@ -264,6 +264,44 @@ used_hint: false
 relay_text: """
 
 
+# 技术故障分类表。
+#
+# 为什么分两类：
+#   **对话状态类**的失败（没接住、形态不合格、超时）——
+#   用户看到 AI 自己的兜底话就够了，说多了反而像故障报告。
+#   **技术故障类**的失败（网络、限流、预算、隐私）——
+#   用户需要知道「这不是我说话的问题」，所以宿主层要另外给一条技术提示。
+#   终端上是一行 `⚠ 连不上模型服务`，App 里是一个 toast。
+#
+# 顺序有意义：先匹配更具体的（私密、预算），再匹配泛的（调用失败）。
+_TECH_ERRORS: tuple[tuple[str, str, str], ...] = (
+    ("预算熔断", "budget", "今天的模型调用额度用完了"),
+    ("私密", "privacy", "这一轮的内容不能发往云端模型"),
+    ("隐私", "privacy", "这一轮的内容不能发往云端模型"),
+    ("没有可用的模型端点", "provider", "没有可用的模型端点"),
+    ("调用失败", "provider", "连不上模型服务"),
+    ("输出被截断", "truncated", "模型这次没说完"),
+    ("模型只给了思维链", "empty", "模型这次没给出回答"),
+    ("模型直接给出结果", "protocol", "模型这次没按格式提交"),
+    ("达到回合上限", "protocol", "模型这次没按格式提交"),
+    ("回复未通过形态检查", "quality", "这一版回复没通过检查"),
+    ("超出总时限", "timeout", "这一轮超时了"),
+)
+
+
+def classify_error(reason: str) -> tuple[str, str]:
+    """把失败原因分成 (code, 给用户看的一句话)。
+
+    没匹配上就是空串——空串表示「这是对话状态，不是技术故障」，
+    用户只需要看到 AI 自己的兜底话。
+    """
+    text = str(reason or "")
+    for needle, code, detail in _TECH_ERRORS:
+        if needle in text:
+            return code, detail
+    return "", ""
+
+
 @dataclass
 class PendingFact:
     fact: Any
@@ -293,6 +331,13 @@ class Reply:
     # 这一轮的结构化报告（去向记录 + 六分类状态）。
     # 没有它，宿主只能看到「回了一句」，看不到「这一句话去了哪里」。
     report: Any = None
+    # 技术故障的分类（空 = 不是技术故障，只是对话状态）。
+    # 宿主拿它决定要不要给用户一条技术提示——
+    # 见 classify_error 的说明。
+    error_code: str = ""
+    error_detail: str = ""
+    # 这一轮是不是被用户取消了（不是失败）。
+    cancelled: bool = False
 
 
 class Orchestrator:
@@ -366,7 +411,8 @@ class Orchestrator:
     def handle(self, message: str, ctx: Context,
                history: list[dict] | None = None,
                session_id: str = "",
-               on_event=None) -> Reply:
+               on_event=None,
+               should_stop=None) -> Reply:
         # 1 形态与状态判定（由调用方解析 ctx）
         # 2+4+5+6 一次 agent 回合完成：
         #     判定用户状态、决定要不要查记忆、生成回复、判断要不要记。
@@ -379,10 +425,23 @@ class Orchestrator:
         report = Report(status=STATUS_READY, stage="turn",
                         user=ctx.user, mode=ctx.mode)
         result, fact, hints = self._run_agent(message, ctx, history,
-                                               on_event=on_event)
+                                               on_event=on_event,
+                                               should_stop=should_stop)
 
         data = result.data or {}
         mood = self._mood_from(data, result)
+
+        # 用户中止了：这一轮不算失败，也不走兜底文案。
+        # 宿主拿到的 text 是空的——它应该把这半句从界面上撤掉。
+        if result.cancelled:
+            report.route(TARGET_REPLY, scope=ctx.mode, status=ROUTE_DROPPED,
+                         reason="用户中止了这一轮")
+            report.status = STATUS_FAILED
+            report.reason = "用户中止"
+            report.summary = "这一轮被用户中止了。"
+            self._write_report(report)
+            return Reply(text="", mood=mood, report=report, cancelled=True,
+                         tools_used=[t["name"] for t in result.tool_calls])
 
         # 3 状态抑制：用户想结束时，只回一句确认，不追问、不写记忆
         if mood.withdrawn:
@@ -416,6 +475,7 @@ class Orchestrator:
             # 没调工具、没通过形态检查），不留下来就永远查不出是哪一种。
             self._log("degraded", {"reason": result.stopped_because,
                                    "mode": ctx.mode, "user": ctx.user})
+        error_code, error_detail = classify_error(result.stopped_because)
 
         # 7.5 锋芒闸门：毒舌/腹黑这类性格的回复，出口前必须过一道独立审稿。
         #     其他性格不额外调用（闲聊场景不值得多一次往返）。
@@ -534,7 +594,8 @@ class Orchestrator:
                      tools_used=[t["name"] for t in result.tool_calls],
                      wrote=wrote, pending=pending, degraded=degraded,
                      guarded=guarded, guard_reason=guard_reason,
-                     report=report)
+                     report=report,
+                     error_code=error_code, error_detail=error_detail)
 
     @staticmethod
     def _mood_from(data: dict, result) -> Judgement:
@@ -599,7 +660,8 @@ class Orchestrator:
 
     def _run_agent(self, message: str, ctx: Context,
                    history: list[dict] | None,
-                   on_event=None):
+                   on_event=None,
+                   should_stop=None):
         """跑一次 agent 回合。
 
         返回 (结果, 记忆判定, 这一轮用掉的提示)。
@@ -676,6 +738,7 @@ class Orchestrator:
                 text_field="reply",
                 # 形态复核：只有形状可疑时才问（见 guard.py / verifier.py）。
                 verifier=self._verifier(),
+                should_stop=should_stop,
             )
             f_fact = pool.submit(self.decider.decide, message,
                                  ctx=ctx, history=history)

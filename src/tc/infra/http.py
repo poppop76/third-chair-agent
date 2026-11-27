@@ -7,7 +7,11 @@
 
 from __future__ import annotations
 
+import http.client
 import json
+import socket
+import ssl
+import time
 import urllib.error
 import urllib.request
 
@@ -38,6 +42,66 @@ class TransportError(RuntimeError):
     """
 
 
+# 连接超时。
+#
+# 为什么要有：timeout_s 同时管着「连不上」和「模型要想很久」，
+# 但这是两个完全不同的故障——
+#   连不上（断网、机器没开）  应该**快速失败**，
+#     不然用户对着一个转圈等 90 秒（5 个 IP x 4 次重试 = 最坏半小时）；
+#   连上了但模型还在想     应该**给足时间**（推理模型能想 60 秒）。
+#
+# 实测：本机一次「连接被拒绝」要 2 秒，5 个 IP 就是 9.2 秒——
+# 所以连接超时必须短。
+CONNECT_TIMEOUT = 5.0
+
+# 整个 HTTP 层（一次调用，含所有 IP 与所有重试）最多花多久。
+#
+# 为什么要有总预算：IP 轮换 + 4 次重试 + 每次 5 秒连接超时，
+# 最坏是 5 x 4 x 5 = 100 秒——用户对着一个转圈等一分半钟，
+# 然后听到「连不上」。失败也该**快速失败**。
+TOTAL_BUDGET_S = 10.0
+
+
+class _SplitHTTPConnection(http.client.HTTPConnection):
+    """连接用短超时，读取用长超时。"""
+
+    def connect(self):
+        import socket
+        self.sock = socket.create_connection((self.host, self.port),
+                                             CONNECT_TIMEOUT)
+        if self._tunnel_host:
+            self.sock = self._tunnel(self.host, self.port, self._tunnel_host)
+        self.sock.settimeout(self.timeout)
+
+
+class _SplitHTTPSConnection(http.client.HTTPSConnection):
+    """同上（https）。"""
+
+    def connect(self):
+        import socket
+        raw = socket.create_connection((self.host, self.port), CONNECT_TIMEOUT)
+        self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+        self.sock.settimeout(self.timeout)
+
+
+class _SplitHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_SplitHTTPConnection, req)
+
+
+class _SplitHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_SplitHTTPSConnection, req)
+
+
+# 流式专用的 opener：连接短超时 + 读取长超时 + 不读代理。
+_SPLIT_TIMEOUT_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}),
+    _SplitHTTPHandler(),
+    _SplitHTTPSHandler(),
+)
+
+
 # 一次请求最多重试几次。
 #
 # 为什么需要：实测 api.minimaxi.com 解析出 5 个 IP，
@@ -63,6 +127,17 @@ _BACKOFF_S = (0.15, 0.45)
 # 失败率只从 50% 降到 25%。记住坏节点才能真正绕开它们。
 _BAD_HOSTS: dict[str, float] = {}
 _BAD_HOST_TTL_S = 120.0
+
+
+def _host_of(url: str) -> str:
+    from urllib.parse import urlparse
+    return urlparse(url).hostname or ""
+
+
+def _port_of(url: str) -> int:
+    from urllib.parse import urlparse
+    p = urlparse(url)
+    return p.port or (443 if p.scheme == "https" else 80)
 
 
 def _now() -> float:
@@ -98,6 +173,22 @@ def _mark_bad(host: str, ip: str) -> None:
     _BAD_HOSTS[f"{host}:{ip}"] = _now() + _BAD_HOST_TTL_S
 
 
+def _has_good_node(host: str, port: int) -> bool:
+    """这个 host 还有没有「没被标记为坏」的节点。
+
+    为什么要问这个：IP 黑名单的本意是「跳过坏节点，去试好的」。
+    但**全都坏了**的时候没有别的可试——再试一次是同样的结果，
+    只是让用户多等一轮（实测多等 6 秒）。
+    """
+    now = time.monotonic()
+    prefix = "%s:" % host
+    for key, ts in _BAD_HOSTS.items():
+        if key.startswith(prefix) and ts > now:
+            continue          # 这个是坏的
+        return True          # 还有一个没被标记坏的
+    return False
+
+
 def _forget_bad(host: str, ip: str) -> None:
     _BAD_HOSTS.pop(f"{host}:{ip}", None)
 
@@ -130,10 +221,15 @@ def _post_json_once(url, payload, timeout, headers):
     for ip in ips:
         conn = None
         try:
+            # 连接用短超时，连上之后把读取超时放宽回去
+            # （推理模型要想很久，不能用连接那个预算去卡它）。
+            connect_timeout = min(float(timeout), CONNECT_TIMEOUT)
             if parsed.scheme == "https":
                 ctx = ssl.create_default_context()
-                raw = socket.create_connection((ip, port), timeout=timeout)
+                raw = socket.create_connection((ip, port),
+                                               timeout=connect_timeout)
                 sock = ctx.wrap_socket(raw, server_hostname=host)
+                sock.settimeout(timeout)
                 conn = http.client.HTTPSConnection(host, port, timeout=timeout)
                 conn.sock = sock
             else:
@@ -209,12 +305,18 @@ def post_json(url: str, payload: dict[str, Any], *, timeout: float = 30.0,
     """
     import time
     last: Exception | None = None
+    started = time.monotonic()
     for attempt in range(MAX_ATTEMPTS):
+        if attempt and time.monotonic() - started > TOTAL_BUDGET_S:
+            break
         try:
             return _post_json_once(url, payload, timeout, headers)
         except TransportError as e:
             last = e
             if attempt < MAX_ATTEMPTS - 1:
+                # 全节点都坏了 -> 快速失败，别再空转。
+                if not _has_good_node(_host_of(url), _port_of(url)):
+                    break
                 time.sleep(_BACKOFF_S[min(attempt, len(_BACKOFF_S) - 1)])
         except HttpError as e:
             if e.status not in RETRYABLE_STATUS:
@@ -238,7 +340,7 @@ def get_json(url: str, *, timeout: float = 15.0,
     for k, v in (headers or {}).items():
         req.add_header(k, v)
     try:
-        with _NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
+        with _SPLIT_TIMEOUT_OPENER.open(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         raise HttpError(e.code, e.read().decode("utf-8", "replace")) from e
@@ -258,7 +360,10 @@ def post_sse(url: str, payload: dict[str, Any], *, timeout: float = 30.0,
     """
     import time
     last: Exception | None = None
+    started = time.monotonic()
     for attempt in range(MAX_ATTEMPTS):
+        if attempt and time.monotonic() - started > TOTAL_BUDGET_S:
+            break
         got_any = False
         try:
             for event in _post_sse_once(url, payload, timeout, headers):
@@ -271,6 +376,9 @@ def post_sse(url: str, payload: dict[str, Any], *, timeout: float = 30.0,
                 # 已经流了一半：不能重试，否则内容会重复。
                 raise
             if attempt < MAX_ATTEMPTS - 1:
+                # 全节点都坏了 -> 快速失败，别再空转。
+                if not _has_good_node(_host_of(url), _port_of(url)):
+                    break
                 time.sleep(_BACKOFF_S[min(attempt, len(_BACKOFF_S) - 1)])
         except HttpError as e:
             # 429 / 5xx：服务端明确说了「稍后重试」。
@@ -291,30 +399,81 @@ def post_sse(url: str, payload: dict[str, Any], *, timeout: float = 30.0,
 
 
 def _post_sse_once(url, payload, timeout, headers) -> Iterator[dict[str, Any]]:
+    """发一次流式请求，逐条读出 SSE 事件。
+
+    **走裸 socket，和 _post_json_once 同一套**：
+    同样的 IP 故障转移、同样的坏节点黑名单、同样的「连接短超时 + 读取长超时」。
+    以前这里用 urllib，于是流式这条路比非流式更脆
+    （没有 IP 轮换、连接超时也是 90 秒）——
+    同一个供应商，一句话用流式跑比不用流式更容易失败。
+    """
+    from urllib.parse import urlparse
+
+    parsed = urlparse(url)
+    host = parsed.hostname or ""
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
     data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=data, method="POST")
-    req.add_header("Content-Type", "application/json")
+    path = parsed.path or "/"
+    if parsed.query:
+        path = path + "?" + parsed.query
+
+    hdrs = {"Content-Type": "application/json", "Accept": "*/*"}
     for k, v in (headers or {}).items():
-        req.add_header(k, v)
-    try:
-        with _NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
-            for raw in resp:
-                line = raw.decode("utf-8", "replace").strip()
+        hdrs[k] = v
+
+    ips = _resolve(host, port)
+    if not ips:
+        ips = [host]
+    last: Exception | None = None
+    connect_timeout = min(float(timeout), CONNECT_TIMEOUT)
+
+    for ip in ips:
+        conn = None
+        try:
+            if parsed.scheme == "https":
+                ctx = ssl.create_default_context()
+                raw = socket.create_connection((ip, port),
+                                               timeout=connect_timeout)
+                sock = ctx.wrap_socket(raw, server_hostname=host)
+                sock.settimeout(timeout)
+                conn = http.client.HTTPSConnection(host, port, timeout=timeout)
+                conn.sock = sock
+            else:
+                conn = http.client.HTTPConnection(host, port, timeout=timeout)
+                conn.connect()
+                conn.sock.settimeout(timeout)
+            conn.request("POST", path, body=data, headers=hdrs)
+            resp = conn.getresponse()
+            if resp.status >= 400:
+                detail = resp.read().decode("utf-8", "replace")
+                raise HttpError(resp.status, detail)
+            _forget_bad(host, ip)
+            for raw_line in resp:
+                line = raw_line.decode("utf-8", "replace").strip()
                 if not line or not line.startswith("data:"):
                     continue
-                body = line[5:].strip()
-                if not body or body == "[DONE]":
+                chunk = line[5:].strip()
+                if not chunk or chunk == "[DONE]":
                     continue
                 try:
-                    yield json.loads(body)
+                    yield json.loads(chunk)
                 except json.JSONDecodeError:
                     continue
-    except urllib.error.HTTPError as e:
-        raise HttpError(e.code, e.read().decode("utf-8", "replace")) from e
-    except urllib.error.URLError as e:
-        raise TransportError(f"网络不可达: {e.reason}") from e
-    except (TimeoutError, OSError) as e:
-        raise TransportError(f"连接失败: {e}") from e
+            return
+        except HttpError:
+            raise
+        except (ssl.SSLError, ConnectionError, socket.timeout, TimeoutError,
+                OSError) as e:
+            last = e
+            _mark_bad(host, ip)
+            continue
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+    raise TransportError(f"所有节点都连不上: {last}")
 
 
 def post_stream(url: str, payload: dict[str, Any], *, timeout: float = 30.0,

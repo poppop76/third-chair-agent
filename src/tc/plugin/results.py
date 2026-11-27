@@ -51,6 +51,15 @@ class ChatReply:
     # 否则会把它当成模型的态度去调教。
     guarded: bool = False
     guard_reason: str = ""
+    # 技术故障的分类（空 = 不是技术故障，只是对话状态）。
+    #
+    # 宿主拿它决定要不要给用户一条技术提示：
+    # 网络断了、额度用完了、内容不能出网——这些用户需要知道
+    # 「不是我说错了什么」。
+    error_code: str = ""
+    error_detail: str = ""
+    # 这一轮被用户取消了（不是失败，text 是空的）。
+    cancelled: bool = False
 
 
 @dataclass

@@ -179,6 +179,61 @@ class TestCallRetry(unittest.TestCase):
         self.assertLessEqual(res.turns, 3)
 
 
+class TestCancel(unittest.TestCase):
+    """用户中途又发话 -> 立刻中止这一轮（不走兜底文案）。"""
+
+    def test_should_stop_aborts_the_turn(self):
+        from tc.agent.loop import ToolSpec
+        tool_call = {"content": "", "usage": {}, "raw": {},
+                     "tool_calls": [{"id": "c1", "name": "search_memory",
+                                     "arguments": json.dumps({"query": "x"})}]}
+        tgt = _FlakyTarget(fail_times=0, script=[tool_call] * 4)
+        loop = AgentLoop(None)
+        loop.client = type("C", (), {"target_for": lambda self, p, c: tgt})()
+        tools = [ToolSpec(name="search_memory", description="d",
+                          parameters={"type": "object",
+                                      "properties": {"query": {"type": "string"}},
+                                      "required": ["query"]},
+                          handler=lambda a, c: "结果")]
+        res = loop.run([{"role": "user", "content": "我有点累"}],
+                       tools=tools, submit_schema=REPLY_SCHEMA,
+                       text_field="reply",
+                       budget=LoopBudget(max_turns=4, deadline_s=20),
+                       should_stop=lambda: True)
+        self.assertTrue(res.cancelled)
+        self.assertEqual(res.stopped_because, "已取消")
+        self.assertEqual(tgt.calls, 0, "一开始就停，不该发任何请求")
+
+    def test_cancel_is_not_a_failure(self):
+        """取消不是失败：不该有兜底文案，也不该把 ok 置成 False。"""
+        from tc.orchestrator import Orchestrator, classify_error
+        code, detail = classify_error("已取消")
+        self.assertEqual(code, "", "取消不是技术故障")
+
+
+class TestErrorClassification(unittest.TestCase):
+    """技术故障要能被宿主层单独报出来。"""
+
+    def test_technical_failures_are_classified(self):
+        from tc.orchestrator import classify_error
+        cases = [
+            ("调用失败: 连不上", "provider"),
+            ("预算熔断：日调用上限 300 已达", "budget"),
+            ("私密上下文禁止发往远端", "privacy"),
+            ("输出被截断（max_tokens 不足）", "truncated"),
+            ("回复未通过形态检查（……）", "quality"),
+        ]
+        for reason, want in cases:
+            code, detail = classify_error(reason)
+            self.assertEqual(code, want, reason)
+            self.assertTrue(detail, reason)
+
+    def test_conversation_state_is_not_a_technical_failure(self):
+        from tc.orchestrator import classify_error
+        self.assertEqual(classify_error("已提交"), ("", ""))
+        self.assertEqual(classify_error("模型以散文作答（按正文采用）"), ("", ""))
+
+
 class TestPrivacyGate(unittest.TestCase):
     def test_private_injection_blocks_the_remote_call(self):
         """私密层被注入了、又没有授权外发 -> 不许发往远端。"""

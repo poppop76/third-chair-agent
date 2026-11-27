@@ -115,6 +115,8 @@ class AgentResult:
     ok: bool = True
     # 是不是被截断过、然后用更大的预算重来了一次
     retried_after_truncation: bool = False
+    # 是不是被用户取消了（跟「失败」不是一回事）
+    cancelled: bool = False
 
 
 
@@ -163,6 +165,21 @@ def _partial_reply(args: str) -> str:
     return "".join(out)
 
 
+class Cancelled(RuntimeError):
+    """这一轮被用户取消了。
+
+    和「失败」是两回事：失败是系统没做到，取消是**用户不要这一轮了**。
+    所以它不许走兜底文案——用户自己按的停止，不该收到一句
+    「我这边有点卡」。
+    """
+
+    abort_stream = True
+
+    def __init__(self, reason: str = "已取消") -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 class StreamAbort(RuntimeError):
     """流式过程中发现这一轮的输出不能用。
 
@@ -188,9 +205,10 @@ class _DeltaAdapter:
     总比让用户把一段推演看完强。
     """
 
-    def __init__(self, on_event, *, check=None) -> None:
+    def __init__(self, on_event, *, check=None, cancel_check=None) -> None:
         self.on_event = on_event
         self.check = check
+        self.cancel_check = cancel_check
         self.args: dict[int, str] = {}
         self.sent = 0
         self.content = ""      # 模型这一轮的正文（走工具调用时通常是空）
@@ -208,6 +226,10 @@ class _DeltaAdapter:
         text = _partial_reply(self.args[idx])
         if len(text) <= self.sent:
             return
+        # 用户中途又发话了 -> 立刻停。
+        # 停下来之前先看看已经吐了多少字：宿主要把那半截擦掉。
+        if self.cancel_check is not None and self.cancel_check():
+            raise Cancelled("用户中止了这一轮")
         if self.check is not None:
             v = self.check(text)
             if v.fatal:
@@ -231,7 +253,8 @@ class AgentLoop:
             text_field: str | None = None,
             on_event=None,
             verifier=None,
-            max_repairs: int = 1) -> AgentResult:
+            max_repairs: int = 1,
+            should_stop=None) -> AgentResult:
         """跑一个 agent 回合。
 
         两种结束方式：
@@ -252,6 +275,11 @@ class AgentLoop:
 
         max_repairs：回复没通过形态检查时，最多让模型重写几次。
             默认 1 次——再多也只是在同一个毛病上打转。
+
+        should_stop：可选的「该不该停下来」检查。
+            返回 True 就中止这一轮（用户又发话了 / Ctrl-C）。
+            每个回合开始前、以及流式吐字的每个增量上都会查——
+            所以中止是**即时**的，不会等这一轮跑完。
         """
         budget = budget or LoopBudget()
         t0 = time.perf_counter()
@@ -290,6 +318,10 @@ class AgentLoop:
         pending_defect = ""
         while turn < max_turns:
             turn += 1
+            if should_stop is not None and should_stop():
+                result.cancelled = True
+                result.stopped_because = "已取消"
+                break
             if (time.perf_counter() - t0) > budget.deadline_s:
                 result.stopped_because = "超出总时限"
                 break
@@ -327,6 +359,7 @@ class AgentLoop:
             call_retries = 0
             call_failed = False
             aborted = None
+            cancelled = None
             streamer = None
             if _streaming:
                 # 每个回合一份适配器：上一回合流到一半的半个 JSON
@@ -337,6 +370,7 @@ class AgentLoop:
                         t, schema=schema, instructions=instructions,
                         field_name=text_field or "reply",
                         user_text=user_text),
+                    cancel_check=should_stop,
                 )
             while True:
                 try:
@@ -348,6 +382,9 @@ class AgentLoop:
                         res = self._call(target, msgs, openai_tools,
                                          turn_tokens, temperature, purpose,
                                          ctx)
+                except Cancelled as e:
+                    cancelled = e
+                    break
                 except StreamAbort as e:
                     aborted = e
                     break
@@ -378,6 +415,15 @@ class AgentLoop:
                 break
 
             if call_failed:
+                break
+
+            if cancelled is not None:
+                # 用户中止了：把已经吐出来的半截擦掉，
+                # 然后安静地结束这一轮（**不走兜底文案**——
+                # 用户自己停的，不该收到「我这边有点卡」）。
+                _emit_event(on_event, {"kind": "reset"})
+                result.cancelled = True
+                result.stopped_because = "已取消"
                 break
 
             if aborted is not None:

@@ -895,7 +895,8 @@ class ThirdChair:
              mode: str | None = None,
              history: list[dict] | None = None,
              session_id: str | None = None,
-             on_event=None) -> ChatReply:
+             on_event=None,
+             should_stop=None) -> ChatReply:
         """一次陪伴对话。
 
         这一轮里模型会自己决定要不要查记忆（工具调用）、
@@ -912,7 +913,8 @@ class ThirdChair:
         # 会话 id 决定这一轮进哪个话题段（跨会话也接得上）。
         sid = session_id if session_id is not None else self.current_session()
         reply = self.orchestrator.handle(body, ctx, history=history,
-                                         session_id=sid, on_event=on_event)
+                                         session_id=sid, on_event=on_event,
+                                         should_stop=should_stop)
         elapsed = (time.perf_counter() - t0) * 1000
         # 记一次「刚聊过」：主动消息要避开这个窗口。
         # 旧版靠「思念值被打掉 0.4 倍」表达同一件事，
@@ -944,6 +946,8 @@ class ThirdChair:
             pending=pending,
             degraded=reply.degraded,
             guarded=reply.guarded, guard_reason=reply.guard_reason,
+            error_code=reply.error_code, error_detail=reply.error_detail,
+            cancelled=reply.cancelled,
             elapsed_ms=elapsed,
         )
 
