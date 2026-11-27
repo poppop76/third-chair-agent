@@ -158,7 +158,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 
-FULL = os.path.join(ROOT, "第三把椅子-项目立项书-v5.0.docx")
+FULL = os.path.join(ROOT, "第三把椅子-项目立项书-v5.1.docx")
 
 
 
@@ -174,7 +174,7 @@ FULL = os.path.join(ROOT, "第三把椅子-项目立项书-v5.0.docx")
 
 
 
-REVIEW = os.path.join(ROOT, "第三把椅子-立项书-评审版-v5.0.docx")
+REVIEW = os.path.join(ROOT, "第三把椅子-立项书-评审版-v5.1.docx")
 
 
 
@@ -663,7 +663,7 @@ for row in meta.rows:
 
 
 
-        set_cell(c[3], 'v5.0 · 评审版')
+        set_cell(c[3], 'v5.1 · 评审版')
 
 
 
@@ -1095,7 +1095,7 @@ if note_tbl is not None:
 
 
 
-            font(p.add_run('它是《第三把椅子 · 项目立项书 v5.0》的节选，'
+            font(p.add_run('它是《第三把椅子 · 项目立项书 v5.1》的节选，'
 
 
 
@@ -1223,7 +1223,7 @@ for section in doc.sections:
 
 
 
-        if '立项书 v5.0' in p.text:
+        if '立项书 v5.1' in p.text:
 
 
 
@@ -1271,7 +1271,7 @@ for section in doc.sections:
 
 
 
-            font(p.add_run('第三把椅子 · 立项书 · 评审版 v5.0'), FCN, 8, color=MUTED)
+            font(p.add_run('第三把椅子 · 立项书 · 评审版 v5.1'), FCN, 8, color=MUTED)
 
 
 
@@ -1383,7 +1383,7 @@ for section in doc.sections:
 
 
 
-doc.core_properties.title = "第三把椅子 立项书 · 评审版 v5.0"
+doc.core_properties.title = "第三把椅子 立项书 · 评审版 v5.1"
 
 
 
@@ -1399,7 +1399,7 @@ doc.core_properties.title = "第三把椅子 立项书 · 评审版 v5.0"
 
 
 
-doc.core_properties.comments = ("评审版 v5.0：封面 + 一页纸总览 + 第 1-4 章 + 第 10 章 + 附录 A")
+doc.core_properties.comments = ("评审版 v5.1：封面 + 一页纸总览 + 第 1-4 章 + 第 10 章 + 附录 A")
 
 
 

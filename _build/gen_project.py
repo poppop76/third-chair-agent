@@ -31,57 +31,83 @@ def map_num(num):
     if head == "4":
         minor = parts[1] if len(parts) > 1 else ""
         rest = "." + ".".join(parts[2:]) if len(parts) > 2 else ""
-        m = {"1": "10.1", "2": "10.2", "3": "15", "4": "10.5", "5": "10.6",
-             "6": "8", "7": "10.15", "8": "10.15", "9": "10.8", "10": "10.9",
-             "11": "10.10", "12": "8", "13": "10.11"}
+        m = {"1": "11.1", "2": "11.2", "3": "16", "4": "11.5", "5": "11.6",
+             "6": "8", "7": "11.15", "8": "11.15", "9": "11.8", "10": "11.9",
+             "11": "11.10", "12": "8", "13": "11.11"}
         if minor == "2":
             tail3 = "." + ".".join(parts[3:]) if len(parts) > 3 else ""
             if len(parts) > 2 and parts[2] in ("1", "2", "3"):
-                return "10.2." + parts[2] + tail3
+                return "11.2." + parts[2] + tail3
             if len(parts) > 2 and parts[2] in ("4", "5", "6"):
-                return "10.3." + str(int(parts[2]) - 3) + tail3
-            return "10.2" + rest
+                return "11.3." + str(int(parts[2]) - 3) + tail3
+            return "11.2" + rest
         if minor == "3" and len(parts) > 2 and parts[2] == "4":
             tail3 = "." + ".".join(parts[3:]) if len(parts) > 3 else ""
-            return "10.4" + tail3
+            return "11.4" + tail3
         if minor in m:
             return m[minor] + rest
-    if head == "5":   return "15" + tail
-    if head == "12":  return "10.12" + tail
-    if head == "13":  return "16.9" + tail
-    if head == "14":  return "10.7" + tail
-    if head == "15":  return "10.13" + tail
-    if head == "16":  return "10.14" + tail
+    if head == "5":   return "16" + tail
+    if head == "12":  return "11.12" + tail
+    if head == "13":  return "17.9" + tail
+    if head == "14":  return "11.7" + tail
+    if head == "15":  return "11.13" + tail
+    if head == "16":  return "11.14" + tail
     return None
 
 REF = re.compile(r'(?<![vV\d.])(\d{1,2}\.\d{1,2}(?:\.\d+)*(?:[a-z])?)(?![\d.])')
 CHAP = re.compile(r'第\s*(\d{1,2})\s*章')
-CHMAP = {"4": "10", "5": "15", "12": "10.12", "13": "16.9",
-         "14": "10.7", "15": "10.13", "16": "10.14"}
+CHMAP = {"4": "11", "5": "16", "12": "11.12", "13": "17.9",
+         "14": "11.7", "15": "11.13", "16": "11.14"}
+# 立项书的附录在项目启动书里的落点（附录 A/B 已搬进启动书，其余留在立项书）
+APMAP = {"A": "13.8", "B": "12.10", "C": "立项书附录 A", "D": "立项书附录 B",
+         "E": "立项书附录 C", "F": "立项书第 4 章", "G": "立项书附录 D",
+         "H": "立项书附录 F", "I": "立项书附录 E"}
+AP_RE = re.compile(r'附录\s*([A-I])((?:\.\d+)*)')
+
+# 旧 4.4.x 的细分引用在新结构（11.5 模型层 / 17.9 待定区域）里没有一一对应，
+# 这里给出它们现在的落点。键长的先替换，避免前缀误伤。
+FIXNUM = {
+    "11.5.9.10.4": "11.5.6", "11.5.9.10": "11.5.6", "11.5.9.5": "11.5.6",
+    "11.5.9.2": "11.5.6", "11.5.9": "11.5.6",
+    "11.5.4.1": "11.5.4", "11.5.10": "17.9",
+    "17.9.4.1": "17.9.4", "17.9.2.1": "17.9.2", "17.9.2.2": "17.9.2",
+    "17.9.2.3": "17.9.2", "17.9.3.1": "17.9.3",
+}
+
+
 def rewrite(text):
     text = REF.sub(lambda m: (map_num(m.group(1)) or m.group(0)), text)
     text = CHAP.sub(lambda m: ("第 %s 章" % CHMAP[m.group(1)]) if m.group(1) in CHMAP else m.group(0), text)
-    return text.replace("附录 A", "第 12 章").replace("附录 B", "第 11 章")
+    text = AP_RE.sub(
+        lambda m: (APMAP.get(m.group(1), "附录 " + m.group(1)) + m.group(2)), text)
+    for a, b in FIXNUM.items():
+        text = re.sub(r'(?<![\d.])' + re.escape(a) + r'(?![\d.])', b, text)
+    return text
 
 def rw_lines(lines):
-    return [re.sub(r'"([^"]*)"', lambda m: '"' + rewrite(m.group(1)) + '"', l) for l in lines]
+    out = []
+    for l in lines:
+        l = re.sub(r'"([^"\n]*)"', lambda m: '"' + rewrite(m.group(1)) + '"', l)
+        l = re.sub(r"'([^'\n]*)'", lambda m: "'" + rewrite(m.group(1)) + "'", l)
+        out.append(l)
+    return out
 
 NUMTITLE = re.compile(r'^(\d+(?:\.\d+)*(?:[a-z])?)\s+(.*)$')
 TITLE_OVERRIDE = {
-    "附录 B  配置与数据格式": "11.10  配置与数据格式",
-    "B.1  config.toml": "11.10.1  config.toml",
-    "B.2  用户状态文件": "11.10.2  用户状态文件",
-    "B.3  资讯池条目": "11.10.3  资讯池条目",
-    "B.4  记忆条目类型与主动消息资格": "11.10.4  记忆条目类型与主动消息资格",
-    "附录 A  接口契约": "12.8  接口契约",
-    "A.1  核心数据结构": "12.8.1  核心数据结构",
-    "A.2  记忆层": "12.8.2  记忆层",
-    "A.3  模型层": "12.8.3  模型层",
-    "A.4  调解模块": "12.8.4  调解模块",
-    "A.5  主动消息模块": "12.8.5  主动消息模块",
-    "A.8  中枢 API 契约": "12.8.6  中枢 API 契约",
-    "A.7  自研内核的协议形状": "12.8.7  自研内核的协议形状",
-    "A.6  编排层与事件": "12.8.8  编排层与事件",
+    "附录 B  配置与数据格式": "12.10  配置与数据格式",
+    "B.1  config.toml": "12.10.1  config.toml",
+    "B.2  用户状态文件": "12.10.2  用户状态文件",
+    "B.3  资讯池条目": "12.10.3  资讯池条目",
+    "B.4  记忆条目类型与主动消息资格": "12.10.4  记忆条目类型与主动消息资格",
+    "附录 A  接口契约": "13.8  接口契约",
+    "A.1  核心数据结构": "13.8.1  核心数据结构",
+    "A.2  记忆层": "13.8.2  记忆层",
+    "A.3  模型层": "13.8.3  模型层",
+    "A.4  调解模块": "13.8.4  调解模块",
+    "A.5  主动消息模块": "13.8.5  主动消息模块",
+    "A.8  中枢 API 契约": "13.8.6  中枢 API 契约",
+    "A.7  自研内核的协议形状": "13.8.7  自研内核的协议形状",
+    "A.6  编排层与事件": "13.8.8  编排层与事件",
 }
 
 
@@ -97,7 +123,7 @@ def retitle(head_line, level_map, force=None, src=None):
             if sm.group(1) == "13":
                 title = sm.group(2)
             else:
-                title = "16.9.%s  %s" % (sm.group(1), sm.group(2))
+                title = "17.9.%s  %s" % (sm.group(1), sm.group(2))
             return '%sb.%s("%s")' % (m.group(1), level_map[m.group(2)], title)
     mm = NUMTITLE.match(old)
     if mm:
@@ -148,7 +174,7 @@ PLAN = [
     ("gen_10_14", "charter_s10.py", [],         {"h1":"h3","h2":"h4","h3":"h4"}, None),
     ("gen_11",    "src_charter_s5.py",  ["附录 B"],  {"h1":"h3","h2":"h4","h3":"h4"}, None),
     ("gen_12",    "src_charter_s5.py",  ["附录 A"],  {"h1":"h3","h2":"h4","h3":"h4"}, None),
-    ("gen_15",    "charter_s4a.py", [],         {"h1":"h2","h2":"h3","h3":"h4"}, "15  工程实践与质量保障"),
+    ("gen_15",    "charter_s4a.py", [],         {"h1":"h2","h2":"h3","h3":"h4"}, "16  工程实践与质量保障"),
     ("gen_15b",   "charter_s4b.py", [],         {"h1":"h2","h2":"h3","h3":"h4"}, None),
 ]
 buf = ['# -*- coding: utf-8 -*-',

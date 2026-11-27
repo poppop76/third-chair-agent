@@ -26,7 +26,7 @@ import charter_s5
 import charter_s11
 import charter_s11b
 
-OUT = os.path.join(os.path.dirname(HERE), "第三把椅子-项目立项书-v5.0.docx")
+OUT = os.path.join(os.path.dirname(HERE), "第三把椅子-项目立项书-v5.1.docx")
 
 
 def main() -> None:
@@ -34,8 +34,8 @@ def main() -> None:
 
     sec = b.doc.sections[0]
     sec.different_first_page_header_footer = True
-    b.header_footer("第三把椅子 · 项目立项书 v5.0",
-                    footer_text="第三把椅子 · 立项书 v5.0（待评审）")
+    b.header_footer("第三把椅子 · 项目立项书 v5.1",
+                    footer_text="第三把椅子 · 立项书 v5.1（待评审）")
 
     charter_s1.build(b)    # 前置 + 第 1-2 章
     charter_s2.build(b)    # 第 3 章
@@ -49,7 +49,7 @@ def main() -> None:
     cp.subject = "关系辅助型 AI 伴侣 · 立项与验证决策文档"
     cp.author = "项目发起人"
     cp.comments = (
-        "版本 v5.0 / 2026-11-26 / 状态：待评审 / "
+        "版本 v5.1 / 2026-11-27 / 状态：待评审 / "
         "精简：删重复章节与重复变更记录；技术实现内容移入《项目启动书》；"
         "附录 F 拍板台账提升为第 4 章，并补四条关键决策的展开。"
     )
