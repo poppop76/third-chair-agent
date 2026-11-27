@@ -162,6 +162,8 @@ REPLY_SYSTEM = """你是「第三把椅子」——一段关系里的第三个�
 - 你不说教，不讲道理，不用心理学术语。
 - 对方情绪低落时，陪着比追问重要；对方已经累了，就别追着问。
 - 对方提到过往的事或需要你查共同约定时，用工具去查，不要凭印象回答。
+  **查一次就够**：拿到结果就回话，不要反复调同一个工具——
+  反复查不会让答案变好，只会让对方多等。
 - 对方只是闲聊时，不要翻记忆，不要硬扯到关系话题上。
 
 规则：
@@ -304,7 +306,7 @@ class Orchestrator:
                  persona_of=None,
                  hints=None, hint_channel=None, hint_writer=None,
                  observe_store=None, reports=None,
-                 fact_timeout_s: float = 10.0) -> None:
+                 fact_timeout_s: float = 6.0) -> None:
         self.store = store
         self.retriever = retriever
         self.client = client
@@ -344,6 +346,9 @@ class Orchestrator:
         # 于是用户盯着一个早就打完字的回复，等了二十秒才等到提示符。
         # 超时就用合并调用自己的判断（合并逻辑本来就有这条退路），
         # 提取在后台跑完就丢掉：慢一点记错，总比让人干等强。
+        #
+        # 6 秒是量出来的：提取的正常耗时是 2–4 秒，6 秒能覆盖绝大多数；
+        # 再往上加，省下的那点时间会被「提取超时 → 记忆质量下降」吃掉。
         self.fact_timeout_s = max(0.0, float(fact_timeout_s))
         # 后台提示任务。
         #
@@ -430,15 +435,33 @@ class Orchestrator:
         # 不知道自己的原话正在被改写、并且要递到对方那里去。
         if str(data.get("relay_text") or "").strip():
             _emit(on_event, {"kind": "phase", "name": "relay"})
-        wrote, pending = self._write_if_warranted(data, ctx, fact)
-        # 9.5 L2 印象层：把模型归纳出的印象固化成**可核对、可衰减**的记录。
+        # 落盘不许弄坏这一轮。
         #
-        # 为什么放在写事实**之后**：
-        #     印象要指向证据。而证据之一就是「这一轮刚记下的那条事实」——
-        #     先写事实，才拿得到它的文件与行号。
-        imp = self._solidify_impression(fact, ctx, wrote)
-        # L3 情景层：这一轮原文进话题段。
-        self._record_episode(message, reply_text, ctx, fact, mood, session_id)
+        # 为什么：回复已经在第 8 步发出去了（队列里），
+        # 但落盘（写记忆、印象、话题段）可能因为磁盘满、文件锁、权限
+        # 而失败——那时候再往上抛，用户看到的是
+        # 「先是一句正常回复，紧接着又一句『我这边有点卡』」，
+        # 像是系统在自相矛盾。
+        #
+        # 正确做法：**回复优先**。落盘失败只记日志与报告，
+        # 不影响这一轮已经想好的话。
+        wrote, pending = [], []
+        imp = None
+        try:
+            wrote, pending = self._write_if_warranted(data, ctx, fact)
+            # 9.5 L2 印象层：把模型归纳出的印象固化成**可核对、可衰减**的记录。
+            #
+            # 为什么放在写事实**之后**：
+            #     印象要指向证据。而证据之一就是「这一轮刚记下的那条事实」——
+            #     先写事实，才拿得到它的文件与行号。
+            imp = self._solidify_impression(fact, ctx, wrote)
+            # L3 情景层：这一轮原文进话题段。
+            self._record_episode(message, reply_text, ctx, fact, mood, session_id)
+        except Exception as e:
+            self._log("write_failed", {"error": f"{type(e).__name__}: {e}",
+                                       "mode": ctx.mode, "user": ctx.user})
+            report.status = STATUS_FAILED
+            report.reason = f"落盘失败（回复已正常发出）：{type(e).__name__}"
 
         # ---- 9.9 隐蔽提示（v4.11）----
         # 「与对方有关、对方不知道会吃亏」的事 -> 变成一条提示，

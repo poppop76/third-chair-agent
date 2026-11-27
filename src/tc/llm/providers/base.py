@@ -13,11 +13,35 @@ from typing import Any, Protocol, runtime_checkable
 
 from ...core.protocol import Span
 from ..protocol import strip_think
-from ...infra.http import HttpError, post_json, post_sse, post_stream
+from ...infra.http import (
+    RETRYABLE_STATUS, HttpError, TransportError, post_json, post_sse, post_stream,
+)
+
+
+def _retryable(exc: Exception) -> bool:
+    """这个错误值得原样再试一次吗？"""
+    if isinstance(exc, HttpError):
+        return exc.status in RETRYABLE_STATUS or exc.status >= 500
+    if isinstance(exc, TransportError):
+        return True
+    if isinstance(exc, TargetError):
+        return bool(exc.retryable)
+    return False
 
 
 class TargetError(RuntimeError):
-    """模型调用失败。上层据此决定重试或降级。"""
+    """模型调用失败。上层据此决定重试还是降级。
+
+    retryable：这个失败值得**原样再试一次**吗？
+        True  = 网络抖了 / 服务端 5xx / 限流——多半是暂时的；
+        False = 请求本身有问题（4xx、参数错、预算熔断、隐私拦截），
+                再试一百次也是一样的结果。
+    上层拿这个标记决定：再试一次，还是直接降级。
+    """
+
+    def __init__(self, message: str, *, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.retryable = retryable
 
 
 @runtime_checkable
@@ -104,7 +128,8 @@ class OllamaTarget(BaseTarget):
                              timeout=timeout_s or self.timeout_s)
         except HttpError as e:
             self._record(purpose, payload, (time.perf_counter() - t0) * 1000, "error")
-            raise TargetError(f"ollama 调用失败: {e}") from e
+            raise TargetError(f"ollama 调用失败: {e}",
+                              retryable=_retryable(e)) from e
         except Exception as e:
             self._record(purpose, payload, (time.perf_counter() - t0) * 1000, "error")
             raise TargetError(f"无法连接 Ollama（{self.base_url}）：{e}") from e
@@ -239,7 +264,8 @@ class OpenAICompatibleTarget(BaseTarget):
                                           "name": names.get(ti, ""),
                                           "args": frag})
         except HttpError as e:
-            raise TargetError(f"远端流式调用失败: {e}") from e
+            raise TargetError(f"远端流式调用失败: {e}",
+                              retryable=_retryable(e)) from e
         except Exception as e:
             # 上层可以在增量回调里主动中断这一轮
             #（比如流到一半发现这段回复不是给用户看的）。
@@ -248,7 +274,8 @@ class OpenAICompatibleTarget(BaseTarget):
             # 于是已经作废的那段又被打一遍。
             if getattr(e, "abort_stream", False):
                 raise
-            raise TargetError(f"远端流式不可达: {e}") from e
+            raise TargetError(f"远端流式不可达: {e}",
+                              retryable=_retryable(e)) from e
         total_ms = (time.perf_counter() - t0) * 1000
         self._record(purpose, {**payload, "usage": usage}, total_ms)
         content = "".join(chunks)
@@ -267,10 +294,12 @@ class OpenAICompatibleTarget(BaseTarget):
                              timeout=timeout_s or self.timeout_s, headers=self._headers())
         except HttpError as e:
             self._record(purpose, payload, (time.perf_counter() - t0) * 1000, "error")
-            raise TargetError(f"远端调用失败: {e}") from e
+            raise TargetError(f"远端调用失败: {e}",
+                              retryable=_retryable(e)) from e
         except Exception as e:
             self._record(purpose, payload, (time.perf_counter() - t0) * 1000, "error")
-            raise TargetError(f"远端不可达: {e}") from e
+            raise TargetError(f"远端不可达: {e}",
+                              retryable=_retryable(e)) from e
         choices = data.get("choices") or []
         content = ""
         tool_calls: list[dict[str, Any]] = []

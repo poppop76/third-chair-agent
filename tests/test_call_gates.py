@@ -95,6 +95,90 @@ class TestBudgetGate(unittest.TestCase):
         self.assertEqual(tgt.calls, 0, "熔断之后不该再打远端")
 
 
+class _FlakyTarget:
+    """前 n 次调用失败（可重试 / 不可重试），之后正常。"""
+
+    def __init__(self, fail_times=1, *, retryable=True, script=None):
+        self.fail_times = fail_times
+        self.retryable = retryable
+        self.script = list(script or [])
+        self.calls = 0
+        self.seen_tools = []
+        self.name = "fake:flaky"
+        self.is_local = False
+        self.supports_json_schema = False
+
+    def chat(self, messages, *, schema=None, temperature=0.35, max_tokens=400,
+             timeout_s=None, purpose="chat", tools=None, tool_choice=None):
+        self.calls += 1
+        names = [t["function"]["name"] for t in (tools or [])]
+        self.seen_tools.append(names)
+        if self.calls <= self.fail_times:
+            from tc.llm.providers.base import TargetError
+            raise TargetError("远端抖了一下", retryable=self.retryable)
+        if self.script:
+            return self.script.pop(0)
+        return {"content": "", "usage": {}, "raw": {}, "tool_calls": []}
+
+
+class TestCallRetry(unittest.TestCase):
+    """网络抖了要重试；请求本身有问题就别白试。"""
+
+    def _loop(self, tgt):
+        loop = AgentLoop(None)
+        loop.client = type("C", (), {"target_for": lambda self, p, c: tgt})()
+        return loop
+
+    def _run(self, loop, **kw):
+        from tc.agent.loop import ToolSpec
+        tools = [ToolSpec(name="search_memory", description="d",
+                          parameters={"type": "object",
+                                      "properties": {"query": {"type": "string"}},
+                                      "required": ["query"]},
+                          handler=lambda a, c: "结果")]
+        return loop.run([{"role": "user", "content": "我有点累"}],
+                        tools=tools,
+                        submit_schema=REPLY_SCHEMA, text_field="reply",
+                        budget=LoopBudget(max_turns=3, deadline_s=20), **kw)
+
+    def test_retryable_failure_is_retried(self):
+        tgt = _FlakyTarget(fail_times=1, retryable=True,
+                           script=[_submit({"reply": "在的。", "state": "neutral",
+                                             "wants_continue": True,
+                                             "reply_closing": False,
+                                             "addressing_partner": False,
+                                             "worth_remembering": False,
+                                             "memory_type": "", "memory_content": "",
+                                             "memory_promote": False,
+                                             "used_hint": False,
+                                             "relay_text": ""})])
+        loop = self._loop(tgt)
+        res = self._run(loop)
+        self.assertTrue(res.ok, res.stopped_because)
+        self.assertEqual(tgt.calls, 2, "可重试的失败应该原样再试一次")
+
+    def test_non_retryable_failure_is_not_retried(self):
+        tgt = _FlakyTarget(fail_times=1, retryable=False)
+        loop = self._loop(tgt)
+        res = self._run(loop)
+        self.assertFalse(res.ok)
+        self.assertEqual(tgt.calls, 1, "不可重试的失败不该再试")
+
+    def test_tool_turns_are_capped(self):
+        """工具回合封顶之后，剩下的回合只能 submit——省往返。"""
+        tool_call = {"content": "", "usage": {}, "raw": {},
+                     "tool_calls": [{"id": "c1", "name": "search_memory",
+                                     "arguments": json.dumps({"query": "x"})}]}
+        tgt = _FlakyTarget(fail_times=0, script=[tool_call] * 6)
+        loop = self._loop(tgt)
+        res = self._run(loop)
+        # 第 1、2 回合有工具；第 3 回合起只有 submit。
+        self.assertEqual(sorted(tgt.seen_tools[0]), ["search_memory", "submit"])
+        self.assertEqual(sorted(tgt.seen_tools[1]), ["search_memory", "submit"])
+        self.assertEqual(tgt.seen_tools[2], ["submit"])
+        self.assertLessEqual(res.turns, 3)
+
+
 class TestPrivacyGate(unittest.TestCase):
     def test_private_injection_blocks_the_remote_call(self):
         """私密层被注入了、又没有授权外发 -> 不许发往远端。"""

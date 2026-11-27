@@ -272,6 +272,20 @@ def post_sse(url: str, payload: dict[str, Any], *, timeout: float = 30.0,
                 raise
             if attempt < MAX_ATTEMPTS - 1:
                 time.sleep(_BACKOFF_S[min(attempt, len(_BACKOFF_S) - 1)])
+        except HttpError as e:
+            # 429 / 5xx：服务端明确说了「稍后重试」。
+            #
+            # 以前流式这条路不重试这类错误——非流式重试、流式不重试，
+            # 于是同一个供应商，一句话用流式跑比不用流式更容易失败。
+            # 已经流了一半的不能重试（内容会重复）。
+            last = e
+            if got_any or e.status not in RETRYABLE_STATUS:
+                raise
+            if attempt < MAX_ATTEMPTS - 1:
+                if e.status == 429:
+                    time.sleep(_BACKOFF_429_S[min(attempt, len(_BACKOFF_429_S) - 1)])
+                else:
+                    time.sleep(_BACKOFF_S[min(attempt, len(_BACKOFF_S) - 1)])
     assert last is not None
     raise last
 

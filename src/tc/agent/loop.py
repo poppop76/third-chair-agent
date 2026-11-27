@@ -82,6 +82,18 @@ class LoopBudget:
 
     max_turns: int = 4           # 模型回合数上限
     max_tool_calls: int = 6      # 工具调用总数上限
+    # 工具回合上限：前 N 个回合可以调工具，之后只能 submit。
+    #
+    # 为什么要有：模型有时会反复调工具。实测「你还记得那个展吗」那轮，
+    # 模型走了 search → recall_episodes → recall_episodes → submit，
+    # **四次往返 12 秒**——它在反刍，不是在查新东西。
+    # 工具回合封顶之后，剩下的回合只能交卷：
+    # 拿不到就拿不到，但**一定会回话**。
+    # 最坏往返数因此从 4 降到 3。
+    max_tool_turns: int = 2
+    # 一次调用失败后，原样再试几次。
+    # 只对「可重试」的失败有意义（网络抖 / 5xx / 限流）。
+    max_call_retries: int = 1
     deadline_s: float = 45.0     # 总时限
     max_tokens: int = 1500       # 每次生成的 token 上限（含推理模型的思维链）
     # 截断后重试时的预算天花板。推理模型的思维链和最终结果共用 max_tokens，
@@ -289,7 +301,11 @@ class AgentLoop:
             # 所以可靠的做法是**收窄工具集**：只剩 submit 可调，模型就只能调它。
             # 这一轮是「必须收口」的一轮，把选择权从模型手里拿走。
             is_last = (turn >= max_turns)
-            if is_last and submit_tool is not None:
+            # 工具回合封顶（见 LoopBudget.max_tool_turns 的说明）：
+            # 过了这个回合就只剩 submit——模型必须交卷。
+            tool_turns_left = (turn <= budget.max_tool_turns)
+            if (submit_tool is not None
+                    and (is_last or not tool_turns_left)):
                 openai_tools = [submit_tool.to_openai()]
             else:
                 openai_tools = all_tools
@@ -308,6 +324,7 @@ class AgentLoop:
             # 只有真的被截断的那一轮多花。
             turn_tokens = budget.max_tokens
             truncated_retries = 0
+            call_retries = 0
             call_failed = False
             aborted = None
             streamer = None
@@ -335,6 +352,18 @@ class AgentLoop:
                     aborted = e
                     break
                 except Exception as e:
+                    # 可重试的失败（网络抖了 / 5xx / 限流）：原样再试一次。
+                    #
+                    # 为什么不消耗回合预算：这次调用**根本没拿到结果**，
+                    # 它不是模型的一个决定，不该占掉一个回合。
+                    #
+                    # 为什么先把半截擦掉：用户不该先看一遍断掉的，
+                    # 再看一遍重试的——那是两段话，不是一段。
+                    if (call_retries < budget.max_call_retries
+                            and _retryable(e)):
+                        call_retries += 1
+                        _emit_event(on_event, {"kind": "reset"})
+                        continue
                     result.stopped_because = f"调用失败: {e}"
                     result.ok = False
                     call_failed = True
@@ -709,6 +738,16 @@ def _system_text(msgs: list[dict]) -> str:
     """
     return "\n".join(str(m.get("content") or "") for m in msgs
                      if m.get("role") == "system")
+
+
+def _retryable(exc: Exception) -> bool:
+    """这个失败值得**原样再试一次**吗？
+
+    网络抖了、服务端 5xx、限流——多半是暂时的；
+    请求本身有问题（4xx、参数错、预算熔断、隐私拦截）——再试一万次也一样。
+    标记由 provider 层打（见 TargetError.retryable）。
+    """
+    return bool(getattr(exc, "retryable", False))
 
 
 def _split_status(text: str) -> tuple[str, str]:

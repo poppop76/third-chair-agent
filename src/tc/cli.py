@@ -1062,6 +1062,16 @@ class Repl:
             sid = self.chair.new_session(sid)
         hist = self.chair.log.context(sid, mode=self.app.mode,
                                       turns=self.HISTORY_TURNS)
+        # **先把用户这句话记下来**，再调模型。
+        #
+        # 为什么：一轮对话要好几秒，这几秒里进程可能崩（断电、Ctrl-C、
+        # 被杀）。先记下来，崩了也不丢用户说的话——
+        # 下次 /resume 还能看到它，AI 也接得上。
+        # （以前是「拿到回复再一起记」，崩了就两头都没。）
+        try:
+            self.chair.log.append(sid, "user", text, mode=self.app.mode)
+        except Exception:
+            pass
         self.ui.start()
         try:
             reply = self.chair.chat(text, user=self.app.user, mode=self.app.mode,
@@ -1079,10 +1089,14 @@ class Repl:
             # 无论成功还是异常，动效都要停下来并擦干净——
             # 否则终端上会留下一行半截图形。
             self.ui.stop()
-        # 这一轮落进会话历史。
+        # AI 那一半落进会话历史。
         # mode 跟着这一轮走：私密倾诉的话只在 private 的上下文里出现。
-        self.chair.log.append_turn(sid, text,
-                                   reply.text, mode=self.app.mode)
+        # （用户那一半在调用模型之前就记了——见上面的注释。）
+        try:
+            self.chair.log.append(sid, "assistant", reply.text,
+                                  mode=self.app.mode)
+        except Exception:
+            pass
         self._flush()
         if reply.pending:
             self.pending = list(reply.pending)
