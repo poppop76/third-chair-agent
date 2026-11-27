@@ -1,88 +1,86 @@
 # -*- coding: utf-8 -*-
-"""生成 project_gen.py：把立项书的技术章节搬到项目启动书，编号与交叉引用一并重写。"""
-import io, os, re, sys
-sys.stdout.reconfigure(encoding="utf-8")
-BASE = r"E:\PersonalProgram\第三把椅子\_build"
-OUT = os.path.join(BASE, "project_gen.py")
-HEAD = re.compile(r'^(\s*)b\.(h1|h2|h3|label)\((["\'])(.*?)\3\s*[,)]')
-ORDER = {"h1": 0, "h2": 1, "h3": 2}
+"""项目启动书 · 技术与模块内容搬运器（由 _build/gen_project.py 生成）。
 
-def sections(fn):
-    lines = io.open(os.path.join(BASE, fn), encoding="utf-8").read().split("\n")
-    marks = []
-    for i, l in enumerate(lines):
-        m = HEAD.match(l)
-        if m:
-            marks.append((i, m.group(2), m.group(4)))
-    out = []
-    for k, (i, lvl, title) in enumerate(marks):
-        end = marks[k+1][0] if k+1 < len(marks) else len(lines)
-        out.append({"level": lvl, "title": title, "head_line": lines[i],
-                    "body": lines[i+1:end]})
-    return out
+把立项书里的技术章节搬到《项目启动书》的新结构（第一层到第四层），
+并重写标题编号与正文里的交叉引用。**生成物，勿手改。**
+"""
 
-SPECIAL = {"4.12.5": "8.9", "4.12.6": "8.10"}
+from __future__ import annotations
+
+import io
+import os
+import re
+
+from charter_lib import *
+from docx.shared import Pt, Cm, RGBColor
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+# ---------- 编号映射：立项书旧号 -> 项目启动书新号 ----------
+# 先按精确匹配，再按最长前缀匹配；后缀原样保留。
+EXACT = {
+    "4.1": "8.1",
+    "4.2.1": "8.1.5", "4.2.2": "8.1.6", "4.2.3": "8.1.7",
+    "4.2.4": "8.5.1", "4.2.5": "8.5.2", "4.2.6": "8.5.3",
+    "4.3.4": "8.2.2", "4.4": "8.2.3",
+    "4.5": "8.3", "4.9": "7.5", "4.10": "8.6.1", "4.11": "C",
+    "4.13": "7.8",
+    "12": "8.4", "14": "7.2", "15": "7.4", "16": "7.6",
+    "13": "D.9",
+}
+PREFIX = [
+    ("4.1", "8.1"), ("4.2.1", "8.1.5"), ("4.2.2", "8.1.6"), ("4.2.3", "8.1.7"),
+    ("4.2.4", "8.5.1"), ("4.2.5", "8.5.2"), ("4.2.6", "8.5.3"),
+    ("4.3.4", "8.2.2"), ("4.4", "8.2.3"), ("4.5", "8.3"), ("4.9", "7.5"),
+    ("4.10", "8.6.1"), ("4.11", "C"), ("4.13", "7.8"),
+    ("12", "8.4"), ("13", "D.9"), ("14", "7.2"), ("15", "7.4"), ("16", "7.6"),
+]
+
+
 def map_num(num):
-    if num in SPECIAL:
-        return SPECIAL[num]
-    parts = num.split(".")
-    head = parts[0]
-    tail = "." + ".".join(parts[1:]) if len(parts) > 1 else ""
-    if head == "4":
-        minor = parts[1] if len(parts) > 1 else ""
-        rest = "." + ".".join(parts[2:]) if len(parts) > 2 else ""
-        m = {"1": "11.1", "2": "11.2", "3": "16", "4": "11.5", "5": "11.6",
-             "6": "8", "7": "11.15", "8": "11.15", "9": "11.8", "10": "11.9",
-             "11": "11.10", "12": "8", "13": "11.11"}
-        if minor == "2":
-            tail3 = "." + ".".join(parts[3:]) if len(parts) > 3 else ""
-            if len(parts) > 2 and parts[2] in ("1", "2", "3"):
-                return "11.2." + parts[2] + tail3
-            if len(parts) > 2 and parts[2] in ("4", "5", "6"):
-                return "11.3." + str(int(parts[2]) - 3) + tail3
-            return "11.2" + rest
-        if minor == "3" and len(parts) > 2 and parts[2] == "4":
-            tail3 = "." + ".".join(parts[3:]) if len(parts) > 3 else ""
-            return "11.4" + tail3
-        if minor in m:
-            return m[minor] + rest
-    if head == "5":   return "16" + tail
-    if head == "12":  return "11.12" + tail
-    if head == "13":  return "17.9" + tail
-    if head == "14":  return "11.7" + tail
-    if head == "15":  return "11.13" + tail
-    if head == "16":  return "11.14" + tail
+    if num in EXACT:
+        return EXACT[num]
+    best = None
+    for pre, new in PREFIX:
+        if num == pre or num.startswith(pre + "."):
+            if best is None or len(pre) > len(best[0]):
+                best = (pre, new)
+    if best:
+        pre, new = best
+        return new + num[len(pre):]
     return None
 
-REF = re.compile(r'(?<![vV\d.])(\d{1,2}\.\d{1,2}(?:\.\d+)*(?:[a-z])?)(?![\d.])')
-CHAP = re.compile(r'第\s*(\d{1,2})\s*章')
-CHMAP = {"4": "11", "5": "16", "12": "11.12", "13": "17.9",
-         "14": "11.7", "15": "11.13", "16": "11.14"}
-# 立项书的附录在项目启动书里的落点（附录 A/B 已搬进启动书，其余留在立项书）
-APMAP = {"A": "13.8", "B": "12.10", "C": "立项书附录 A", "D": "立项书附录 B",
+
+# 立项书的附录在项目启动书里的落点（A/B 已搬进来，其余留在立项书）
+APMAP = {"A": "8.4.2", "B": "8.3.10", "C": "立项书附录 A", "D": "立项书附录 B",
          "E": "立项书附录 C", "F": "立项书第 4 章", "G": "立项书附录 D",
          "H": "立项书附录 F", "I": "立项书附录 E"}
 AP_RE = re.compile(r'附录\s*([A-I])((?:\.\d+)*)')
 
-# 旧 4.4.x 的细分引用在新结构（11.5 模型层 / 17.9 待定区域）里没有一一对应，
-# 这里给出它们现在的落点。键长的先替换，避免前缀误伤。
+# 旧 4.4.x 等细分引用在新结构里没有一一对应，给出现在的落点。
 FIXNUM = {
-    "11.5.9.10.4": "11.5.6", "11.5.9.10": "11.5.6", "11.5.9.5": "11.5.6",
-    "11.5.9.2": "11.5.6", "11.5.9": "11.5.6",
-    "11.5.4.1": "11.5.4", "11.5.10": "17.9",
-    "17.9.4.1": "17.9.4", "17.9.2.1": "17.9.2", "17.9.2.2": "17.9.2",
-    "17.9.2.3": "17.9.2", "17.9.3.1": "17.9.3",
+    "8.2.3.9.10.4": "8.2.3.6", "8.2.3.9.10": "8.2.3.6",
+    "8.2.3.9.5": "8.2.3.6", "8.2.3.9.2": "8.2.3.6", "8.2.3.9": "8.2.3.6",
+    "8.2.3.4.1": "8.2.3.4", "8.2.3.10": "D.9",
+    "D.9.4.1": "D.9.4", "D.9.2.1": "D.9.2", "D.9.2.2": "D.9.2",
+    "D.9.2.3": "D.9.2", "D.9.3.1": "D.9.3",
 }
+
+REF = re.compile(r'(?<![vV\d.])(\d{1,2}\.\d{1,2}(?:\.\d+)*(?:[a-z])?)(?![\d.])')
+CHAP = re.compile(r'第\s*(\d{1,2})\s*章')
+CHMAP = {"4": "8", "5": "11", "12": "8.4", "13": "D.9", "14": "7.2",
+         "15": "7.4", "16": "7.6"}
 
 
 def rewrite(text):
     text = REF.sub(lambda m: (map_num(m.group(1)) or m.group(0)), text)
-    text = CHAP.sub(lambda m: ("第 %s 章" % CHMAP[m.group(1)]) if m.group(1) in CHMAP else m.group(0), text)
+    text = CHAP.sub(lambda m: ("第 %s 章" % CHMAP[m.group(1)])
+                    if m.group(1) in CHMAP else m.group(0), text)
     text = AP_RE.sub(
         lambda m: (APMAP.get(m.group(1), "附录 " + m.group(1)) + m.group(2)), text)
     for a, b in FIXNUM.items():
-        text = re.sub(r'(?<![\d.])' + re.escape(a) + r'(?![\d.])', b, text)
+        text = re.sub(r'(?<!\d.)' + re.escape(a) + r'(?!\d.)', b, text)
     return text
+
 
 def rw_lines(lines):
     out = []
@@ -92,23 +90,42 @@ def rw_lines(lines):
         out.append(l)
     return out
 
-NUMTITLE = re.compile(r'^(\d+(?:\.\d+)*(?:[a-z])?)\s+(.*)$')
+
+HEAD = re.compile(r'^(\s*)b\.(h1|h2|h3|label)\((["\'])(.*?)\3')
 TITLE_OVERRIDE = {
-    "附录 B  配置与数据格式": "12.10  配置与数据格式",
-    "B.1  config.toml": "12.10.1  config.toml",
-    "B.2  用户状态文件": "12.10.2  用户状态文件",
-    "B.3  资讯池条目": "12.10.3  资讯池条目",
-    "B.4  记忆条目类型与主动消息资格": "12.10.4  记忆条目类型与主动消息资格",
-    "附录 A  接口契约": "13.8  接口契约",
-    "A.1  核心数据结构": "13.8.1  核心数据结构",
-    "A.2  记忆层": "13.8.2  记忆层",
-    "A.3  模型层": "13.8.3  模型层",
-    "A.4  调解模块": "13.8.4  调解模块",
-    "A.5  主动消息模块": "13.8.5  主动消息模块",
-    "A.8  中枢 API 契约": "13.8.6  中枢 API 契约",
-    "A.7  自研内核的协议形状": "13.8.7  自研内核的协议形状",
-    "A.6  编排层与事件": "13.8.8  编排层与事件",
+    "附录 A  接口契约": "8.4.2  接口契约",
+    "A.1  核心数据结构": "8.4.2.1  核心数据结构",
+    "A.2  记忆层": "8.4.2.2  记忆层",
+    "A.3  模型层": "8.4.2.3  模型层",
+    "A.4  调解模块": "8.4.2.4  调解模块",
+    "A.5  主动消息模块": "8.4.2.5  主动消息模块",
+    "A.8  中枢 API 契约": "8.4.2.6  中枢 API 契约",
+    "A.7  自研内核的协议形状": "8.4.2.7  自研内核的协议形状",
+    "A.6  编排层与事件": "8.4.2.8  编排层与事件",
+    "附录 B  配置与数据格式": "8.3.10  配置与数据格式",
+    "B.1  config.toml": "8.3.10.1  config.toml",
+    "B.2  用户状态文件": "8.3.10.2  用户状态文件",
+    "B.3  资讯池条目": "8.3.10.3  资讯池条目",
+    "B.4  记忆条目类型与主动消息资格": "8.3.10.4  记忆条目类型与主动消息资格",
 }
+
+
+def sections(fn):
+    lines = io.open(fn, encoding="utf-8", newline="").read().split("\n")
+    marks = []
+    for i, l in enumerate(lines):
+        m = HEAD.match(l)
+        if m:
+            marks.append((i, m.group(2), m.group(4)))
+    out = []
+    for k, (i, lvl, title) in enumerate(marks):
+        end = marks[k + 1][0] if k + 1 < len(marks) else len(lines)
+        out.append({"level": lvl, "title": title, "head_line": lines[i],
+                    "body": lines[i + 1:end]})
+    return out
+
+
+NUMTITLE = re.compile(r'^(\d+(?:\.\d+)*(?:[a-z])?)\s+(.*)$')
 
 
 def retitle(head_line, level_map, force=None, src=None):
@@ -121,9 +138,9 @@ def retitle(head_line, level_map, force=None, src=None):
         sm = re.match(r'^(\d+)\s+(.*)$', old)
         if sm:
             if sm.group(1) == "13":
-                title = sm.group(2)
+                title = "D.9.1  %s" % sm.group(2)
             else:
-                title = "17.9.%s  %s" % (sm.group(1), sm.group(2))
+                title = "D.9.1.%s  %s" % (int(sm.group(1)) + 1, sm.group(2))
             return '%sb.%s("%s")' % (m.group(1), level_map[m.group(2)], title)
     mm = NUMTITLE.match(old)
     if mm:
@@ -132,62 +149,28 @@ def retitle(head_line, level_map, force=None, src=None):
         title = old
     if force:
         title = force
-    return '%sb.%s("%s")' % (m.group(1), level_map[m.group(2)],
-                             title.replace('"', '\\"'))
+    return '%sb.%s("%s")' % (m.group(1), level_map[m.group(2)], title.replace('"', '\\"'))
+
 
 def pick(fn, prefixes):
     secs = sections(fn)
+    order = {"h1": 0, "h2": 1, "h3": 2}
     out, i = [], 0
     while i < len(secs):
         s = secs[i]
         if (not prefixes) or any(s["title"].startswith(p) for p in prefixes):
-            lvl = ORDER.get(s["level"], 3)
+            lvl = order.get(s["level"], 3)
             out.append(s)
             j = i + 1
-            while j < len(secs) and ORDER.get(secs[j]["level"], 3) > lvl:
+            while j < len(secs) and order.get(secs[j]["level"], 3) > lvl:
                 out.append(secs[j]); j += 1
             i = j
         else:
             i += 1
     return out
 
-PLAN = [
-    ("gen_8_1",   "charter_s3.py",  ["4.12.1 "], {"h2":"h3","h3":"h3"}, None),
-    ("gen_8_2",   "charter_s3.py",  ["4.12.2 "], {"h2":"h3","h3":"h3"}, None),
-    ("gen_8_3",   "charter_s3.py",  ["4.12.3 "], {"h2":"h3","h3":"h3"}, None),
-    ("gen_8_4",   "charter_s3.py",  ["4.12.4 "], {"h2":"h3","h3":"h3"}, None),
-    ("gen_8_9",   "charter_s3.py",  ["4.12.5 "], {"h2":"h3","h3":"h3"}, None),
-    ("gen_8_10",  "charter_s3.py",  ["4.12.6 "], {"h2":"h3","h3":"h3"}, None),
-    ("gen_16_9",  "charter_s7.py",  [],         {"h1":"h4","h2":"h4","h3":"h4"}, None),
-    ("gen_10_1",  "src_charter_s2.py",  ["4.1 "],   {"h2":"h3","h3":"h4"}, None),
-    ("gen_10_2",  "src_charter_s2.py",  ["4.2.1 ", "4.2.2 ", "4.2.3 "], {"h2":"h3","h3":"h3"}, None),
-    ("gen_10_3",  "src_charter_s2.py",  ["4.2.4 ", "4.2.5 ", "4.2.6 "], {"h2":"h3","h3":"h4"}, None),
-    ("gen_10_4",  "src_charter_s2.py",  ["4.3.4 "], {"h2":"h3","h3":"h4"}, None),
-    ("gen_10_6",  "charter_s3.py",  ["4.5 "],   {"h2":"h3","h3":"h4"}, None),
-    ("gen_10_7",  "charter_s8.py",  [],         {"h1":"h3","h2":"h4","h3":"h4"}, None),
-    ("gen_10_8",  "charter_s3.py",  ["4.9 "],   {"h2":"h3","h3":"h4"}, None),
-    ("gen_10_9",  "charter_s3.py",  ["4.10 "],  {"h2":"h3","h3":"h4"}, None),
-    ("gen_10_10", "charter_s3.py",  ["4.11 "],  {"h2":"h3","h3":"h4"}, None),
-    ("gen_10_11", "charter_s4c.py", ["4.13 "],  {"h2":"h3","h3":"h4"}, None),
-    ("gen_10_12", "charter_s6.py",  [],         {"h1":"h3","h2":"h4","h3":"h4"}, None),
-    ("gen_10_13", "charter_s9.py",  [],         {"h1":"h3","h2":"h4","h3":"h4"}, None),
-    ("gen_10_14", "charter_s10.py", [],         {"h1":"h3","h2":"h4","h3":"h4"}, None),
-    ("gen_11",    "src_charter_s5.py",  ["附录 B"],  {"h1":"h3","h2":"h4","h3":"h4"}, None),
-    ("gen_12",    "src_charter_s5.py",  ["附录 A"],  {"h1":"h3","h2":"h4","h3":"h4"}, None),
-    ("gen_15",    "charter_s4a.py", [],         {"h1":"h2","h2":"h3","h3":"h4"}, "16  工程实践与质量保障"),
-    ("gen_15b",   "charter_s4b.py", [],         {"h1":"h2","h2":"h3","h3":"h4"}, None),
-]
-buf = ['# -*- coding: utf-8 -*-',
-       '"""项目启动书 · 技术章节 —— 由本文件生成，不要手改。',
-       '',
-       '把立项书里的技术实现章节搬到本文件，并重写标题编号与正文交叉引用。',
-       '**手工改这里会被覆盖**——要改内容请改立项书对应章节后重新生成。',
-       '"""', '', 'from __future__ import annotations', '',
-       'from charter_lib import *',
-       'from docx.shared import Pt, Cm, RGBColor',
-       'from docx.enum.text import WD_ALIGN_PARAGRAPH',
-       '']
-for fn_name, src, prefixes, level_map, force in PLAN:
+
+def emit(buf, fn_name, src, prefixes, level_map, force=None):
     picked = pick(src, prefixes)
     lines_out = []
     for idx, s in enumerate(picked):
@@ -197,5 +180,62 @@ for fn_name, src, prefixes, level_map, force in PLAN:
     buf += ["", "", "def %s(b) -> None:" % fn_name,
             '    """%s"""' % (picked[0]["title"] if picked else "")]
     buf += lines_out
-io.open(OUT, "w", encoding="utf-8", newline="\n").write("\n".join(buf))
-print("generated", os.path.getsize(OUT), "bytes")
+
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+SRC2 = os.path.join(BASE, "src_charter_s2.py")
+SRC5 = os.path.join(BASE, "src_charter_s5.py")
+
+PLAN = [
+    # --- 第二层：模块说明 ---
+    ("gen_7_2",  "charter_s8.py",  [],         {"h1": "h4", "h2": "h5", "h3": "h5"}, None),
+    ("gen_7_4",  "charter_s9.py",  [],         {"h1": "h4", "h2": "h5", "h3": "h5"}, None),
+    ("gen_7_5",  "charter_s3.py",  ["4.9 "],   {"h2": "h4", "h3": "h5"}, None),
+    ("gen_7_6",  "charter_s10.py", [],         {"h1": "h4", "h2": "h5", "h3": "h5"}, None),
+    ("gen_7_8",  "charter_s4c.py", ["4.13 "],  {"h2": "h4", "h3": "h5"}, None),
+    # --- 第三层：技术方案 ---
+    ("gen_8_1",  SRC2,             ["4.1 "],   {"h2": "h4", "h3": "h5"}, None),
+    ("gen_8_1b", SRC2,             ["4.2.1 "], {"h2": "h5", "h3": "h6"}, None),
+    ("gen_8_2_2", SRC2,            ["4.3.4 "], {"h2": "h5", "h3": "h6"}, None),
+    ("gen_8_3",  SRC2,             ["4.5 "],   {"h2": "h4", "h3": "h5"}, None),
+    ("gen_8_3_10", SRC5,           ["附录 B"],  {"h1": "h5", "h2": "h6", "h3": "h6"}, None),
+    ("gen_8_4_1", "charter_s6.py", [],         {"h1": "h5", "h2": "h6", "h3": "h6"}, None),
+    ("gen_8_4_2", SRC5,            ["附录 A"],  {"h1": "h5", "h2": "h6", "h3": "h6"}, None),
+    ("gen_8_5_1", SRC2,            ["4.2.4 "], {"h2": "h5", "h3": "h6"}, None),
+    ("gen_8_5_2", SRC2,            ["4.2.5 ", "4.2.6 "], {"h2": "h5", "h3": "h6"}, None),
+    ("gen_8_6_1", "charter_s3.py", ["4.10 "],  {"h2": "h5", "h3": "h6"}, None),
+    # --- 立项书附录：工程问题清单（研发过程记录）---
+    ("gen_e_1",  "charter_s4a.py", [],        {"h1": "h2", "h2": "h3", "h3": "h4"},
+     "附录 F  工程问题清单（研发过程记录）"),
+    ("gen_e_2",  "charter_s4b.py", [],        {"h1": "h3", "h2": "h3", "h3": "h4"}, None),
+    # --- 附录 ---
+    ("gen_c",    "charter_s3.py", ["4.11 "],  {"h2": "h3", "h3": "h4"}, "C  终端交互契约（研发阶段形态）"),
+    ("gen_d_9",  "charter_s7.py", [],         {"h1": "h5", "h2": "h6", "h3": "h6"}, None),
+]
+
+
+def build():
+    buf = ['# -*- coding: utf-8 -*-',
+           '"""项目启动书 · 技术与模块内容（由 _build/gen_project.py 生成）。',
+           '',
+           '把立项书里的技术章节搬到《项目启动书》的新结构，',
+           '并重写标题编号与正文交叉引用。**生成物，勿手改。',
+           '"""',
+           '', 'from __future__ import annotations', '',
+           'import io, os, re',
+           '',
+           'from charter_lib import *',
+           'from docx.shared import Pt, Cm, RGBColor',
+           'from docx.enum.text import WD_ALIGN_PARAGRAPH',
+           '']
+    for fn_name, src, prefixes, level_map, force in PLAN:
+        path = src if os.path.isabs(src) else os.path.join(BASE, src)
+        emit(buf, fn_name, path, prefixes, level_map, force)
+    out = os.path.join(BASE, "project_gen.py")
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(buf))
+    print("generated project_gen.py", os.path.getsize(out), "bytes")
+
+
+if __name__ == "__main__":
+    build()

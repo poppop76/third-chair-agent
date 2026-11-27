@@ -1615,7 +1615,10 @@ class Builder:
 
 
 
-                ('Heading 3', 11.5, RGBColor(0x33,0x33,0x33), 9, 4)):
+                ('Heading 3', 11.5, RGBColor(0x33,0x33,0x33), 9, 4),
+                ('Heading 4', 10.5, RGBColor(0x33,0x3A,0x44), 7, 3),
+                ('Heading 5', 10.5, RGBColor(0x55,0x5C,0x66), 6, 2),
+                ('Heading 6', 10.5, RGBColor(0x6B,0x72,0x7C), 5, 2)):
 
 
 
@@ -1902,6 +1905,13 @@ class Builder:
 
 
 
+
+
+    def h5(self, t):
+        return self.doc.add_heading(str(t).replace("**", ""), 5)
+
+    def h6(self, t):
+        return self.doc.add_heading(str(t).replace("**", ""), 6)
 
     def label(self, t):
 
