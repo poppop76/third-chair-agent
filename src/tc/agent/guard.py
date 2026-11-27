@@ -1,0 +1,358 @@
+# -*- coding: utf-8 -*-
+"""回复闸门：挡住「内部推演」流到用户面前。
+
+要挡的是什么
+    推理模型偶尔把**给自己的推演**写进 submit 工具的 reply 字段。
+    实测泄漏样本（这些字会直接出现在用户屏幕上）：
+
+        温柔确认,具体一点(什么时候提醒、提前几天)。不要承诺做不到的事——
+        但系统说 memory_content 由系统保存。规则说不要在回复里说“我记下来”
+        代替记忆字段。既然填了字段,可以说“我记着了”吗?……
+
+    根因不是模型笨，是**协议把两件事塞进了同一个字段**：
+    reply 既是「给用户看的话」，又被当成了「模型的草稿纸」。
+    模型纠结 memory_content 该填什么的时候，草稿就写进了 reply。
+
+为什么不用词表
+    「这句话像不像在跟用户说话」是语义判断，词表判不准：
+    同一个词在正常回复里和在推演里都可能出现；
+    而正常回复里的词被误杀，代价是用户收到一句莫名其妙的兜底文案。
+    本模块只做**结构判据**——形状、协议自指、格式合法性，全都是可算的。
+    语义判据交给模型（verifier.py）：模型判的是「这是不是说给用户听的」，
+    不是「有没有出现某个词」。
+
+三档结果
+    fatal  结构上就不是回复（思维链残留、协议自指、JSON、赋值协议）
+           -> 直接判不合格，走修复回合
+    soft   形状可疑（超句数、箭头式笔记、长括号补充）
+           -> 交给模型复核；模型说不是，才判不合格
+    ok     通过
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+
+from ..llm.protocol import strip_think
+
+# 思维链标签。各家模型写法不一，闭合标签不能按字面匹配（见 llm/protocol.py）。
+_THINK_TAG_RE = re.compile(r"</?think[^<>]{0,16}?>", re.I)
+
+# 「键: 值」——行式协议的痕迹。
+_ASSIGN_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]{2,})\s*[:：=]")
+
+# 箭头式笔记：「先共情 -> 再问 -> 最后记」是写给自己的。
+_ARROW_RE = re.compile(r"->|=>|→|⟶")
+
+# 括号补充：「具体一点(什么时候提醒、提前几天)」。
+_ASIDE_RE = re.compile(r"[（(【\[][^）)】\]]{10,}[）)】\]]")
+
+_SENT_SPLIT_RE = re.compile(r"[。！？!?…\n]+")
+
+# 句数预算写在 schema 的字段描述里（「最多 N 句」），这里按描述读。
+_MAX_SENT_RE = re.compile(r"最多\s*(\d+)\s*句")
+
+# 没有 schema 时的默认句数预算。
+DEFAULT_MAX_SENTENCES = 3
+
+# 一句最多几个字——用来判「明显超出句数预算」。
+CHARS_PER_SENTENCE = 50
+
+
+@dataclass
+class Defect:
+    """一处不合格。
+
+    code     机器可读的判据名（写进日志，便于统计哪类问题最多）
+    detail   一句话说清哪里不对（给模型的纠正说明也用它）
+    snippet  命中的原文片段
+    fatal    True  = 结构上就不合格，必须重写
+             False = 形状可疑，要模型复核才算数
+    """
+
+    code: str
+    detail: str
+    snippet: str = ""
+    fatal: bool = True
+
+    def to_dict(self) -> dict:
+        return {"code": self.code, "detail": self.detail,
+                "snippet": self.snippet, "fatal": self.fatal}
+
+
+@dataclass
+class Verdict:
+    """一次检查的结果。
+
+    ok = True 表示「没有硬伤」。软伤（needs_review）要问模型才算数。
+    """
+
+    ok: bool = True
+    text: str = ""
+    defects: list[Defect] = field(default_factory=list)
+
+    @property
+    def fatal(self) -> list[Defect]:
+        return [d for d in self.defects if d.fatal]
+
+    @property
+    def needs_review(self) -> bool:
+        """只有软伤、硬伤为零——该问模型复核了。"""
+        return bool(self.defects) and not self.fatal
+
+    @property
+    def summary(self) -> str:
+        return "；".join(d.detail for d in self.defects)
+
+    def to_dict(self) -> dict:
+        return {"ok": self.ok, "defects": [d.to_dict() for d in self.defects]}
+
+
+def field_names(schema: dict | None) -> list[str]:
+    props = (schema or {}).get("properties") or {}
+    return [k for k in props if isinstance(k, str)]
+
+
+def protocol_tokens(schema: dict | None) -> dict[str, str]:
+    """从 schema 里抽出「只可能出现在协议里」的词。
+
+    规则（从 schema 推出来的，不是人工词表）：
+      - 字段名含下划线 -> 一定是协议词（memory_content / used_hint …）
+      - 字段名不含下划线但 >= 6 个字符 -> 协议词（worth_remembering …）
+      - 枚举值里 ASCII 标识符形态的 -> 协议词（neutral / escalated …）
+      - 中文枚举值（约定 / 计划 / 纪念日 / 偏好）**不算**——
+        它们是用户嘴里天天出现的词，误杀的代价太高。
+      - 短字段名（reply / state）不算「出现即命中」，
+        只在「reply: xxx」这种赋值形状下才算（见 _ASSIGN_RE）。
+    """
+    out: dict[str, str] = {}
+    props = (schema or {}).get("properties") or {}
+    for name, sub in props.items():
+        if not isinstance(name, str):
+            continue
+        if "_" in name or len(name) >= 6:
+            out[name.lower()] = f"协议字段「{name}」"
+        if isinstance(sub, dict):
+            for v in (sub.get("enum") or []):
+                if isinstance(v, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,}", v):
+                    out[v.lower()] = f"协议取值「{v}」"
+    return out
+
+
+def max_sentences(schema: dict | None,
+                  default: int = DEFAULT_MAX_SENTENCES) -> int:
+    """句数预算从 schema 的字段描述里读（「最多 N 句」）。
+
+    性格（personality）会把句数上限写进 schema，
+    所以这里读到的是**这一轮真正的预算**，不是一个写死的常数。
+    """
+    if not schema:
+        return default
+    props = schema.get("properties") or {}
+    reply = props.get("reply") if isinstance(props, dict) else None
+    desc = str(reply.get("description") or "") if isinstance(reply, dict) else ""
+    m = _MAX_SENT_RE.search(desc)
+    if m:
+        try:
+            return max(1, int(m.group(1)))
+        except ValueError:
+            pass
+    return default
+
+
+def _squash(s: str) -> str:
+    """去掉所有空白——比较模板行时，模型写不写空格都一样。"""
+    return re.sub(r"\s+", "", s)
+
+
+def echoed_template(value: str, field_name: str, instructions: str) -> bool:
+    """判断模型是不是把提示词里的格式模板原样抄了回来。
+
+    抄模板的表现：那一行在提示词里**整行**存在
+    （提示词里的「reply: 你的回复内容」被原样输出了）。
+    真实回答不会整行撞上提示词。
+
+    为什么只查这一行、不查全部行：
+        模型走文本协议时会按模板输出全部字段
+        （reply / state / wants_continue …），
+        其中「state: neutral」这类行本来就和模板一模一样——
+        那是**格式**，不是抄写。
+        只有 reply 那一行必须是模型自己的话。
+    """
+    if not value or not instructions or not field_name:
+        return False
+    line = _squash("%s: %s" % (field_name, value))
+    return bool(line) and line in _squash(instructions)
+
+
+def _sentences(text: str) -> list[str]:
+    return [p for p in _SENT_SPLIT_RE.split(text) if p.strip()]
+
+
+def _jsonish(text: str) -> bool:
+    s = text.strip()
+    if not s or s[0] not in "{[":
+        return False
+    try:
+        json.loads(s)
+    except (ValueError, TypeError):
+        return False
+    return True
+
+
+def _first_match(text: str, rx) -> str:
+    m = rx.search(text)
+    if not m:
+        return ""
+    return text[max(0, m.start() - 8): m.end() + 8]
+
+
+def _snippet_around(text: str, needle: str) -> str:
+    i = text.lower().find(needle)
+    if i < 0:
+        return ""
+    return text[max(0, i - 10): i + len(needle) + 10]
+
+
+def inspect(text: str, *, schema: dict | None = None,
+            max_sent: int | None = None, instructions: str = "",
+            field_name: str = "reply", user_text: str = "") -> Verdict:
+    """检查一段「给用户看的话」。
+
+    返回的 Verdict：
+      verdict.fatal        非空 -> 必须重写
+      verdict.needs_review True  -> 交给模型复核
+
+    user_text：用户这一轮说的话。
+        **用户自己提过的词，不算模型在谈协议。**
+        用户问「那个 memory_content 到底怎么填」，
+        AI 回答里带这个词是正常的——那是回答用户的问题，
+        不是把内部推演漏出来。
+        没有这一条，AI 就没法谈自己的协议，一问就被闸门打回。
+    """
+    raw = str(text or "")
+    defects: list[Defect] = []
+    clean = strip_think(raw)
+
+    # 1 思维链残留
+    if _THINK_TAG_RE.search(raw):
+        defects.append(Defect(
+            "think", "回复里混进了思维链（<think> 标签）",
+            _first_match(raw, _THINK_TAG_RE), fatal=True))
+    if not clean.strip():
+        defects.append(Defect("empty", "回复是空的", "", fatal=True))
+        return Verdict(ok=False, text=clean, defects=defects)
+
+    # 用户自己提过的词，不算「在谈协议」。
+    user_low = str(user_text or "").lower()
+
+    # 2 这不是话，是协议本身
+    if _jsonish(clean):
+        defects.append(Defect("json", "回复是一段 JSON，不是给用户看的话",
+                               clean[:40], fatal=True))
+    names = {n.lower() for n in field_names(schema)}
+    for m in _ASSIGN_RE.finditer(clean):
+        if m.group(1).lower() in names and m.group(1).lower() not in user_low:
+            defects.append(Defect(
+                "assign", f"回复里出现了协议字段「{m.group(1)}」的赋值",
+                m.group(0)[:40], fatal=True))
+            break
+
+    # 2.5 格式模板被原样抄回来（提示词里那一行整行撞上）
+    if echoed_template(clean, field_name, instructions):
+        defects.append(Defect(
+            "template", "回复是提示词里的格式模板原样抄回来的",
+            clean[:40], fatal=True))
+
+    # 3 协议自指：回复在谈协议，不是在跟用户说话
+    low = clean.lower()
+    for token, label in protocol_tokens(schema).items():
+        if token in low and token not in user_low:
+            defects.append(Defect(
+                "protocol",
+                f"回复里提到了{label}——那是在谈协议，不是在跟用户说话",
+                _snippet_around(clean, token), fatal=True))
+            break
+
+    # 4 形状可疑 -> 交给模型复核（不是直接判不合格）
+    limit = max_sent if max_sent is not None else max_sentences(schema)
+    n = len(_sentences(clean))
+    if n > limit + 1:
+        defects.append(Defect(
+            "too_many_sentences",
+            f"回复有 {n} 句，超出「最多 {limit} 句」的约定",
+            "", fatal=False))
+    if len(clean) > limit * CHARS_PER_SENTENCE:
+        defects.append(Defect(
+            "too_long",
+            f"回复 {len(clean)} 字，明显超出「最多 {limit} 句」的约定",
+            "", fatal=False))
+    if _ARROW_RE.search(clean):
+        defects.append(Defect(
+            "arrow", "回复里出现了箭头式的笔记（像是写给自己的步骤）",
+            _first_match(clean, _ARROW_RE), fatal=False))
+    m = _ASIDE_RE.search(clean)
+    if m:
+        defects.append(Defect(
+            "aside", "回复里有一段很长的括号补充（像是写给自己的备注）",
+            m.group(0)[:40], fatal=False))
+
+    fatal = [d for d in defects if d.fatal]
+    return Verdict(ok=not fatal, text=clean, defects=defects)
+
+
+def memory_contract(data: dict, schema: dict | None) -> Defect | None:
+    """检查「说记了」和「真的记了」是不是对得上。
+
+    项目里认定的最糟失败：回复里说「我记下来了」，字段却是空的——
+    用户以为记住了，其实系统什么都没存。比干脆不记更糟。
+
+    这是结构判据，不靠词表：
+        worth_remembering = true 而 memory_content 为空 -> 不成立。
+    """
+    if not schema or not isinstance(data, dict):
+        return None
+    props = schema.get("properties") or {}
+    if not isinstance(props, dict):
+        return None
+    if "worth_remembering" not in props or "memory_content" not in props:
+        return None
+    if not data.get("worth_remembering"):
+        return None
+    if str(data.get("memory_content") or "").strip():
+        return None
+    return Defect(
+        "memory_contract",
+        "worth_remembering 是 true，但 memory_content 是空的——"
+        "记忆是按 memory_content 保存的，空的等于没记",
+        "", fatal=True)
+
+
+def repair_message(defects: list[Defect], *, field_name: str = "reply",
+                   max_sent: int = DEFAULT_MAX_SENTENCES) -> str:
+    """给模型的纠正说明。
+
+    原则：**说清楚哪里不合格，但要它自己重写**。
+    不给现成句子——现成句子会变成千篇一律的模板回复，
+    而这个产品最不能有的就是模板味。
+    """
+    lines = ["刚才那次提交没通过检查："]
+    for d in defects:
+        if d.snippet:
+            lines.append(f"- {d.detail}（命中片段：「{d.snippet}」）")
+        else:
+            lines.append(f"- {d.detail}")
+    codes = {d.code for d in defects}
+    if "memory_contract" in codes:
+        lines.append("记忆那件事请二选一：把 memory_content 填成值得记的那句话，"
+                     "或者把 worth_remembering 改成 false。")
+    lines.append(
+        f"{field_name} 字段里只放**你直接对用户说出口的话**"
+        f"（最多 {max_sent} 句，口语化）。"
+        "不要放给自己的推演、计划、备注，也不要讨论字段本身或系统规则。")
+    lines.append(
+        f"请重新调用 submit：其它字段保持原样，只把 {field_name} "
+        "改成可以直接发给用户的那句话。")
+    return "\n".join(lines)

@@ -109,7 +109,12 @@ class ProactiveCfg:
 
 @dataclass
 class BudgetCfg:
-    daily_remote_calls: int = 50
+    # 一天允许多少次**远端调用**。
+    # 一轮对话约 2–4 次（生成回复 + 提取记忆 + 形态复核 + 审稿），
+    # 所以 300 ≈ 每天 80–150 轮。
+    # 这道熔断防的是失控循环（重试风暴、重复触发），
+    # 不是日常用量——日常用量一个月也不到 1 美元。
+    daily_remote_calls: int = 300
     monthly_usd: float = 20.0
     on_exceed: str = "degrade_to_local"
 

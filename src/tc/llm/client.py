@@ -115,6 +115,25 @@ class Client:
                 f"注入的层 = {sorted(leaked)}；"
                 f"已授权外发的层 = {sorted(release)}")
 
+    # ---------- 闸门 ----------
+    def _guard(self, target: Target, ctx: Context | None) -> None:
+        """所有远端调用都要过的两道闸门：隐私 + 预算。
+
+        为什么收在这里：直接调 target 会把闸门绕过去。
+        实测 agent 循环就是绕过去的（它要自己控制 tools 与流式），
+        于是配置里写的「每天 50 次」从来没有人执行过。
+
+        闸门只在这里做一次记账——同一个请求不能被数两遍。
+        """
+        self._assert_privacy(target, ctx)
+        if target.is_local or self.budget is None:
+            return
+        today = self._today()
+        month = today[:7]
+        ok, why = self.budget.allow(today, month)
+        if not ok:
+            raise TargetError(f"预算熔断：{why}")
+
     # ---------- 调用 ----------
     def chat(self, messages: list[dict[str, Any]], *, purpose: str = "chat",
              schema: dict | None = None, temperature: float = 0.35,
@@ -124,19 +143,18 @@ class Client:
              tools: list[dict[str, Any]] | None = None,
              tool_choice: Any = None) -> dict[str, Any]:
         target = self.target_for(purpose, ctx)
-        self._assert_privacy(target, ctx)
         if schema is not None and not target.supports_json_schema and not tools:
             messages = self._with_format_hint(messages, schema)
 
-        if not target.is_local and self.budget is not None:
-            today = self._today()
-            month = today[:7]
-            ok, why = self.budget.allow(today, month)
-            if not ok:
-                if not degrade_to_local or self.local is None:
-                    raise TargetError(f"预算熔断：{why}")
-                target = self.local
-                self._log_status(purpose, "degraded", why)
+        try:
+            self._guard(target, ctx)
+        except TargetError:
+            # 预算熔断：能退到本地就退，退不了就抛。
+            if (not degrade_to_local or self.local is None
+                    or not target.is_local):
+                raise
+            self._log_status(purpose, "degraded", "预算熔断，降级到本地")
+            target = self.local
 
         try:
             res = target.chat(messages, schema=schema, temperature=temperature,
@@ -161,6 +179,31 @@ class Client:
             if schema is not None and not tools:
                 res["parsed"] = self._parse(res.get("content", ""), schema)
             return res
+
+    def chat_streaming(self, messages: list[dict[str, Any]], *,
+                       purpose: str = "chat", schema: dict | None = None,
+                       temperature: float = 0.35, max_tokens: int = 400,
+                       timeout_s: float | None = None,
+                       ctx: Context | None = None, tools=None,
+                       tool_choice=None, on_delta=None) -> dict:
+        """流式调用。**返回形状与 chat() 完全一致**。
+
+        为什么单独写一个：流式**不能**走 chat() 的降级路径
+        （字已经吐到屏幕上了，换个模型只会让两段话接在一起）。
+        但**闸门必须一样**：隐私与预算在流式上同样生效。
+
+        on_delta(kind, payload)：
+            ("content", str)
+            ("tool", {"index": int, "name": str, "args": str})
+        """
+        target = self.target_for(purpose, ctx)
+        self._guard(target, ctx)
+        if not hasattr(target, "chat_streaming"):
+            raise TargetError(f"{target.name} 不支持流式")
+        return target.chat_streaming(
+            messages, schema=schema, temperature=temperature,
+            max_tokens=max_tokens, timeout_s=timeout_s, purpose=purpose,
+            tools=tools, tool_choice=tool_choice, on_delta=on_delta)
 
     @staticmethod
     def _with_format_hint(messages: list[dict], schema: dict) -> list[dict]:

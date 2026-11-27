@@ -153,7 +153,15 @@ class Repl:
     def _on_event(self, ev) -> None:
         """回合里的事件：动效走 UI，流式正文直接打印。"""
         self.ui.handle_event(ev)
-        if not isinstance(ev, dict) or ev.get("kind") != "delta":
+        if not isinstance(ev, dict):
+            return
+        kind = ev.get("kind")
+        if kind == "reset":
+            # 这一轮的输出被判废了（回复没通过形态闸门）：
+            # 把已经打出来的半截擦掉，把动效叫回来。
+            self._erase_streamed()
+            return
+        if kind != "delta":
             return
         t = ev.get("text") or ""
         if not t:
@@ -165,6 +173,22 @@ class Repl:
         self._streamed.append(t)
         sys.stdout.write(t)
         sys.stdout.flush()
+
+    def _erase_streamed(self) -> None:
+        """擦掉已经流式打出来的半截。
+
+        用回车 + 空格覆盖当前行——终端里最省事、
+        也最不容易出错的做法（不依赖终端的具体能力）。
+        擦完把动效叫回来：流式开始时动效让位给了正文。
+        """
+        if not self._streamed:
+            return
+        width = len("".join(self._streamed))
+        sys.stdout.write("\r" + " " * (width + 1) + "\r")
+        sys.stdout.flush()
+        self._streamed = []
+        self._streaming = False
+        self.ui.start()
 
     def _flush(self) -> None:
         for block in self.chair.drain():
@@ -1039,6 +1063,18 @@ class Repl:
 
 def main(argv: list[str] | None = None) -> int:
     import argparse
+    # 输入侧同理，而且更要紧：管道/重定向里来的多半是 UTF-8
+    # （脚本、其它工具、CI），按本地代码页解码会出乱码，
+    # 遇到解不出来的字节还会留下落单代理字符——
+    # 那些字符写 UTF-8 时会抛异常，把整轮对话打断。
+    # 交互终端保留本地代码页（那是控制台真正发过来的编码）。
+    try:
+        if sys.stdin.isatty():
+            sys.stdin.reconfigure(errors="replace")
+        else:
+            sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
     # Windows 控制台默认 GBK，输出中文会抛 UnicodeEncodeError。
     for _stream in (sys.stdout, sys.stderr):
         try:

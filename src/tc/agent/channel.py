@@ -163,6 +163,11 @@ class Channel:
         两条路都按 schema 清洗类型（转不了的字段丢弃，绝不猜）。
         """
         target = target or self.client.target_for(purpose, ctx)
+        # 闸门：隐私 + 预算。结构化调用也是远端调用，一样要数。
+        # 假 client（测试里那些）没有 _guard —— 那时跳过。
+        guard = getattr(self.client, "_guard", None)
+        if guard is not None:
+            guard(target, ctx)
         max_tokens = max(max_tokens, self.MIN_TOKENS)
         if self.supports_tools(target):
             return self._submit_by_tool(target, messages, schema, purpose,

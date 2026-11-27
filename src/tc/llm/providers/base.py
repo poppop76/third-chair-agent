@@ -241,6 +241,13 @@ class OpenAICompatibleTarget(BaseTarget):
         except HttpError as e:
             raise TargetError(f"远端流式调用失败: {e}") from e
         except Exception as e:
+            # 上层可以在增量回调里主动中断这一轮
+            #（比如流到一半发现这段回复不是给用户看的）。
+            # 那种异常带 abort_stream 标记，要**原样**抛出去——
+            # 包成 TargetError 会被上层当成网络故障去重试，
+            # 于是已经作废的那段又被打一遍。
+            if getattr(e, "abort_stream", False):
+                raise
             raise TargetError(f"远端流式不可达: {e}") from e
         total_ms = (time.perf_counter() - t0) * 1000
         self._record(purpose, {**payload, "usage": usage}, total_ms)
@@ -399,6 +406,11 @@ def _mock_value(name: str, spec: dict):
         return "最近的安排"
     if name == "value":
         return "ok"
+    if name == "direct":
+        # 形态复核：mock 默认给的回复就是一句直接对用户说的话，
+        # 所以这里必须给 true——
+        # 给 false 会让所有基于 mock 的路径都被闸门判不合格。
+        return True
     return ""
 
 
@@ -421,6 +433,18 @@ class MockTarget(BaseTarget):
         self.echo = echo
         self.span_log = span_log
         self.calls: list[dict] = []
+
+    @staticmethod
+    def _echo_text(messages) -> str:
+        """回显模型拿到的**内容**（用户的话 + 工具结果），不含系统提示。
+
+        真实泄露的样子是「模型把听到的、读到的东西复述进回复」。
+        系统提示不在里面——那部分是协议，
+        「把协议原文抄回来」是另一种故障，形态闸门会先拦掉它。
+        """
+        parts = [str(m.get("content") or "") for m in messages
+                 if m.get("role") != "system"]
+        return "\n".join(p for p in parts if p)
 
     def chat(self, messages, *, schema=None, temperature=0.35, max_tokens=400,
              timeout_s=30.0, purpose="chat", tools=None, tool_choice=None) -> dict[str, Any]:
@@ -503,10 +527,15 @@ class MockTarget(BaseTarget):
             if "A" in args and isinstance(args["A"], dict):
                 args["A"] = {"feeling": "听起来有点委屈", "need": "想被认真听见"}
                 args["B"] = {"feeling": "可能有点紧绷", "need": "想被好好听见"}
-            # echo 模式：把输入原样塞进 reply，模拟「模型把注入的内容复述出来」。
+            # echo 模式：把**读到的东西**塞进 reply，
+            # 模拟「模型把检索到的私密片段复述出来」。
             # 这是泄露审计 U-04 要抓的情形。
+            #
+            # 这里复述的是工具结果，不是整条提示词：
+            # 真实泄露长的是「把私密内容复述进回复」这个样子；
+            # 「把协议原文抄回来」是另一种故障，形态闸门会先拦掉它。
             if self.echo and "reply" in args:
-                args["reply"] = joined
+                args["reply"] = self._echo_text(messages) or joined
             return {"content": "", "usage": {}, "raw": {},
                     "tool_calls": [{"id": "mock_call_1", "name": want,
                                     "arguments": json.dumps(args, ensure_ascii=False)}]}
@@ -516,7 +545,8 @@ class MockTarget(BaseTarget):
         if self.echo:
             if "reply" in props:
                 return {"content": json.dumps({
-                    "reply": joined, "valence": 0.0, "intensity": 0.3,
+                    "reply": self._echo_text(messages) or joined,
+                    "valence": 0.0, "intensity": 0.3,
                     "wants_continue": True, "exit_intent": False,
                     "addressing_partner": False,
                 }, ensure_ascii=False), "usage": {}, "raw": {}}

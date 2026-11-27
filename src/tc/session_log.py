@@ -74,8 +74,9 @@ class ChatLog:
         role: user | assistant
         mode: 这一轮所在的形态（chat / private / mediation）
         """
+        from .util.text import safe_text
         rec = {"ts": ts or _now(), "role": role, "mode": mode,
-               "text": text or ""}
+               "text": safe_text(text or "")}
         if self.dir is None:
             self._mem.setdefault(self._key(sid), []).append(rec)
             return rec

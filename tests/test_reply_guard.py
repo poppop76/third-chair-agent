@@ -1,0 +1,280 @@
+# -*- coding: utf-8 -*-
+"""回复闸门测试：内部推演不许流到用户面前。
+
+背景（真实事故）：
+    推理模型偶尔把**给自己的推演**写进 submit 工具的 reply 字段，
+    用户会直接看到模型的内心独白。实测样本：
+
+        温柔确认,具体一点(什么时候提醒、提前几天)。不要承诺做不到的事——
+        但系统说 memory_content 由系统保存。规则说不要在回复里说“我记下来”……
+
+这些用例守的是三件事：
+    1 结构判据抓得住那一类硬伤；
+    2 抓不住的时候，模型有机会重写一次；
+    3 重写也不改，就走兜底——**绝不让推演见用户**。
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+from tc.agent.guard import (  # noqa: E402
+    echoed_template, inspect, max_sentences, memory_contract,
+    protocol_tokens, repair_message,
+)
+from tc.agent.loop import (  # noqa: E402
+    AgentLoop, LoopBudget, StreamAbort, ToolSpec, _DeltaAdapter,
+)
+from tc.llm.providers.base import MockTarget  # noqa: E402
+from tc.orchestrator import REPLY_SCHEMA  # noqa: E402
+
+from helpers import TempAppCase  # noqa: E402
+
+
+# 实测泄漏样本（截取）。
+LEAK = ("温柔确认,具体一点(什么时候提醒、提前几天)。不要承诺做不到的事——"
+        "但系统说 memory_content 由系统保存。规则说不要在回复里说“我记下来”"
+        "代替记忆字段。既然填了字段,可以说“我记着了”吗?")
+
+
+class _FakeTarget:
+    """可控的假目标：按剧本返回。"""
+
+    def __init__(self, script):
+        self.script = list(script)
+        self.calls = []
+        self.name = "fake"
+        self.is_local = True
+        self.supports_json_schema = False
+
+    def chat(self, messages, *, schema=None, temperature=0.35, max_tokens=400,
+             timeout_s=None, purpose="chat", tools=None, tool_choice=None):
+        self.calls.append({"messages": list(messages), "tools": tools})
+        if not self.script:
+            return {"content": "", "usage": {}, "raw": {}, "tool_calls": []}
+        return self.script.pop(0)
+
+
+def _submit(args):
+    return {"content": "", "usage": {}, "raw": {},
+            "tool_calls": [{"id": "c1", "name": "submit",
+                            "arguments": json.dumps(args, ensure_ascii=False)}]}
+
+
+def _payload(reply, **kw):
+    data = {"reply": reply, "state": "neutral", "wants_continue": True,
+            "addressing_partner": False, "worth_remembering": False,
+            "memory_type": "", "memory_content": "", "memory_promote": False,
+            "used_hint": False, "relay_text": ""}
+    data.update(kw)
+    return data
+
+
+class TestProtocolTokens(unittest.TestCase):
+    def test_tokens_come_from_schema_not_a_hand_written_list(self):
+        toks = protocol_tokens(REPLY_SCHEMA)
+        self.assertIn("memory_content", toks)
+        self.assertIn("worth_remembering", toks)
+        self.assertIn("used_hint", toks)
+        # 短字段名不算「出现即命中」——它可能出现在正常句子里。
+        self.assertNotIn("reply", toks)
+        self.assertNotIn("state", toks)
+
+    def test_chinese_enum_values_are_not_tokens(self):
+        """约定 / 计划 / 纪念日 是用户嘴里天天出现的词，不能当协议词。"""
+        toks = protocol_tokens(REPLY_SCHEMA)
+        for w in ("约定", "计划", "纪念日", "偏好"):
+            self.assertNotIn(w, toks)
+
+    def test_max_sentences_read_from_schema_description(self):
+        """句数预算写在 schema 里——性格改的是 schema，所以这里要跟着变。"""
+        self.assertEqual(max_sentences(REPLY_SCHEMA), 3)
+        tight = {"type": "object", "properties": {
+            "reply": {"type": "string",
+                      "description": "要发给用户的话。最多 1 句，口语化。"}}}
+        self.assertEqual(max_sentences(tight), 1)
+
+
+class TestInspect(unittest.TestCase):
+    def test_leaked_reasoning_is_rejected(self):
+        v = inspect(LEAK, schema=REPLY_SCHEMA)
+        self.assertFalse(v.ok)
+        self.assertTrue(v.fatal)
+        self.assertIn("memory_content", v.summary)
+
+    def test_normal_reply_passes(self):
+        v = inspect("嗯，听着就挺累的。今天是发生了什么吗？", schema=REPLY_SCHEMA)
+        self.assertTrue(v.ok, v.summary)
+        self.assertEqual(v.defects, [])
+
+    def test_think_residue_is_rejected(self):
+        v = inspect("<think>用户今天很累</think>我在的。", schema=REPLY_SCHEMA)
+        self.assertFalse(v.ok)
+        self.assertIn("think", [d.code for d in v.defects])
+
+    def test_json_reply_is_rejected(self):
+        v = inspect(json.dumps({"reply": "在的"}, ensure_ascii=False),
+                    schema=REPLY_SCHEMA)
+        self.assertFalse(v.ok)
+        self.assertIn("json", [d.code for d in v.defects])
+
+    def test_field_assignment_is_rejected(self):
+        v = inspect("reply: 嗯，听着就挺累的", schema=REPLY_SCHEMA)
+        self.assertFalse(v.ok)
+        self.assertIn("assign", [d.code for d in v.defects])
+
+    def test_template_copy_is_rejected(self):
+        """模型把提示词里的格式模板原样抄回来——用户会看到「你的回复内容」。"""
+        instructions = ("调用 submit 提交你的结果。格式如下：\n"
+                        "reply: 你的回复内容\nstate: neutral\n")
+        v = inspect("你的回复内容", schema=REPLY_SCHEMA,
+                    instructions=instructions, field_name="reply")
+        self.assertFalse(v.ok)
+        self.assertIn("template", [d.code for d in v.defects])
+        # 只查 reply 那一行：「state: neutral」是格式，不是抄写。
+        self.assertTrue(echoed_template("neutral", "state", instructions))
+
+    def test_long_reply_is_only_soft(self):
+        """超句数只是「形状可疑」——要问模型才算数，不直接判不合格。"""
+        long_text = "。".join(f"第{i}句话" for i in range(8)) + "。"
+        v = inspect(long_text, schema=REPLY_SCHEMA)
+        self.assertTrue(v.ok)
+        self.assertTrue(v.needs_review)
+        self.assertFalse(v.fatal)
+
+
+class TestMemoryContract(unittest.TestCase):
+    def test_worth_true_but_empty_content_is_a_defect(self):
+        d = memory_contract({"worth_remembering": True, "memory_content": ""},
+                            REPLY_SCHEMA)
+        self.assertIsNotNone(d)
+        self.assertEqual(d.code, "memory_contract")
+
+    def test_worth_true_with_content_is_fine(self):
+        d = memory_contract(
+            {"worth_remembering": True, "memory_content": "10 月 25 号一起看展"},
+            REPLY_SCHEMA)
+        self.assertIsNone(d)
+
+    def test_worth_false_is_fine(self):
+        d = memory_contract({"worth_remembering": False, "memory_content": ""},
+                            REPLY_SCHEMA)
+        self.assertIsNone(d)
+
+
+class TestRepairMessage(unittest.TestCase):
+    def test_message_says_what_is_wrong_and_asks_for_a_rewrite(self):
+        v = inspect(LEAK, schema=REPLY_SCHEMA)
+        msg = repair_message(v.defects, field_name="reply", max_sent=3)
+        self.assertIn("memory_content", msg)
+        self.assertIn("reply", msg)
+        self.assertIn("重新调用 submit", msg)
+        # 不给现成句子——现成句子会变成模板回复。
+        self.assertNotIn("你的回复内容：", msg)
+
+
+class TestLoopGate(unittest.TestCase):
+    def _loop(self, script):
+        tgt = _FakeTarget(script)
+        loop = AgentLoop(None)
+        loop.client = type("C", (), {"target_for": lambda self, p, c: tgt})()
+        return loop, tgt
+
+    def _run(self, loop, **kw):
+        return loop.run([{"role": "user", "content": "我今天有点累"}],
+                        submit_schema=REPLY_SCHEMA, text_field="reply",
+                        budget=LoopBudget(max_turns=4, max_tool_calls=6,
+                                          deadline_s=30.0, max_tokens=1500),
+                        **kw)
+
+    def test_leaked_reply_triggers_a_rewrite_round(self):
+        loop, tgt = self._loop([
+            _submit(_payload(LEAK)),
+            _submit(_payload("嗯，听着就挺累的。今天是发生了什么吗？")),
+        ])
+        res = self._run(loop)
+        self.assertTrue(res.ok, res.stopped_because)
+        self.assertEqual(res.data["reply"], "嗯，听着就挺累的。今天是发生了什么吗？")
+        # 第二次调用里必须带着纠正说明，让模型知道哪里不合格。
+        asked = [m for m in tgt.calls[1]["messages"]
+                 if m.get("role") == "user"
+                 and "没通过检查" in str(m.get("content") or "")]
+        self.assertTrue(asked, "模型没有收到纠正说明")
+
+    def test_persistent_leak_falls_back_to_failure(self):
+        loop, _ = self._loop([_submit(_payload(LEAK)), _submit(_payload(LEAK))])
+        res = self._run(loop)
+        self.assertFalse(res.ok)
+        self.assertIn("形态检查", res.stopped_because)
+
+    def test_memory_promise_without_content_is_repaired(self):
+        """说「值得记」但 memory_content 是空的——那等于没记，必须重来。"""
+        loop, _ = self._loop([
+            _submit(_payload("好，我记着了。", worth_remembering=True,
+                              memory_type="约定")),
+            _submit(_payload("好，我记着了。", worth_remembering=True,
+                              memory_type="约定",
+                              memory_content="10 月 25 号一起看展")),
+        ])
+        res = self._run(loop)
+        self.assertTrue(res.ok, res.stopped_because)
+        self.assertEqual(res.data["memory_content"], "10 月 25 号一起看展")
+
+
+class TestStreamingAbort(unittest.TestCase):
+    def test_delta_adapter_aborts_on_a_fatal_defect(self):
+        """流式到一半发现是推演 -> 立刻中断，别让用户看完。"""
+        seen = []
+        adapter = _DeltaAdapter(
+            lambda ev: seen.append(ev),
+            check=lambda t: inspect(t, schema=REPLY_SCHEMA))
+        with self.assertRaises(StreamAbort):
+            adapter("tool", {"index": 0, "name": "submit",
+                             "args": '{"reply": "温柔确认,具体一点。系统说 '})
+            adapter("tool", {"index": 0, "name": "submit",
+                             "args": 'memory_content 由系统保存。"'})
+
+    def test_delta_adapter_passes_normal_text_through(self):
+        seen = []
+        adapter = _DeltaAdapter(
+            lambda ev: seen.append(ev),
+            check=lambda t: inspect(t, schema=REPLY_SCHEMA))
+        adapter("tool", {"index": 0, "name": "submit",
+                         "args": '{"reply": "嗯，听着就'})
+        adapter("tool", {"index": 0, "name": "submit",
+                         "args": '挺累的。"'})
+        self.assertEqual("".join(e["text"] for e in seen), "嗯，听着就挺累的。")
+
+
+class _LeakingTarget(MockTarget):
+    """submit 的 reply 里塞一段内部推演——复现真实泄漏。"""
+
+    def chat(self, messages, **kw):
+        res = super().chat(messages, **kw)
+        for tc in res.get("tool_calls") or []:
+            if tc.get("name") == "submit":
+                args = json.loads(tc.get("arguments") or "{}")
+                if "reply" in args:
+                    args["reply"] = LEAK
+                    tc["arguments"] = json.dumps(args, ensure_ascii=False)
+        return res
+
+
+class TestOrchestratorGate(TempAppCase):
+    def test_leaked_reply_never_reaches_the_user(self):
+        app = self.app
+        app.client.remote = _LeakingTarget("mock:leak", is_local=False)
+        reply = app.orchestrator.handle("我最近有点累", app.context())
+        self.assertNotIn("memory_content", reply.text)
+        self.assertTrue(reply.degraded, "没通过闸门的回复必须走降级")
+
+
+if __name__ == "__main__":
+    unittest.main()

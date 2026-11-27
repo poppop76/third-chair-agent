@@ -25,6 +25,7 @@ dist/
 
 # 测试临时目录
 .tmp_tests/
+.tmp_e2e/
 
 # 本机密钥
 .env

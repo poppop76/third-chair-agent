@@ -116,9 +116,14 @@ class Personality:
             reply["description"] = (
                 f"要发给用户的话。最多 {n} 句，口语化。"
                 f"严格控制在 {n} 句以内，不要写第 {n + 1} 句，"
-                f"也不要用逗号把一句话拉长。")
+                f"也不要用逗号把一句话拉长。"
+                f"只写直接对用户说出口的话，"
+                f"不要写计划、推演、理由或对规则的讨论。")
         else:
-            reply["description"] = f"要发给用户的话。最多 {n} 句，口语化。"
+            reply["description"] = (
+                f"要发给用户的话。最多 {n} 句，口语化。"
+                f"只写直接对用户说出口的话，"
+                f"不要写计划、推演、理由或对规则的讨论。")
         props["reply"] = reply
         d["properties"] = props
         return d

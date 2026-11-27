@@ -17,6 +17,24 @@ _SENT_END = re.compile(r"[。！？!?；;]")
 _STRONG = ("的", "了", "着", "过", "是", "在", "我", "你", "他", "她", "们", "和", "就")
 
 
+def safe_text(text: str) -> str:
+    """把落单的代理字符换成 U+FFFD。
+
+    什么时候会有：**从管道里读进来的输入**按本地代码页解码失败时，
+    Python 会用 surrogateescape 留下落单代理（\\udcaf 这种）。
+    它们不是合法 Unicode，写 UTF-8 时会抛 UnicodeEncodeError——
+    一个坏字节把整轮对话崩掉，这不该发生。
+
+    只换掉落单代理，正常文字一个都不动。
+    """
+    if not text:
+        return ""
+    if not any(0xD800 <= ord(ch) <= 0xDFFF for ch in text):
+        return text
+    return "".join("\ufffd" if 0xD800 <= ord(ch) <= 0xDFFF else ch
+                   for ch in text)
+
+
 def strip_punct(text: str) -> str:
     return _PUNCT.sub("", text)
 

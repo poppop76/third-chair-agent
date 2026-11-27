@@ -24,7 +24,10 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
 
 
 def atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
-    atomic_write_bytes(path, text.encode(encoding))
+    # safe_text：落单代理字符会让 encode 抛异常——
+    # 一次坏输入不该把整个落盘流程打断。
+    from ..util.text import safe_text
+    atomic_write_bytes(path, safe_text(text).encode(encoding))
 
 
 def atomic_write_json(path: Path, obj: Any) -> None:

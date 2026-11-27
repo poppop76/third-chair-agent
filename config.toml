@@ -68,7 +68,9 @@ chat_cooldown_minutes = 30   # 刚聊过就别凑上去
 partner_inactive_days = 14
 
 [budget]
-daily_remote_calls = 50
+# 一天允许多少次远端调用。一轮对话约 2–4 次（生成 + 提取 + 复核 + 审稿），
+# 300 ≈ 每天 80–150 轮。这道熔断防的是失控循环，不是日常用量。
+daily_remote_calls = 300
 monthly_usd = 20
 on_exceed = "degrade_to_local"
 

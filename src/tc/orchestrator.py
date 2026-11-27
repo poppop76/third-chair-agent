@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeout
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -35,6 +36,7 @@ from .agent.judge import Judge, Judgement
 from .agent.loop import AgentLoop, AgentResult, LoopBudget
 from .agent.memory import MemoryDecider
 from .agent.tools import memory_tools
+from .agent.verifier import FormVerifier
 from .core.observe import KIND_HINT, Observed
 from .core.protocol import Context, InjectionLog
 from .core.report import (
@@ -75,7 +77,9 @@ REPLY_SCHEMA = {
     "properties": {
         # --- 对用户的回应 ---
         "reply": {"type": "string",
-                  "description": "要发给用户的话。1–3 句，口语化。"},
+                  "description": "要发给用户的话。1–3 句，口语化。"
+                                 "只写直接对用户说出口的话，"
+                                 "不要写计划、推演、理由或对规则的讨论。"},
         # --- 对用户状态的判断 ---
         "state": {
             "type": "string",
@@ -159,6 +163,11 @@ REPLY_SYSTEM = """你是「第三把椅子」——一段关系里的第三个�
 6. 不要在回复里承诺你做不到的事（记住、提醒、联系对方）。
    尤其不要用「我记下来」「我帮你记着」代替记忆字段——
    那会让用户以为记住了，而实际上系统什么都没存。
+
+7. **reply 字段里只有你直接对用户说出口的话。**
+   不要在里面写计划、理由、对字段或规则的讨论、给自己的备注——
+   那些是给系统看的，混进去用户会**直接看到**。
+   想清楚再写；还没想清楚就先想，别写进 reply。
 
 关于 addressing_partner：
 这句话是在**对伴侣说**，还是在对自己说、对 AI 说？
@@ -274,7 +283,8 @@ class Orchestrator:
                  decider: MemoryDecider | None = None,
                  persona_of=None,
                  hints=None, hint_channel=None, hint_writer=None,
-                 observe_store=None, reports=None) -> None:
+                 observe_store=None, reports=None,
+                 fact_timeout_s: float = 10.0) -> None:
         self.store = store
         self.retriever = retriever
         self.client = client
@@ -288,6 +298,8 @@ class Orchestrator:
         self.judge = judge or Judge(client)
         self.critic = critic or Critic(client)
         self.decider = decider or MemoryDecider(client)
+        # 形态复核器：按需创建——绝大多数轮次都不会用到它。
+        self._form_verifier: FormVerifier | None = None
         # 分级下钻的策略器（立项书 14.3）。
         # 它决定「查完 L1 还往下走不走」，判据全是**可算的量**。
         self.drill = DrillController(
@@ -305,6 +317,14 @@ class Orchestrator:
         self.hint_writer = hint_writer
         self.observe_store = observe_store
         self.reports = reports
+        # 记忆提取的时限。
+        #
+        # 为什么要有：回复与提取是并行的，整轮等**两个都回来**才结束。
+        # 实测 MiniMax 有一次提取调用跑了 24s——
+        # 于是用户盯着一个早就打完字的回复，等了二十秒才等到提示符。
+        # 超时就用合并调用自己的判断（合并逻辑本来就有这条退路），
+        # 提取在后台跑完就丢掉：慢一点记错，总比让人干等强。
+        self.fact_timeout_s = max(0.0, float(fact_timeout_s))
         # 后台提示任务。
         #
         # 为什么放后台：提示的生成要调远端（审稿，必要时再重写一遍），
@@ -344,7 +364,9 @@ class Orchestrator:
             # 模型已经按提示写了一句收尾，通常比固定文案更贴切。
             # 但要检查长度——它可能写长了，那就换成固定那句。
             text = str(data.get("reply", "") or "").strip()
-            if not text or len(text) > 60:
+            # result.ok=False 表示这一轮的回复没通过形态闸门
+            #（或者根本没提交成功）——那种字不能给用户看。
+            if not text or len(text) > 60 or not result.ok:
                 text = "好，先不聊了。你想说了再说。"
             self._log("handle", {"mode": ctx.mode, "user": ctx.user,
                                  "mood": mood.state, "reason": mood.reason,
@@ -357,12 +379,16 @@ class Orchestrator:
         # 7 校验与渲染
         reply_text = str(data.get("reply", "") or "").strip()
         degraded = not result.ok
-        if not reply_text:
+        if degraded or not reply_text:
+            # 模型这一轮没给出**能给人看**的回复：调用失败、被闸门拦下、
+            # 或者根本没提交——一律换成兜底文案。
+            # 这里原来只判「回复为空」，闸门拦下的那批会被漏过去，
+            # 结果就是把一段内部推演当回复发了出去。
             reply_text = self.client.degraded_reply()
             degraded = True
             # 降级原因要留痕。
             # 「模型没给结果」有太多可能原因（超时、被截断、格式不对、
-            # 没调工具），不留下来就永远查不出是哪一种。
+            # 没调工具、没通过形态检查），不留下来就永远查不出是哪一种。
             self._log("degraded", {"reason": result.stopped_because,
                                    "mode": ctx.mode, "user": ctx.user})
 
@@ -504,6 +530,16 @@ class Orchestrator:
         )
 
     # ---------- agent 回合 ----------
+    def _verifier(self) -> FormVerifier:
+        """形态复核器（惰性创建）。
+
+        只有「形状可疑」的回复才会真的花一次往返去问它，
+        所以这里创建得再懒一点也无所谓。
+        """
+        if self._form_verifier is None:
+            self._form_verifier = FormVerifier(self.client)
+        return self._form_verifier
+
     def _run_agent(self, message: str, ctx: Context,
                    history: list[dict] | None,
                    on_event=None):
@@ -571,7 +607,8 @@ class Orchestrator:
         #
         # 代价：每轮多一次小调用（temperature 0、输出很短）。
         #     这是记忆可靠性的价钱——记忆是这个产品的命脉。
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        pool = ThreadPoolExecutor(max_workers=2)
+        try:
             f_reply = pool.submit(
                 loop.run, msgs,
                 tools=tools, ctx=ctx, submit_schema=schema,
@@ -580,11 +617,27 @@ class Orchestrator:
                 budget=LoopBudget(max_turns=4, max_tool_calls=6,
                                   deadline_s=60.0, max_tokens=1500),
                 text_field="reply",
+                # 形态复核：只有形状可疑时才问（见 guard.py / verifier.py）。
+                verifier=self._verifier(),
             )
             f_fact = pool.submit(self.decider.decide, message,
                                  ctx=ctx, history=history)
             result = f_reply.result()
-            fact = f_fact.result()
+            # 提取器有超时：慢的那一次不该拖住整轮。
+            # 超时后 fact=None —— 合并逻辑会退回合并调用自己的判断。
+            if self.fact_timeout_s > 0:
+                try:
+                    fact = f_fact.result(timeout=self.fact_timeout_s)
+                except FuturesTimeout:
+                    fact = None
+                    self._log("extract_timeout",
+                              {"user": ctx.user, "mode": ctx.mode,
+                               "seconds": self.fact_timeout_s})
+            else:
+                fact = f_fact.result()
+        finally:
+            # 不等后台那次提取跑完：它跑完就丢掉。
+            pool.shutdown(wait=False)
 
         # 合并记忆判断。
         self._merge_fact(result, fact)

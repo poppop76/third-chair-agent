@@ -38,6 +38,14 @@ from typing import Any, Callable
 from ..core.protocol import Context
 from ..llm.protocol import strip_think
 from .channel import Channel, ToolSchema, as_tool
+from .guard import (
+    Defect,
+    Verdict,
+    inspect,
+    max_sentences,
+    memory_contract,
+    repair_message,
+)
 
 
 @dataclass
@@ -135,29 +143,57 @@ def _partial_reply(args: str) -> str:
     return "".join(out)
 
 
-def _delta_adapter(on_event):
+class StreamAbort(RuntimeError):
+    """流式过程中发现这一轮的输出不能用。
+
+    带 abort_stream 标记：provider 层要把它原样抛出来，
+    不要包装成「网络失败」——那会让上层以为是一次可以重试的网络故障。
+    """
+
+    abort_stream = True
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class _DeltaAdapter:
     """把 provider 的增量翻译成「回复正文」的增量事件。
 
     只认 submit 工具的 reply 字段——
     其他工具的中间产物不该出现在用户眼前。
-    """
-    args: dict[int, str] = {}
-    sent = 0
 
-    def cb(kind, payload):
-        nonlocal sent
+    check：可选的「这段话能不能给用户看」检查（只看已经流出来的那部分）。
+    一旦判定不行就中断这一轮：已经打到屏幕上的半截由宿主擦掉，
+    总比让用户把一段推演看完强。
+    """
+
+    def __init__(self, on_event, *, check=None) -> None:
+        self.on_event = on_event
+        self.check = check
+        self.args: dict[int, str] = {}
+        self.sent = 0
+        self.content = ""      # 模型这一轮的正文（走工具调用时通常是空）
+
+    def __call__(self, kind, payload) -> None:
+        if kind == "content":
+            self.content += payload or ""
+            return
         if kind != "tool":
             return
         idx = int(payload.get("index", 0) or 0)
         if payload.get("name") != "submit":
             return
-        args[idx] = args.get(idx, "") + (payload.get("args") or "")
-        text = _partial_reply(args[idx])
-        if len(text) > sent:
-            on_event({"kind": "delta", "text": text[sent:]})
-            sent = len(text)
-
-    return cb
+        self.args[idx] = self.args.get(idx, "") + (payload.get("args") or "")
+        text = _partial_reply(self.args[idx])
+        if len(text) <= self.sent:
+            return
+        if self.check is not None:
+            v = self.check(text)
+            if v.fatal:
+                raise StreamAbort(v.summary)
+        self.on_event({"kind": "delta", "text": text[self.sent:]})
+        self.sent = len(text)
 
 class AgentLoop:
     """带工具调用的模型循环。"""
@@ -173,7 +209,9 @@ class AgentLoop:
             temperature: float = 0.35, target=None,
             final_instructions: str = "",
             text_field: str | None = None,
-            on_event=None) -> AgentResult:
+            on_event=None,
+            verifier=None,
+            max_repairs: int = 1) -> AgentResult:
         """跑一个 agent 回合。
 
         两种结束方式：
@@ -185,16 +223,25 @@ class AgentLoop:
             引擎不知道谁在听、听了要干什么——
             终端拿它画动效，别的宿主拿它记日志，都互不相干。
             不传就一次都不会调用（零开销）。
+
+        verifier：可选的「形态复核」回调。
+            签名 (reply_text) -> (direct: bool, why: str)，
+            用来判断这段话是不是说给用户听的。
+            **只有形状可疑时才会被调用**（guard.needs_review），
+            所以正常轮次不会多花一次往返。
+
+        max_repairs：回复没通过形态检查时，最多让模型重写几次。
+            默认 1 次——再多也只是在同一个毛病上打转。
         """
         budget = budget or LoopBudget()
         t0 = time.perf_counter()
         target = target or self.client.target_for(purpose, ctx)
+        schema = submit_schema or {}
         # 流式：只有远端且目标支持时才走。
         # 本地 Ollama 的流式语义不一样，这里不接。
-        _streamer = None
-        if (on_event is not None and not getattr(target, "is_local", False)
-                and hasattr(target, "chat_streaming")):
-            _streamer = _delta_adapter(on_event)
+        _streaming = (on_event is not None
+                      and not getattr(target, "is_local", False)
+                      and hasattr(target, "chat_streaming"))
 
         submit_tool = (as_tool("submit", "提交本次任务的最终结果", submit_schema)
                        if submit_schema is not None else None)
@@ -203,11 +250,24 @@ class AgentLoop:
             all_tools.append(submit_tool.to_openai())
 
         msgs = list(messages)
+        # 提示词原文：只用来识别「模型把格式模板原样抄回来」。
+        instructions = _system_text(msgs)
+        # 用户这一轮说的话：用户自己提过的词，不算模型在谈协议。
+        user_text = _user_text(msgs)
         calls_made = 0
         text_retries = 0
+        repairs = 0
         result = AgentResult()
 
-        for turn in range(budget.max_turns):
+        # 回合上限是**硬预算**（模块说明里那条）：修复回合也从里面扣。
+        # 修复只可能发生在「本来就会暴露 submit」的那一轮，
+        # 所以它不会把工具调用的面扩大——
+        # 变的是「这一轮准不准再调一次工具」，不是「能不能一直调」。
+        turn = 0
+        max_turns = budget.max_turns
+        pending_defect = ""
+        while turn < max_turns:
+            turn += 1
             if (time.perf_counter() - t0) > budget.deadline_s:
                 result.stopped_because = "超出总时限"
                 break
@@ -218,7 +278,7 @@ class AgentLoop:
             # 明确指定 submit 时它仍然去调 search_memory。
             # 所以可靠的做法是**收窄工具集**：只剩 submit 可调，模型就只能调它。
             # 这一轮是「必须收口」的一轮，把选择权从模型手里拿走。
-            is_last = (turn == budget.max_turns - 1)
+            is_last = (turn >= max_turns)
             if is_last and submit_tool is not None:
                 openai_tools = [submit_tool.to_openai()]
             else:
@@ -239,27 +299,31 @@ class AgentLoop:
             turn_tokens = budget.max_tokens
             truncated_retries = 0
             call_failed = False
+            aborted = None
+            streamer = None
+            if _streaming:
+                # 每个回合一份适配器：上一回合流到一半的半个 JSON
+                # 不能带到下一回合去（否则增量会接在旧内容后面）。
+                streamer = _DeltaAdapter(
+                    on_event,
+                    check=lambda t: inspect(
+                        t, schema=schema, instructions=instructions,
+                        field_name=text_field or "reply",
+                        user_text=user_text),
+                )
             while True:
                 try:
-                    if _streamer is not None:
-                        res = target.chat_streaming(
-                        msgs,
-                        tools=openai_tools or None,
-                        tool_choice=None,
-                        temperature=temperature,
-                        max_tokens=turn_tokens,
-                        purpose=purpose,
-                        on_delta=_streamer,
-                    )
+                    if streamer is not None:
+                        res = self._call_stream(
+                            target, msgs, openai_tools, turn_tokens,
+                            temperature, purpose, ctx, streamer)
                     else:
-                        res = target.chat(
-                        msgs,
-                        tools=openai_tools or None,
-                        tool_choice=None,
-                        temperature=temperature,
-                        max_tokens=turn_tokens,
-                        purpose=purpose,
-                    )
+                        res = self._call(target, msgs, openai_tools,
+                                         turn_tokens, temperature, purpose,
+                                         ctx)
+                except StreamAbort as e:
+                    aborted = e
+                    break
                 except Exception as e:
                     result.stopped_because = f"调用失败: {e}"
                     result.ok = False
@@ -277,27 +341,93 @@ class AgentLoop:
             if call_failed:
                 break
 
+            if aborted is not None:
+                # 流式到一半发现这一轮的回复不能用：整轮作废。
+                # 已经打到屏幕上的半截让宿主擦掉——
+                # 宁可让用户多等一次重写，也不要让他看完一段推演。
+                _emit_event(on_event, {"kind": "reset"})
+                if repairs < max_repairs:
+                    repairs += 1
+                    pending_defect = aborted.reason
+                    msgs.append({"role": "assistant",
+                                 "content": streamer.content if streamer else ""})
+                    msgs.append({
+                        "role": "user",
+                        "content": (
+                            "刚才那版回复不能给用户看：" + aborted.reason + "。"
+                            "请重新调用 submit：reply 字段里只放你直接对用户说出口的话"
+                            "（最多 " + str(max_sentences(schema)) + " 句，口语化），"
+                            "不要放给自己的推演、计划，也不要讨论字段本身。"),
+                    })
+                    continue
+                result.stopped_because = f"回复未通过形态检查（{aborted.reason}）"
+                result.ok = False
+                break
+
             # 重试过还是被截断：思维链吃光了预算，模型根本没走到提交那一步。
             if res.get("finish_reason") == "length":
                 result.stopped_because = "输出被截断（max_tokens 不足）"
                 result.ok = False
                 break
 
-            result.turns = turn + 1
+            result.turns = turn
             content = res.get("content", "") or ""
             tool_calls = res.get("tool_calls") or []
 
-            # submit：结构化提交，循环结束
+            # submit：结构化提交。提交之前先过形态闸门——
+            # 推理模型偶尔把**给自己的推演**写进 reply 字段，
+            # 那一段字会直接出现在用户屏幕上（见 guard.py）。
+            submit_call = None
+            submit_data = None
             for tc in tool_calls:
                 if tc.get("name") == "submit":
-                    data = _parse_args(tc.get("arguments"))
-                    if data is not None:
-                        result.data = data
-                        result.content = content
-                        result.stopped_because = "已提交"
-                        result.elapsed_ms = (time.perf_counter() - t0) * 1000
-                        return result
+                    submit_call = tc
+                    submit_data = _parse_args(tc.get("arguments"))
+                    break
 
+            if submit_data is not None:
+                verdict = self._gate(submit_data, schema, text_field,
+                                      verifier, instructions, user_text)
+                if verdict.ok:
+                    result.data = submit_data
+                    result.content = content
+                    result.stopped_because = "已提交"
+                    result.elapsed_ms = (time.perf_counter() - t0) * 1000
+                    return result
+                if repairs < max_repairs:
+                    # 让模型自己重写一次。给理由，不给现成句子——
+                    # 现成句子会变成千篇一律的模板回复。
+                    #
+                    # 已经流式打出去的那半截要擦掉：
+                    # 用户不能先看一遍不合格的，再看一遍合格的。
+                    _emit_event(on_event, {"kind": "reset"})
+                    repairs += 1
+                    pending_defect = verdict.summary
+                    msgs.append({
+                        "role": "assistant",
+                        "content": content or "",
+                        "tool_calls": [_openai_tool_call(submit_call)],
+                    })
+                    msgs.append({
+                        "role": "tool",
+                        "tool_call_id": submit_call.get("id", ""),
+                        "name": "submit",
+                        "content": "提交未通过检查：" + verdict.summary,
+                    })
+                    msgs.append({
+                        "role": "user",
+                        "content": repair_message(
+                            verdict.defects,
+                            field_name=text_field or "reply",
+                            max_sent=max_sentences(schema)),
+                    })
+                    continue
+                # 重写过了还是不合格：宁可给兜底文案，也不给推演。
+                result.data = submit_data
+                result.ok = False
+                result.stopped_because = f"回复未通过形态检查（{verdict.summary}）"
+                result.elapsed_ms = (time.perf_counter() - t0) * 1000
+                return result
 
             if not tool_calls:
                 # 模型直接给散文，没调 submit。
@@ -349,6 +479,27 @@ class AgentLoop:
                         result.elapsed_ms = (time.perf_counter() - t0) * 1000
                         return result
                     data = {text_field: prose}
+                    verdict = self._gate(data, schema, text_field,
+                                          verifier, instructions, user_text)
+                    if not verdict.ok:
+                        if repairs < max_repairs:
+                            repairs += 1
+                            pending_defect = verdict.summary
+                            msgs.append({"role": "assistant", "content": content})
+                            msgs.append({
+                                "role": "user",
+                                "content": repair_message(
+                                    verdict.defects,
+                                    field_name=text_field,
+                                    max_sent=max_sentences(schema)),
+                            })
+                            continue
+                        result.data = data
+                        result.ok = False
+                        result.stopped_because = (
+                            f"回复未通过形态检查（{verdict.summary}）")
+                        result.elapsed_ms = (time.perf_counter() - t0) * 1000
+                        return result
                     result.data = data
                     result.content = content
                     result.stopped_because = "模型以散文作答（按正文采用）"
@@ -418,9 +569,85 @@ class AgentLoop:
                 msgs.append({"role": "user", "content": final_instructions})
 
         result.elapsed_ms = (time.perf_counter() - t0) * 1000
-        if not result.stopped_because:
+        if pending_defect:
+            # 修复没来得及做（预算用完了）——照样不能把那版回复发出去。
+            result.ok = False
+            result.stopped_because = f"回复未通过形态检查（{pending_defect}）"
+        elif not result.stopped_because:
             result.stopped_because = "达到回合上限"
         return result
+
+    # ---------- 调用（走 client，让闸门生效） ----------
+    def _call(self, target, msgs, tools, max_tokens, temperature, purpose,
+              ctx):
+        """发一次模型调用。
+
+        **优先走 client 而不是裸 target**：
+        预算熔断和隐私闸门都写在 client 里，
+        直接调 target 会把这两道闸门绕过去
+        （实测：绕过去之后，配置里的「每天 N 次」根本没人执行）。
+        测试用的假 client 只有 target_for —— 那时退回裸调用。
+        """
+        fn = getattr(self.client, "chat", None)
+        if fn is None:
+            return target.chat(msgs, tools=tools or None, tool_choice=None,
+                               temperature=temperature, max_tokens=max_tokens,
+                               purpose=purpose)
+        return fn(msgs, tools=tools or None, tool_choice=None,
+                  temperature=temperature, max_tokens=max_tokens,
+                  purpose=purpose, ctx=ctx)
+
+    def _call_stream(self, target, msgs, tools, max_tokens, temperature,
+                     purpose, ctx, on_delta):
+        """流式调用。同样优先走 client（闸门要生效）。"""
+        fn = getattr(self.client, "chat_streaming", None)
+        if fn is None:
+            return target.chat_streaming(
+                msgs, tools=tools or None, tool_choice=None,
+                temperature=temperature, max_tokens=max_tokens,
+                purpose=purpose, on_delta=on_delta)
+        return fn(msgs, tools=tools or None, tool_choice=None,
+                  temperature=temperature, max_tokens=max_tokens,
+                  purpose=purpose, ctx=ctx, on_delta=on_delta)
+
+    # ---------- 形态闸门 ----------
+    def _gate(self, data: dict, schema: dict, text_field: str | None,
+              verifier, instructions: str = "", user_text: str = "") -> Verdict:
+        """给一次提交把关。
+
+        三道：
+            1 形态（guard.inspect）——结构判据，硬伤直接不合格；
+            2 记忆契约（guard.memory_contract）——说记了就得真记；
+            3 模型复核（verifier）——只有形状可疑时才问，一次额外往返。
+
+        复核只在「没有硬伤、但形状可疑」时发生：
+        结构上没问题的回复（绝大多数）一次往返都不用多花。
+        """
+        defects: list[Defect] = []
+        reply = ""
+        if text_field:
+            reply = str(data.get(text_field) or "")
+            defects.extend(inspect(
+                reply, schema=schema, instructions=instructions,
+                field_name=text_field, user_text=user_text).defects)
+        d = memory_contract(data, schema)
+        if d is not None:
+            defects.append(d)
+        fatal = [x for x in defects if x.fatal]
+        verdict = Verdict(ok=not fatal, text=reply, defects=defects)
+        if verdict.needs_review and verifier is not None:
+            try:
+                fv = verifier(reply)
+            except Exception:
+                fv = None
+            if fv is not None and getattr(fv, "ok", False) \
+                    and not getattr(fv, "direct", True):
+                verdict.defects.append(Defect(
+                    "not_direct",
+                    "模型复核认为这不是给用户说的话：" + str(fv.why),
+                    "", fatal=True))
+                verdict.ok = False
+        return verdict
 
     # ---------- 工具执行 ----------
     def _run_tool(self, tc: dict, tools: list[ToolSpec] | None,
@@ -435,6 +662,38 @@ class AgentLoop:
         except Exception as e:
             return f"工具执行失败：{type(e).__name__}: {e}"
         return _as_text(out)
+
+
+def _user_text(msgs: list[dict]) -> str:
+    """取用户这一轮说的话。
+
+    只取**最开始**那一条：修复回合也会往对话里塞 role=user 的消息，
+    那些是给模型看的纠正说明，不能当成「用户说的话」。
+    """
+    for m in reversed(msgs):
+        if m.get("role") == "user":
+            return str(m.get("content") or "")
+    return ""
+
+
+def _system_text(msgs: list[dict]) -> str:
+    """把系统提示拼起来。
+
+    用途只有一个：识别「模型把格式模板原样抄回来」。
+    只取系统提示，不取用户的原话——复述用户的话是正常的。
+    """
+    return "\n".join(str(m.get("content") or "") for m in msgs
+                     if m.get("role") == "system")
+
+
+def _emit_event(on_event, event: dict) -> None:
+    """发一个引擎事件。事件里不放任何内容——只有动作。"""
+    if on_event is None:
+        return
+    try:
+        on_event(event)
+    except Exception:
+        pass
 
 
 def _extract_fields(content: str, schema: dict | None) -> dict | None:

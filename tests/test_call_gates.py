@@ -1,0 +1,149 @@
+# -*- coding: utf-8 -*-
+"""调用闸门测试：预算与隐私必须在**每条**远端路径上生效。
+
+实测出来的洞（修之前）：
+    agent 循环直接调 target，绕过了 client——
+    于是配置里写的「每天 N 次远程调用」从来没有人执行，
+    隐私闸门（_assert_privacy）在主对话路径上也没生效。
+    闸门收进 client._guard() 之后，这些用例就是它的护栏。
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+from tc.agent.loop import AgentLoop, LoopBudget  # noqa: E402
+from tc.memory.scope import make_context  # noqa: E402
+from tc.llm.budget import Budget  # noqa: E402
+from tc.llm.client import Client, PrivacyViolation, TargetError  # noqa: E402
+from tc.orchestrator import REPLY_SCHEMA  # noqa: E402
+
+from helpers import TempAppCase, make_tempdir, remove_tempdir  # noqa: E402
+
+
+def _submit(args):
+    return {"content": "", "usage": {}, "raw": {},
+            "tool_calls": [{"id": "c1", "name": "submit",
+                            "arguments": json.dumps(args, ensure_ascii=False)}]}
+
+
+class _FakeTarget:
+    """可控的假远端。"""
+
+    def __init__(self, script):
+        self.script = list(script)
+        self.calls = 0
+        self.name = "fake:remote"
+        self.is_local = False
+        self.supports_json_schema = False
+
+    def chat(self, messages, *, schema=None, temperature=0.35, max_tokens=400,
+             timeout_s=None, purpose="chat", tools=None, tool_choice=None):
+        self.calls += 1
+        if not self.script:
+            return {"content": "", "usage": {}, "raw": {}, "tool_calls": []}
+        return self.script.pop(0)
+
+
+def _reply(text="嗯，听着就挺累的。今天是发生了什么吗？"):
+    return _submit({"reply": text, "state": "neutral", "wants_continue": True,
+                    "addressing_partner": False, "worth_remembering": False,
+                    "memory_type": "", "memory_content": "",
+                    "memory_promote": False, "used_hint": False,
+                    "relay_text": ""})
+
+
+class TestBudgetGate(unittest.TestCase):
+    def setUp(self):
+        self.tmp = make_tempdir()
+        self.addCleanup(remove_tempdir, self.tmp)
+
+    def _client(self, script, **budget_kw):
+        tgt = _FakeTarget(script)
+        budget = Budget(self.tmp / "budget.json", **budget_kw)
+        client = Client(local=None, remote=tgt, budget=budget)
+        return client, tgt, budget
+
+    def test_agent_loop_counts_against_the_budget(self):
+        client, tgt, budget = self._client([_reply()], daily_calls=10)
+        loop = AgentLoop(client)
+        res = loop.run([{"role": "user", "content": "我有点累"}],
+                       submit_schema=REPLY_SCHEMA, text_field="reply",
+                       budget=LoopBudget(max_turns=2, deadline_s=20))
+        self.assertTrue(res.ok, res.stopped_because)
+        today = client._today()
+        st = budget.snapshot(today, today[:7])
+        self.assertGreaterEqual(st.daily_calls, 1,
+                                "agent 循环的调用没有被计入预算")
+
+    def test_budget_exhaustion_blocks_the_call(self):
+        client, tgt, budget = self._client([_reply()], daily_calls=0)
+        loop = AgentLoop(client)
+        res = loop.run([{"role": "user", "content": "我有点累"}],
+                       submit_schema=REPLY_SCHEMA, text_field="reply",
+                       budget=LoopBudget(max_turns=2, deadline_s=20))
+        self.assertFalse(res.ok)
+        self.assertIn("预算", res.stopped_because)
+        self.assertEqual(tgt.calls, 0, "熔断之后不该再打远端")
+
+
+class TestPrivacyGate(unittest.TestCase):
+    def test_private_injection_blocks_the_remote_call(self):
+        """私密层被注入了、又没有授权外发 -> 不许发往远端。"""
+        tgt = _FakeTarget([_reply()])
+        client = Client(local=None, remote=tgt)
+        loop = AgentLoop(client)
+        ctx = make_context("private", "A")
+        ctx.injection.note("p_A", 1)
+        res = loop.run([{"role": "user", "content": "我有点累"}],
+                       ctx=ctx, submit_schema=REPLY_SCHEMA, text_field="reply",
+                       budget=LoopBudget(max_turns=2, deadline_s=20))
+        self.assertFalse(res.ok)
+        self.assertEqual(tgt.calls, 0, "越权内容不该打出去")
+
+    def test_authorized_private_injection_is_allowed(self):
+        tgt = _FakeTarget([_reply()])
+        client = Client(local=None, remote=tgt)
+        loop = AgentLoop(client)
+        ctx = make_context("private", "A", release=frozenset({"p_A"}))
+        ctx.injection.note("p_A", 1)
+        res = loop.run([{"role": "user", "content": "我有点累"}],
+                       ctx=ctx, submit_schema=REPLY_SCHEMA, text_field="reply",
+                       budget=LoopBudget(max_turns=2, deadline_s=20))
+        self.assertTrue(res.ok, res.stopped_because)
+
+
+class _SlowDecider:
+    """慢到超时的记忆提取器。"""
+
+    def __init__(self, seconds=5.0):
+        self.seconds = seconds
+
+    def decide(self, message, *, ctx=None, history=None):
+        time.sleep(self.seconds)
+        return None
+
+
+class TestExtractTimeout(TempAppCase):
+    def test_slow_extraction_does_not_block_the_turn(self):
+        """回复已经好了，就不该为了慢的记忆提取让用户干等。"""
+        app = self.app
+        app.orchestrator.decider = _SlowDecider(seconds=5.0)
+        app.orchestrator.fact_timeout_s = 0.5
+        t0 = time.perf_counter()
+        reply = app.orchestrator.handle("我今天有点累", app.context())
+        el = time.perf_counter() - t0
+        self.assertTrue(reply.text)
+        self.assertLess(el, 3.0, f"整轮等了 {el:.1f}s，不该被提取器拖住")
+
+
+if __name__ == "__main__":
+    unittest.main()
