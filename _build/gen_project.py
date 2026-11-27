@@ -128,7 +128,7 @@ def sections(fn):
 NUMTITLE = re.compile(r'^(\d+(?:\.\d+)*(?:[a-z])?)\s+(.*)$')
 
 
-def retitle(head_line, level_map, force=None, src=None):
+def retitle(head_line, level_map, force=None, src=None, post=None):
     m = HEAD.match(head_line)
     old = m.group(4)
     if old in TITLE_OVERRIDE:
@@ -144,7 +144,10 @@ def retitle(head_line, level_map, force=None, src=None):
             return '%sb.%s("%s")' % (m.group(1), level_map[m.group(2)], title)
     mm = NUMTITLE.match(old)
     if mm:
-        title = "%s  %s" % (map_num(mm.group(1)) or mm.group(1), mm.group(2))
+        num = map_num(mm.group(1)) or mm.group(1)
+        if post and num in post:
+            num = post[num]
+        title = "%s  %s" % (num, mm.group(2))
     else:
         title = old
     if force:
@@ -170,12 +173,12 @@ def pick(fn, prefixes):
     return out
 
 
-def emit(buf, fn_name, src, prefixes, level_map, force=None):
+def emit(buf, fn_name, src, prefixes, level_map, force=None, post=None):
     picked = pick(src, prefixes)
     lines_out = []
     for idx, s in enumerate(picked):
         lines_out.append(retitle(s["head_line"], level_map,
-                                 force if idx == 0 else None, src))
+                                 force if idx == 0 else None, src, post))
         lines_out.extend(rw_lines(s["body"]))
     buf += ["", "", "def %s(b) -> None:" % fn_name,
             '    """%s"""' % (picked[0]["title"] if picked else "")]
@@ -187,29 +190,32 @@ SRC2 = os.path.join(BASE, "src_charter_s2.py")
 SRC5 = os.path.join(BASE, "src_charter_s5.py")
 
 PLAN = [
-    # --- 第二层：模块说明 ---
+    # --- 项目启动书：第三层 技术方案 ---
+    ("gen_8_1",  SRC2,             ["4.1 "],   {"h2": "h4", "h3": "h5"}, None),
+    ("gen_8_1b", SRC2,             ["4.2.1 "], {"h2": "h5", "h3": "h6"}, None),
+    ("gen_8_2_2", SRC2,            ["4.3.4 "], {"h2": "h5", "h3": "h6"}, None),
+    ("gen_8_3",  SRC2,             ["4.5 "],   {"h2": "h4", "h3": "h5"}, None),
+    ("gen_8_4_1", "charter_s6.py", [],         {"h1": "h5", "h2": "h6", "h3": "h6"}, None),
+    ("gen_8_5_1", SRC2,            ["4.2.4 "], {"h2": "h5", "h3": "h6"}, None),
+    ("gen_8_5_2", SRC2,            ["4.2.5 ", "4.2.6 "], {"h2": "h5", "h3": "h6"}, None),
+    ("gen_8_6_1", "charter_s3.py", ["4.10 "],  {"h2": "h5", "h3": "h6"}, None),
+]
+
+SPEC_PLAN = [
+    # --- 技术规格：模块实现说明 ---
     ("gen_7_2",  "charter_s8.py",  [],         {"h1": "h4", "h2": "h5", "h3": "h5"}, None),
     ("gen_7_4",  "charter_s9.py",  [],         {"h1": "h4", "h2": "h5", "h3": "h5"}, None),
     ("gen_7_5",  "charter_s3.py",  ["4.9 "],   {"h2": "h4", "h3": "h5"}, None),
     ("gen_7_6",  "charter_s10.py", [],         {"h1": "h4", "h2": "h5", "h3": "h5"}, None),
     ("gen_7_8",  "charter_s4c.py", ["4.13 "],  {"h2": "h4", "h3": "h5"}, None),
-    # --- 第三层：技术方案 ---
-    ("gen_8_1",  SRC2,             ["4.1 "],   {"h2": "h4", "h3": "h5"}, None),
-    ("gen_8_1b", SRC2,             ["4.2.1 "], {"h2": "h5", "h3": "h6"}, None),
-    ("gen_8_2_2", SRC2,            ["4.3.4 "], {"h2": "h5", "h3": "h6"}, None),
-    ("gen_8_3",  SRC2,             ["4.5 "],   {"h2": "h4", "h3": "h5"}, None),
-    ("gen_8_3_10", SRC5,           ["附录 B"],  {"h1": "h5", "h2": "h6", "h3": "h6"}, None),
-    ("gen_8_4_1", "charter_s6.py", [],         {"h1": "h5", "h2": "h6", "h3": "h6"}, None),
-    ("gen_8_4_2", SRC5,            ["附录 A"],  {"h1": "h5", "h2": "h6", "h3": "h6"}, None),
-    ("gen_8_5_1", SRC2,            ["4.2.4 "], {"h2": "h5", "h3": "h6"}, None),
-    ("gen_8_5_2", SRC2,            ["4.2.5 ", "4.2.6 "], {"h2": "h5", "h3": "h6"}, None),
-    ("gen_8_6_1", "charter_s3.py", ["4.10 "],  {"h2": "h5", "h3": "h6"}, None),
-    # --- 立项书附录：工程问题清单（研发过程记录）---
-    ("gen_e_1",  "charter_s4a.py", [],        {"h1": "h2", "h2": "h3", "h3": "h4"},
-     "附录 F  工程问题清单（研发过程记录）"),
-    ("gen_e_2",  "charter_s4b.py", [],        {"h1": "h3", "h2": "h3", "h3": "h4"}, None),
-    # --- 附录 ---
+    # --- 技术规格：字段与明细 ---
+    ("gen_8_3_10", SRC5,           ["附录 B"],  {"h1": "h4", "h2": "h5", "h3": "h5"}, None),
+    ("gen_8_4_2", SRC5,            ["附录 A"],  {"h1": "h4", "h2": "h5", "h3": "h5"}, None),
     ("gen_c",    "charter_s3.py", ["4.11 "],  {"h2": "h3", "h3": "h4"}, "C  终端交互契约（研发阶段形态）"),
+    # --- 技术规格：研发过程记录 ---
+    ("gen_e_1",  "charter_s4a.py", [],        {"h1": "h2", "h2": "h3", "h3": "h4"},
+     "第 5 章  工程问题清单（研发过程记录）"),
+    ("gen_e_2",  "charter_s4b.py", [],        {"h1": "h3", "h2": "h3", "h3": "h4"}, None),
     ("gen_d_9",  "charter_s7.py", [],         {"h1": "h5", "h2": "h6", "h3": "h6"}, None),
 ]
 
@@ -228,9 +234,14 @@ def build():
            'from docx.shared import Pt, Cm, RGBColor',
            'from docx.enum.text import WD_ALIGN_PARAGRAPH',
            '']
+    SPEC_POST = {"7.2": "1.1", "7.4": "1.2", "7.5": "1.3", "7.6": "1.4",
+                 "7.8": "1.5", "8.3.10": "2", "8.4.2": "3", "C": "4"}
     for fn_name, src, prefixes, level_map, force in PLAN:
         path = src if os.path.isabs(src) else os.path.join(BASE, src)
         emit(buf, fn_name, path, prefixes, level_map, force)
+    for fn_name, src, prefixes, level_map, force in SPEC_PLAN:
+        path = src if os.path.isabs(src) else os.path.join(BASE, src)
+        emit(buf, fn_name, path, prefixes, level_map, force, SPEC_POST)
     out = os.path.join(BASE, "project_gen.py")
     with open(out, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(buf))
