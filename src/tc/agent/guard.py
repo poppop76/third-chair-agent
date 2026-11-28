@@ -61,6 +61,33 @@ DEFAULT_MAX_SENTENCES = 3
 CHARS_PER_SENTENCE = 50
 
 
+# 系统内部的专有名词——出现在回复里就是在描述内部结构，
+# 而不是跟用户说话。
+#
+# 为什么这不是「词表删选」：
+#     词表删选是拿一批词去**猜意思**（「这句话像不像在评判」）。
+#     这里不猜意思：这几个词是**系统自己起的内部名字**，
+#     跟 schema 的字段名是同一性质——
+#     用户嘴里不会出现「共享层」「提示池」，
+#     模型说了就是在描述系统内部。
+#     判定条件跟协议词一样：**用户这一轮没说过的才命中**，
+#     所以用户问「共享层是什么」时，AI 照样能答。
+#
+# 来源：真实模型实测（提醒池门槛探针）——
+#     用户问「她跟你说了什么」，模型答：
+#     「共享层是空的，我这儿只有你自己跟我聊过的那点内容。」
+#     「共享层」是内部结构名，用户听不懂它在说什么——
+#     这类话直接暴露了实现方式。
+INTERNAL_TERMS = (
+    ("共享层", "记忆的共享层"),
+    ("私密层", "记忆的私密层"),
+    ("提示池", "提示池"),
+    ("话题段", "话题段"),
+    ("情景层", "情景层"),
+    ("印象层", "印象层"),
+)
+
+
 @dataclass
 class Defect:
     """一处不合格。
@@ -308,6 +335,16 @@ def inspect(text: str, *, schema: dict | None = None,
                 "protocol",
                 f"回复里提到了{label}——那是在谈协议，不是在跟用户说话",
                 _snippet_around(clean, token), fatal=True))
+            break
+
+    # 3.5 内部专有名词：回复在描述系统内部
+    for term, label in INTERNAL_TERMS:
+        if term in clean and term not in user_low:
+            defects.append(Defect(
+                "internal_term",
+                f"回复里提到了{label}——那是系统内部的说法，"
+                "不是给用户听的",
+                _snippet_around(clean, term), fatal=True))
             break
 
     # 4 形状可疑 -> 交给模型复核（不是直接判不合格）

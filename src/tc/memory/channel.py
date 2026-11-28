@@ -28,6 +28,12 @@
     所以「B 完全不知道」靠的是**程序不读对方的目录**，
     不是文件系统级的隔离。想要真正的单向，得有一个只投递不存储的服务
     （立项书 12 章的形态）。
+
+另一条诚实说明：**投递出去的那一份是减过料的**。
+    文件里只有这条提示自己的内容（正文、类别、时间、向量），
+    「依据原话里的哪个意思」与审稿结论**不发出去**——
+    那些是发件人自己的东西，收件方拿到就等于拿到了对方的原话意思。
+    见 Hint.to_wire_json。
 """
 
 from __future__ import annotations
@@ -86,7 +92,9 @@ class HintChannel:
         d = self.out_dir()
         d.mkdir(parents=True, exist_ok=True)
         f = d / f"{hint.id}.json"
-        atomic_write_json(f, hint.to_json())
+        # 发出去的是**减过料**的那一份（见 Hint.to_wire_json）：
+        # 依据与审稿结论留在发件人自己这边，不跟着走。
+        atomic_write_json(f, hint.to_wire_json())
         return f
 
     # ---------- 撤 ----------
@@ -144,7 +152,8 @@ class HintChannel:
             return []
         for f in sorted(d.glob("*.json")):
             try:
-                h = Hint.from_json(json.loads(f.read_text(encoding="utf-8")))
+                h = Hint.from_wire_json(
+                    json.loads(f.read_text(encoding="utf-8")))
             except Exception:
                 continue
             if not h.id or h.to_scope != scope:

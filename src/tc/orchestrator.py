@@ -45,6 +45,9 @@ from .core.crisis import (
     hint_from_kind,
     looks_like_crisis,
 )
+from .core.hint_gate import (
+    check_hint_text, check_reply, has_residue, texts_of,
+)
 from .core.observe import KIND_HINT, Observed
 from .core.protocol import Context, InjectionLog
 from .core.report import (
@@ -457,9 +460,8 @@ class Orchestrator:
         # 得翻五个文件。
         report = Report(status=STATUS_READY, stage="turn",
                         user=ctx.user, mode=ctx.mode)
-        result, fact, hints = self._run_agent(message, ctx, history,
-                                               on_event=on_event,
-                                               should_stop=should_stop)
+        result, fact, hints, base_system, schema = self._run_agent(
+            message, ctx, history, on_event=on_event, should_stop=should_stop)
 
         data = result.data or {}
         mood = self._mood_from(data, result)
@@ -528,13 +530,44 @@ class Orchestrator:
                                    "mode": ctx.mode, "user": ctx.user})
         error_code, error_detail = classify_error(result.stopped_because)
 
-        # 7.5 锋芒闸门：毒舌/腹黑这类性格的回复，出口前必须过一道独立审稿。
+        # 7.5 提示出口闸门：这一轮出示过提示时，回复不许把提示露出去。
+        #
+        # 为什么排在锋芒闸门**前面**：
+        #     锋芒闸门会改写回复。改写出来的那一版如果又带出提示，
+        #     后面就没有闸门拦它了。
+        #     所以先清提示，再让锋芒改写，最后做一次零成本的机械复查。
+        guarded = False
+        guard_reason = ""
+        if hints and not degraded:
+            reply_text, hint_ok, hint_note, hint_used = self._guard_hint_leak(
+                message, reply_text, hints, ctx, base_system, schema, history,
+                on_event=on_event, should_stop=should_stop)
+            # 提示没真的被用上（去掉提示重写过）-> 这一轮不算它用掉了。
+            if not hint_used:
+                data["used_hint"] = False
+            if not hint_ok:
+                # 连「去掉提示重写」都没成功 -> 只能走固定文案。
+                reply_text = self.client.degraded_reply()
+                degraded = True
+            if hint_note:
+                guarded = True
+                guard_reason = hint_note
+
+        # 7.6 锋芒闸门：毒舌/腹黑这类性格的回复，出口前必须过一道独立审稿。
         #     其他性格不额外调用（闲聊场景不值得多一次往返）。
+        sharp_text = reply_text
         if not degraded:
-            reply_text, guarded, guard_reason = self._guard_sharp(message, reply_text, mood, ctx)
-        else:
-            guarded = False
-            guard_reason = ""
+            reply_text, sharp_guarded, sharp_reason = self._guard_sharp(
+                message, reply_text, mood, ctx)
+            if sharp_guarded:
+                guarded = True
+                guard_reason = (guard_reason + "；" if guard_reason else "") + sharp_reason
+        if hints and not degraded and reply_text != sharp_text:
+            # 锋芒闸门改写完了，再做一次**零成本**的机械复查：
+            # 改写不该把提示带回来。真带回来了就用改写前那一句。
+            if not check_reply(reply_text, texts_of(hints)).ok:
+                self._log("hint_gate", {"blocked": "sharp_rewrite"})
+                reply_text = sharp_text
 
         # 8 输出并入队
         self.output.emit(reply_text)
@@ -559,7 +592,8 @@ class Orchestrator:
         wrote, pending = [], []
         imp = None
         try:
-            wrote, pending = self._write_if_warranted(data, ctx, fact)
+            wrote, pending = self._write_if_warranted(
+                data, ctx, fact, hint_texts=texts_of(hints) if hints else None)
             # 9.5 L2 印象层：把模型归纳出的印象固化成**可核对、可衰减**的记录。
             #
             # 为什么放在写事实**之后**：
@@ -567,7 +601,17 @@ class Orchestrator:
             #     先写事实，才拿得到它的文件与行号。
             imp = self._solidify_impression(fact, ctx, wrote)
             # L3 情景层：这一轮原文进话题段。
-            self._record_episode(message, reply_text, ctx, fact, mood, session_id)
+            #
+            # 但**先查残留**：
+            #     话题段是**会被翻出来反复看**的地方——
+            #     收件人以后问「她最近说过什么」，
+            #     AI 就能把对方的私话原样端出来。
+            #     隐蔽能力是从那里破的。
+            episode_text = reply_text
+            if hints and has_residue(episode_text, texts_of(hints)):
+                self._log("hint_gate", {"blocked": "episode_residue"})
+                episode_text = ""
+            self._record_episode(message, episode_text, ctx, fact, mood, session_id)
         except Exception as e:
             self._log("write_failed", {"error": f"{type(e).__name__}: {e}",
                                        "mode": ctx.mode, "user": ctx.user})
@@ -722,11 +766,7 @@ class Orchestrator:
             只有这一轮真的回出了话，才算用掉；
             模型降级的时候它根本没「用」——那种情况要留着。
         """
-        obs = getattr(self.store, "observations", None)
-        dmode = getattr(self.store, "date_mode", None)
-        tools = memory_tools(self.retriever, store=self.store,
-                             drill=self.drill, observations=obs,
-                             date_mode=dmode)
+        tools = self._memory_tools()
         loop = AgentLoop(self.client)
 
         # 性格：措辞注入提示词，行为参数改写 schema 的句数上限。
@@ -736,6 +776,14 @@ class Orchestrator:
         if persona is not None:
             system = persona.apply_to_prompt(self.reply_system)
             schema = persona.apply_to_schema(REPLY_SCHEMA)
+        # **不带提示**的那一份系统提示词。
+        #
+        # 为什么单独留一份：
+        #     出口闸门拦下回复时，要用这一份**再生成一遍**——
+        #     那一遍的上下文里根本没有提示，
+        #     所以「回复里不会带出提示的内容」是**结构上**成立的，
+        #     而不是靠模型这一轮表现得乖。
+        base_system = system
 
         # ---- 隐蔽提示：对方那边写给我的一句话 ----
         #
@@ -755,13 +803,7 @@ class Orchestrator:
                 # 它有自己的审稿与账本），但「带进了提示」必须留痕。
                 ctx.injection.note("hint", len(hints))
 
-        msgs: list[dict[str, Any]] = [
-            {"role": "system", "content": system},
-        ]
-        for h in (history or [])[-6:]:
-            msgs.append({"role": h.get("role", "user"),
-                         "content": str(h.get("content", ""))})
-        msgs.append({"role": "user", "content": message})
+        msgs = self._build_msgs(system, history, message)
 
         # **两个调用并发发出**：A 生成回复，B 提取值得记的记忆。
         #
@@ -830,7 +872,7 @@ class Orchestrator:
         # fact 一并返回：印象字段只在**专门提取器**的结果里，
         # 合并调用没有这两个字段（合并调用要同时顾着回复与隐私判断，
         # 让它顺便归纳印象会拉低两边质量）。
-        return result, fact, hints
+        return result, fact, hints, base_system, schema
 
     # ---------- 危机层 ----------
     def _crisis_check(self, message: str, data: dict) -> CrisisVerdict:
@@ -1124,6 +1166,32 @@ class Orchestrator:
                          reason=f"标签「{label_name(out_label)}」不允许传递")
             return None
 
+        # ---- 2.5 写侧门槛：长度与照抄 ----
+        #
+        # 这两条是**机械**的，代码直接判：
+        #     长度上限——提示不是文章，越长越像一段可以复述的内容；
+        #     照抄上限——提示里有多少是从对方原话搬过来的。
+        # 「指不指明来源」「下不下关系判断」是语义的，
+        # 上面那道审稿已经判过了，代码不再重复。
+        gate = check_hint_text(text, raw=message)
+        if not gate.ok:
+            d = self._rewrite_hint(raw, message, ctx, shared, label)
+            ok2 = False
+            if d is not None and d.ok and d.text:
+                g2 = check_hint_text(d.text, raw=message)
+                if g2.ok:
+                    text = d.text
+                    label = d.label or label
+                    ok2 = True
+                else:
+                    gate = g2
+            if not ok2:
+                report.route(TARGET_HINT, scope=to_scope, status=ROUTE_DROPPED,
+                             reason="提示没过门槛：" + "；".join(gate.reasons))
+                self._log("hint_blocked", {"user": ctx.user,
+                                           "reasons": gate.reasons})
+                return None
+
         hint = Hint(text=text, to_scope=to_scope, from_scope=f"p_{ctx.user}",
                     label=out_label, basis="", note=crit.summary or "")
 
@@ -1181,6 +1249,138 @@ class Orchestrator:
     #     再调一次模型要多付一次往返，而且模型很可能把「收手」
     #     写成一段解释，那更糟。
     SHARP_FALLBACK = "行，不逗你了。想说的时候再说。"
+
+    # ---------- 提示出口闸门 ----------
+
+    def _memory_tools(self):
+        """这一轮可用的记忆工具。
+
+        抽出来是因为「去掉提示重写」要用同一套工具——
+        重写不是「换个提示词再跑一遍」，它是**同一轮**的第二次尝试。
+        """
+        obs = getattr(self.store, "observations", None)
+        dmode = getattr(self.store, "date_mode", None)
+        return memory_tools(self.retriever, store=self.store,
+                            drill=self.drill, observations=obs,
+                            date_mode=dmode)
+
+    def _build_msgs(self, system: str, history, message: str):
+        """拼出这一轮发给模型的消息。"""
+        msgs: list[dict[str, Any]] = [
+            {"role": "system", "content": system},
+        ]
+        for h in (history or [])[-6:]:
+            msgs.append({"role": h.get("role", "user"),
+                         "content": str(h.get("content", ""))})
+        msgs.append({"role": "user", "content": message})
+        return msgs
+
+    def _guard_hint_leak(self, message: str, reply_text: str, hints, ctx,
+                         base_system: str, schema, history,
+                         on_event=None, should_stop=None):
+        """出口闸门：这一轮出示过提示，回复就不许把提示露出去。
+
+        返回 (最终文本, 是否干净, 说明, 提示有没有真的被用上)。
+
+        第四位为什么要有：
+            一条提示**只在一个合适的时机用一次**，
+            用掉了就退役，没用上就只进冷却、等下个时机。
+            而「去掉提示重写」那一遍里，提示压根没进上下文——
+            那它就**没有被用掉**，不该烧掉。
+            烧掉了等于白白浪费一次机会。
+
+        两道：
+            1. **机械**：逐字重合。只拦近乎照抄，零成本。
+            2. **语义**：一次独立复核。拦暴露来源 / 复述 /
+               下关系判断 / 替对方陈述 / 编造场景 /
+               拿提示回答「对方说过什么」这类问题。
+
+        不过怎么办：
+            - 审稿员给了改写版 -> 用改写版（再过一次机械检查）；
+            - 没有改写版，或者审稿不可用 -> **去掉提示重写一遍**。
+              重写那一遍的上下文里没有提示，
+              所以它带不出提示的内容——这是**结构上**的干净，
+              比「指望改写改对」可靠得多。
+        """
+        hint_texts = texts_of(hints)
+        if not hint_texts:
+            return reply_text, True, "", True
+
+        # ---- 1 机械闸 ----
+        mech = check_reply(reply_text, hint_texts)
+        if not mech.ok:
+            self._log("hint_gate", {"blocked": "verbatim",
+                                    "reasons": mech.reasons})
+            text = self._regenerate_without_hints(
+                message, ctx, history, base_system, schema,
+                on_event=on_event, should_stop=should_stop)
+            # 重写出来的那一遍**再查一次**：
+            #     「上下文里没有提示」不等于「输出里一定没有提示内容」——
+            #     模型可能自己说出那句一样的话。
+            #     这一查是零成本的。
+            if text and check_reply(text, hint_texts).ok:
+                return text, True, "提示被复述，已去掉提示重写", False
+            return "", False, "提示被复述，且重写失败", False
+
+        # ---- 2 语义闸 ----
+        crit = None
+        revised = None
+        try:
+            crit, revised = self.critic.review_hint_reply(
+                user_message=message, reply=reply_text,
+                hint_texts=hint_texts, ctx=ctx)
+        except Exception as e:
+            self._log("hint_gate", {"error": str(e)})
+            crit, revised = None, None
+        if crit is not None and crit.ok and crit.passes:
+            return reply_text, True, "", True
+
+        self._log("hint_gate", {
+            "blocked": "semantic",
+            "issues": [i.get("kind") for i in (crit.blocking if crit else [])],
+            "summary": (crit.summary if crit else "审稿不可用"),
+        })
+        if revised and check_reply(revised, hint_texts).ok:
+            return revised, True, "提示越界，已改写", True
+        text = self._regenerate_without_hints(
+            message, ctx, history, base_system, schema,
+            on_event=on_event, should_stop=should_stop)
+        if text and check_reply(text, hint_texts).ok:
+            return text, True, "提示越界，已去掉提示重写", False
+        return "", False, "提示越界，且重写失败", False
+
+    def _regenerate_without_hints(self, message: str, ctx, history,
+                                  base_system: str, schema,
+                                  on_event=None, should_stop=None) -> str:
+        """同一轮，**不带提示**再生成一次。
+
+        为什么是「再生成」而不是「改写」：
+            改写版也是**看过提示的人**写的，它可能改出新问题。
+            不带提示重生成的那一遍，提示压根没进上下文，
+            带不出提示的内容是结构上的保证。
+
+        失败就返回空串——调用方会走固定文案。
+        """
+        try:
+            msgs = self._build_msgs(base_system, history, message)
+            tools = self._memory_tools()
+            loop = AgentLoop(self.client)
+            result = loop.run(
+                msgs, tools=tools, ctx=ctx, submit_schema=schema,
+                on_event=on_event, purpose="chat", temperature=0.35,
+                budget=LoopBudget(max_turns=4, max_tool_calls=6,
+                                  deadline_s=60.0, max_tokens=1500,
+                                  max_tool_turns=self.max_tool_turns),
+                text_field="reply", verifier=self._verifier(),
+                should_stop=should_stop)
+        except Exception as e:
+            self._log("hint_regen", {"error": str(e)})
+            return ""
+        data = result.data or {}
+        text = str(data.get("reply", "") or "").strip()
+        if not result.ok or not text:
+            return ""
+        return text
 
     def _guard_sharp(self, message: str, reply_text: str, mood, ctx
                        ) -> tuple[str, bool, str]:
@@ -1492,7 +1692,8 @@ class Orchestrator:
         result.data = d
 
     # ---------- 落盘 ----------
-    def _write_if_warranted(self, data: dict, ctx: Context, fact=None):
+    def _write_if_warranted(self, data: dict, ctx: Context, fact=None,
+                            hint_texts=None):
         """按合并调用给出的记忆判断落盘。
 
         scope 仍然由代码裁决——模型只能建议写不写、写什么，
@@ -1525,6 +1726,14 @@ class Orchestrator:
             pending.append(PendingFact(fact=decision, scope=scope,
                                        text=content,
                                        relay_text=getattr(decision, "relay", "")))
+            return wrote, pending
+
+        # 提示的残留**不许进记忆层**（H-4 不可存）：
+        #     记忆是最容易被翻出来反复看的地方。
+        #     一旦「她说过想你了」进了 A 的记忆层，
+        #     A 下次问「她最近说过什么」，AI 就把对方的私话端出来了。
+        if hint_texts and has_residue(content, hint_texts):
+            self._log("hint_gate", {"blocked": "memory_residue"})
             return wrote, pending
 
         entry = self._append(scope, decision.type or "事件", content,

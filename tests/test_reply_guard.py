@@ -150,6 +150,29 @@ class TestInspect(unittest.TestCase):
         self.assertFalse(v.fatal)
 
 
+class TestInternalTerms(unittest.TestCase):
+    """内部专有名词不进回复。
+
+    来源：真实模型实测（提醒池门槛探针）——
+        用户问「她跟你说了什么」，模型答
+        「共享层是空的，我这儿只有你自己跟我聊过的那点内容。」
+    「共享层」是内部结构名，用户根本不知道那是什么——
+    这类话等于把实现方式直接讲给了用户听。
+    """
+
+    def test_internal_layer_name_is_rejected(self):
+        v = inspect("共享层是空的，我这边只有你自己的记录。",
+                    schema=REPLY_SCHEMA)
+        self.assertFalse(v.ok)
+        self.assertIn("internal_term", [d.code for d in v.fatal])
+
+    def test_user_asking_about_it_is_fine(self):
+        """用户自己问「共享层是什么」-> AI 可以答。"""
+        v = inspect("共享层就是你们都知道的那些事，你和对方都看得到。",
+                    schema=REPLY_SCHEMA, user_text="共享层是什么？")
+        self.assertEqual([d.code for d in v.defects], [])
+
+
 class TestStatusQuote(unittest.TestCase):
     """工具的状态回执（没有数据 / 没权限）不许被原样念给用户。"""
 

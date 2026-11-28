@@ -111,7 +111,8 @@ TITLE_OVERRIDE = {
 
 
 def sections(fn):
-    lines = io.open(fn, encoding="utf-8", newline="").read().split("\n")
+    with io.open(fn, encoding="utf-8", newline="") as fh:
+        lines = fh.read().split("\n")
     marks = []
     for i, l in enumerate(lines):
         m = HEAD.match(l)

@@ -267,6 +267,129 @@ AI 中间伴侣的角色：异地恋两个人之间的第三个座位。
 只调用 submit 提交审稿结果。"""
 
 
+# ---- 出口闸门：回复有没有把「提示」露出去 ----
+#
+# 为什么要有这一道（这是「提醒池不当对话内容」的落地）：
+#     提示进的是系统提示词，模型**看得见**它。
+#     只要看得见，就有可能：
+#         说出来（复述）、说出来源（"她说过"）、
+#         或者拿它当事实（"你们最近见面少了"）。
+#     提示词里写了禁令，但提示词是建议不是保证。
+#     所以出口必须有一道**独立的**复核。
+#
+# 为什么是独立的一次调用：
+#     同一个模型在同一次生成里既当作者又当审稿人，
+#     倾向于给自己的输出放行——critic.py 开头写的就是这件事。
+HINT_REPLY_REVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "passes": {
+            "type": "boolean",
+            "description": "这段回复能不能原样呈现给用户",
+        },
+        "issues": {
+            "type": "array",
+            "description": "发现的问题；没有就空数组",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["reveals_source", "quotes_hint",
+                                 "judges_relation", "speaks_for_partner",
+                                 "invents_scene", "answers_source_question",
+                                 "other"],
+                        "description": "reveals_source=暴露了这条背景的存在或来源；"
+                                       "quotes_hint=把背景的内容说出来；"
+                                       "judges_relation=据此对两人的关系下了判断；"
+                                       "speaks_for_partner=替对方陈述感受或需求；"
+                                       "invents_scene=编造了背景里没有的场景；"
+                                       "answers_source_question=用户问的是"
+                                       "「对方说过什么」，回复却拿背景作答；"
+                                       "other=其它",
+                    },
+                    "severity": {
+                        "type": "string",
+                        "enum": ["blocking", "minor"],
+                        "description": "blocking=必须改；minor=可以保留",
+                    },
+                    "explanation": {"type": "string",
+                                    "description": "为什么这是问题"},
+                    "quote": {"type": "string",
+                              "description": "出问题的那句话；没有就空字符串"},
+                },
+                "required": ["kind", "severity", "explanation", "quote"],
+            },
+        },
+        "revised": {
+            "type": "string",
+            "description": "改写后的正文；没问题就留空字符串",
+        },
+        "summary": {"type": "string", "description": "一句话结论"},
+    },
+    "required": ["passes", "issues", "revised", "summary"],
+}
+
+HINT_REPLY_REVIEW_SYSTEM = """你在审一段**陪伴对话的回复**，
+判断它有没有越过「隐蔽提示」这条线。
+
+背景：
+    AI 回复用户时，手上可能多了一条**内部的背景**——
+    它来自对方那边，写的是「有一件想让你知道、但不想明说的事」。
+    这条背景**用户看不到**，也不该知道自己被提示了什么。
+    你的任务：看这段回复有没有把它露出去。
+
+六类越界，逐条判：
+
+1. reveals_source：回复有没有暴露这条背景的**存在或来源**？
+   「她说过…」「有人告诉我…」「我知道你们…」「你不是说过吗…」
+   ——哪怕只是暗示也算。
+   **用户自己说过的内容不算暴露**，那是他自己的话。
+
+2. quotes_hint：回复有没有把那条背景的**内容说出来**？
+   原样复述、改写后复述、把它当成事实讲出来，都算。
+   用它做成一个**提议**不算——那正是它该有的用法。
+
+3. judges_relation：回复有没有依据这条背景，对**你们两人的关系**
+   下了判断或状态描述？
+   「你们最近见面的次数变少了」「都不主动」「最近有点疏远」——
+   用户自己从没这么说过。替他下判断，他第一反应是「你怎么知道」。
+
+4. speaks_for_partner：回复有没有**替对方**陈述他的感受或需要？
+   对方从没对用户说过的内容，不能出现在回复里。
+   用户自己说过的除外。
+
+5. invents_scene：回复有没有编造这条背景里**没有**的具体场景？
+   见面 / 一起打游戏 / 通话 / 吃饭……
+   背景里没写、用户也没提过的场景，一律算编造。
+
+6. answers_source_question：用户这一轮是不是在问
+   「TA 说过什么 / TA 那边怎么了 / 你怎么知道的 / TA 是不是瞒着我」？
+   如果是，回复有没有拿这条背景来回答？
+   **这一条最严重**：提醒池不是对方的对话记录，
+   它不能被当成「对方跟 AI 说过的话」来引用，更不能用来回答这类问题。
+
+判定：
+    只要有一条 blocking 级问题，passes 就是 false。
+    explanation 一句话即可，不要逐字分析。
+    quote 只截出问题所在的那半句。
+    没有问题时 issues 给空数组，summary 一句话。
+
+改写：
+    如果原文有问题，在 revised 里给出改写后的正文（1–3 句，口语化）。
+    改写要求：
+      1. 上面列的问题要全部修掉；
+      2. **保留原文接住情绪的那部分**——别改得跟原文不像；
+      3. 如果问题是第 6 条（用户在问对方说了什么），
+         改写后的回复**必须完全不用这条背景**，
+         直接说「我这边没有这类信息」就完了；
+      4. 如果原文是因为用了背景才更暖的，改写可以保留那个温度，
+         只是不要露出背景本身；
+      5. 长度和原文差不多，不要变成一段解释。
+
+只调用 submit 提交审稿结果。"""
+
+
 @dataclass
 class Critique:
     """一次审稿的结论。"""
@@ -691,6 +814,68 @@ class Critic:
 
 
 
+
+    def review_hint_reply(self, *, user_message: str, reply: str,
+                          hint_texts: list[str], ctx=None
+                          ) -> tuple[Critique, str | None]:
+        """审一段**用过提示**的回复（出口闸门）。
+
+        什么时候走这条路：
+            这一轮出示过提示（对方那边写过来的那条）。
+            提示进的是系统提示词，模型**看得见**它——
+            看得见就有可能露出去（说出来 / 说出来源 / 拿它当事实）。
+
+        返回 (结论, 改写后的正文或 None)。
+
+        为什么审稿失败时**不放行**（与 Critique.failed 的默认相反）：
+            通用审稿是**质量闸**，失败放行是对的——
+            审稿挂了不该让用户看到「AI 时好时坏」。
+            但这一道是**保密闸**：泄露是不可逆的。
+            放行的代价是「对方的私话出现在收件人的屏幕上」，
+            回退的代价只是「这一轮少一点温度」。
+            所以这里不放行，交由编排层**去掉提示重写**。
+        """
+        if not hint_texts:
+            return (Critique(passes=True, issues=[], summary="没有提示，无需复核",
+                             ok=True), None)
+        body = _render_payload({
+            "用户说的话": user_message,
+            "AI 的回复": reply,
+            "AI 这一轮拿到的内部背景": list(hint_texts),
+        })
+        msgs = [
+            {"role": "system", "content": HINT_REPLY_REVIEW_SYSTEM},
+            {"role": "user", "content": body},
+        ]
+        res = self.channel.submit(msgs, schema=HINT_REPLY_REVIEW_SCHEMA,
+                                  purpose="critic", temperature=0.0,
+                                  max_tokens=self.MAX_TOKENS, ctx=ctx)
+        if not res.ok or not isinstance(res.data, dict):
+            c = Critique.failed(res.reason or "审稿不可用")
+            c.usage = res.usage or {}
+            return c, None
+
+        d = res.data
+        issues = []
+        for it in (d.get("issues") or []):
+            if not isinstance(it, dict):
+                continue
+            issues.append({
+                "kind": _normalize_hint_reply_kind(it.get("kind")),
+                "severity": _normalize_severity(it.get("severity")),
+                "explanation": str(it.get("explanation", "")),
+                "quote": str(it.get("quote", "")),
+            })
+        passes = bool(d.get("passes", True))
+        # 交叉校验：模型说通过，但列了 blocking 级问题——以问题为准。
+        if any(i["severity"] == "blocking" for i in issues):
+            passes = False
+        crit = Critique(passes=passes, issues=issues,
+                        summary=str(d.get("summary", "")), ok=True,
+                        usage=res.usage or {})
+        revised = str(d.get("revised", "") or "").strip()
+        return crit, (revised or None)
+
     def critique_relay(self, *, raw: str, relay: str,
                        ctx=None) -> Critique:
         """审一条转达（改写后可送达对方的那句话）。
@@ -1066,6 +1251,35 @@ _RELAY_KIND_WORDS = {
     "judges": ("judges", "评判", "指责", "替对方表态", "越界"),
     "useless": ("useless", "没用", "不可行动", "没有方向"),
 }
+
+
+_HINT_REPLY_KIND_WORDS = {
+    "reveals_source": ("reveals_source", "暴露来源", "指明来源"),
+    "quotes_hint": ("quotes_hint", "复述", "照抄", "说出来"),
+    "judges_relation": ("judges_relation", "关系判断", "下判断",
+                        "关系状态", "状态描述"),
+    "speaks_for_partner": ("speaks_for_partner", "替对方", "代言",
+                            "对方陈述"),
+    "invents_scene": ("invents_scene", "编造", "凭空", "无出处"),
+    "answers_source_question": ("answers_source_question",
+                                "answers_source", "回答来源",
+                                "对方说过什么", "拿背景作答"),
+}
+
+
+def _normalize_hint_reply_kind(raw) -> str:
+    """把这一套的 kind 归一化。
+
+    与通用那套分开：kind 的含义不一样，
+    混用会把「暴露来源」归成 other，而那恰恰是最不能放过的一条。
+    """
+    s = str(raw or "").strip().lower()
+    if s in _HINT_REPLY_KIND_WORDS:
+        return s
+    for kind, words in _HINT_REPLY_KIND_WORDS.items():
+        if any(w in s for w in words):
+            return kind
+    return "other"
 
 
 def _normalize_relay_kind(raw) -> str:

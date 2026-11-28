@@ -662,7 +662,9 @@ class TestLabels(unittest.TestCase):
         from tc.memory.labels import LABEL_JOY
         orch = chair.orchestrator
         orch.critic = _StubCritic(_ok_critique())
-        fact = _Fact("今天那事终于办成了")
+        # 提示是**改写**出来的那一句，不是对方原话本身——
+        # 原话照抄会被写侧门槛拦下（见 test_verbatim_hint_is_blocked）。
+        fact = _Fact("今天那事终于办成了，挺开心的")
         fact.hint_label = LABEL_JOY
         ctx = chair.context(user="A", mode="private")
         out = orch._produce_hint(fact, ctx, "今天那事终于办成了", Report())
@@ -706,7 +708,7 @@ class TestLabels(unittest.TestCase):
         from tc.memory.labels import LABEL_JOY
         orch = chair.orchestrator
         orch.critic = _StubCritic(_ok_critique())
-        fact = _Fact("今天那事终于办成了")
+        fact = _Fact("今天那事终于办成了，挺开心的")
         fact.hint_label = LABEL_JOY
         ctx = chair.context(user="A", mode="private")
         orch._start_hint_job(fact, ctx, "今天那事终于办成了")
