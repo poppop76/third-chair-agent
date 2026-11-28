@@ -190,7 +190,8 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
             # 说得明确一点，让模型知道「真的没有」而不是「可能没查到」。
             return (f"没有找到与「{query}」足够相关的记忆。"
                     f"如果用户问的就是这件事，就说你这边没有记录，"
-                    f"不要从别的记忆里挑一条相近的来回答。")
+                    f"不要从别的记忆里挑一条相近的来回答。"
+                    f"也不要换个说法再查一遍——换词不会多出东西来。")
         lines = []
         for h in hits:
             if _is_impression(h):

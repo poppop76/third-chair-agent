@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from tc.agent.loop import AgentLoop, LoopBudget  # noqa: E402
+from tc.agent.loop import AgentLoop, LoopBudget, ToolSpec  # noqa: E402
 from tc.memory.scope import make_context  # noqa: E402
 from tc.llm.budget import Budget  # noqa: E402
 from tc.llm.client import Client, PrivacyViolation, TargetError  # noqa: E402
@@ -328,6 +328,86 @@ class TestExtractTimeout(TempAppCase):
         el = time.perf_counter() - t0
         self.assertTrue(reply.text)
         self.assertLess(el, 3.0, f"整轮等了 {el:.1f}s，不该被提取器拖住")
+
+
+def _call(name, args):
+    """造一个工具调用。"""
+    return {"content": "", "usage": {}, "raw": {},
+            "tool_calls": [{"id": "c1", "name": name,
+                            "arguments": json.dumps(args, ensure_ascii=False)}]}
+
+
+class TestDuplicateSearch(unittest.TestCase):
+    def _run(self, script, handler_calls):
+        class _T:
+            name = "fake"
+            is_local = True
+            supports_json_schema = False
+
+            def chat(self, messages, *, schema=None, temperature=0.35,
+                     max_tokens=400, timeout_s=None, purpose="chat",
+                     tools=None, tool_choice=None):
+                return script.pop(0) if script else {
+                    "content": "", "usage": {}, "raw": {}, "tool_calls": []}
+
+        tgt = _T()
+        loop = AgentLoop(None)
+        loop.client = type("C", (), {"target_for": lambda self, p, c: tgt})()
+        tools = [ToolSpec(name="search_memory", description="d",
+                          parameters={"type": "object",
+                                      "properties": {"query": {"type": "string"}},
+                                      "required": ["query"]},
+                          handler=handler_calls)]
+        return loop.run([{"role": "user", "content": "他之前跟我说过什么"}],
+                        tools=tools, submit_schema=REPLY_SCHEMA,
+                        text_field="reply",
+                        budget=LoopBudget(max_turns=4, max_tool_calls=6,
+                                          deadline_s=20))
+
+    def test_identical_query_is_refused(self):
+        ran = []
+
+        def handler(args, ctx):
+            ran.append(args)
+            return "@@status@@没有找到。"
+
+        res = self._run([_call("search_memory", {"query": "他说过什么"}),
+                         _call("search_memory", {"query": "他说过什么"})],
+                        handler)
+        self.assertEqual(len(ran), 1, "同样的查询不该跑第二次")
+        self.assertEqual(len(res.skipped_tool_calls), 1)
+
+    def test_narrower_query_is_refused(self):
+        """「他」是「他说过什么」的子串 -> 同一件事查得更窄。"""
+        ran = []
+
+        def handler(args, ctx):
+            ran.append(args)
+            return "@@status@@没有找到。"
+
+        res = self._run([_call("search_memory", {"query": "他说过什么"}),
+                         _call("search_memory", {"query": "他"})],
+                        handler)
+        self.assertEqual(len(ran), 1, "换个更短的词不算换了一件事")
+        self.assertEqual(len(res.skipped_tool_calls), 1)
+
+    def test_different_query_is_allowed(self):
+        """互不包含 -> 是另一件事，放行。"""
+        ran = []
+
+        def handler(args, ctx):
+            ran.append(args)
+            return "@@status@@没有找到。"
+
+        res = self._run([_call("search_memory", {"query": "他说过什么"}),
+                         _call("search_memory", {"query": "我们 之前"})],
+                        handler)
+        self.assertEqual(len(ran), 2, "不同的事要能各查一次")
+        self.assertEqual(res.skipped_tool_calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
 
 
 if __name__ == "__main__":

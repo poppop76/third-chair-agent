@@ -109,6 +109,9 @@ class AgentResult:
     content: str = ""
     data: dict[str, Any] | None = None
     tool_calls: list[dict] = field(default_factory=list)
+    # 被拦下的重复调用（没跑的）——单列，不占工具调用预算，
+    # 但要留痕：它说明模型在原地打转。
+    skipped_tool_calls: list[dict] = field(default_factory=list)
     turns: int = 0
     elapsed_ms: float = 0.0
     stopped_because: str = ""
@@ -318,6 +321,8 @@ class AgentLoop:
         pending_defect = ""
         # 这一轮的工具有没有返回「真东西」。
         got_material = False
+        # 每个工具已经查过什么（用来识别「又查了同一件事」）。
+        searched: dict[str, list] = {}
         while turn < max_turns:
             turn += 1
             if should_stop is not None and should_stop():
@@ -649,7 +654,21 @@ class AgentLoop:
                         on_event({"kind": "tool", "name": tool_name})
                     except Exception:
                         pass
-                output = self._run_tool(tc, tools, ctx, budget)
+                tool_name = tc.get("name", "")
+                args = _parse_args(tc.get("arguments")) or {}
+                if _same_search(searched.get(tool_name, []), args):
+                    # 同一件事已经查过了：不跑工具，也不占工具调用预算。
+                    # 把话说清楚，让模型去回答用户，而不是继续换词重查。
+                    output = ("（刚才已经用同样的查法查过了，没有新结果。"
+                              "别再换个说法重查了——"
+                              "直接按「这边没有记录」回答用户。）")
+                    result.skipped_tool_calls.append({
+                        "name": tool_name,
+                        "arguments": tc.get("arguments", ""),
+                    })
+                else:
+                    searched.setdefault(tool_name, []).append(args)
+                    output = self._run_tool(tc, tools, ctx, budget)
                 # 状态回执单独收起来：它是系统内部的话，
                 # 不该被模型原样转述给用户（见 guard 的 status_quote 判据）。
                 output, status = _split_status(output)
@@ -795,6 +814,32 @@ def _system_text(msgs: list[dict]) -> str:
     """
     return "\n".join(str(m.get("content") or "") for m in msgs
                      if m.get("role") == "system")
+
+
+def _same_search(prev_args: list, args: dict) -> bool:
+    """这两次调用是不是在查同一件事？
+
+    不用语义判断，两条结构规则：
+      1 参数完全一样 -> 同一件事；
+      2 同一个参数位上的新值，是旧值的子串（或反过来）
+         ——「他」是「他说过什么」的子串：同一件事查得更窄；
+         ——「我们 之前」与「他说过什么」互不包含：另一件事，放行。
+
+    为什么要拦：模型查空之后会**把查询词越改越短**再查一遍
+    （实测：search_memory("他说过什么") -> 空 -> search_memory("他") -> 还是空），
+    多花一整轮往返，什么也没多查到。
+    """
+    for prev in prev_args:
+        if prev == args:
+            return True
+        for k, v in args.items():
+            if not isinstance(v, str) or not v.strip():
+                continue
+            old = prev.get(k)
+            if isinstance(old, str) and old.strip():
+                if v.strip() in old or old.strip() in v:
+                    return True
+    return False
 
 
 def _retryable(exc: Exception) -> bool:
