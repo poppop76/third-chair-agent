@@ -2,7 +2,7 @@
 """插件层：对外外观。
 
 这是宿主项目唯一需要认识的东西。里面装的还是原来那套引擎
-（orchestrator / translator / critic / memory / proactive），
+（orchestrator / translator / critic / memory），
 只是装配方式从「读 config.toml 的 App」换成了「显式传参的 ThirdChair」。
 
 八条硬约束（每一条都对应一个真实的嵌入事故）：
@@ -30,7 +30,7 @@ from ..agent.hint_writer import HintWriter
 from ..agent.judge import Judge
 from ..agent.memory import MemoryDecider
 from ..agent.relay import RelayWriter
-from ..core.observe import KIND_HINT, KIND_PROACTIVE
+from ..core.observe import KIND_HINT
 from ..core.protocol import Context
 from ..events import OutputQueue
 from ..llm.client import Client
@@ -41,6 +41,7 @@ from ..memory.store import MemoryItem
 from ..mediation.pipeline import translate_session
 from ..personality import ALL as PERSONAS, get as get_personality
 from ..session_log import ChatLog
+from ..memory.vault import display_view, export_bundle, wipe_scope
 from ..memory.carry import (
     DELIVERED, KIND_RELAY, PENDING, Carry, relay_leak_ratio,
 )
@@ -50,15 +51,14 @@ from ..mediation.session import (
 )
 from ..mediation.translate import Translator
 from ..orchestrator import REPLY_SYSTEM, Orchestrator
-from ..proactive.compose import Composer
-from ..proactive.gate import ProactiveGate, StateStore, UserState
+from ..core.userstate import StateStore, UserState
 from ..util.clock import SystemClock
 from ..util.text import content_hash
 from .mention import Mention, MentionSpec
 from .provider import Provider
 from .results import (
     CarryRecord, ChatReply, CommandResult, CritiqueResult, PendingMemory,
-    ProactiveMessage, ProactivePlan, SessionInfo, TranslationResult,
+    SessionInfo, TranslationResult,
 )
 from .storage import (
     FileSessionStore, FileStorage, InMemorySessionStore, InMemoryStorage,
@@ -75,7 +75,7 @@ class MemoryRejected(PluginError):
 
 
 class InMemoryStateStore:
-    """内存型状态存储（主动消息的思念值/门槛）。"""
+    """内存型状态存储（当前性格）。"""
 
     def __init__(self) -> None:
         self._states: dict[str, UserState] = {}
@@ -145,8 +145,7 @@ class ThirdChair:
                  embedder: Any = None,
                  top_k: int = 8, cosine_floor: float = 0.35,
                  local_available: bool = True,
-                 proactive_config: Any = None,
-                 reply_system: str | None = None,
+                              reply_system: str | None = None,
                  name: str = "第三把椅子",
                  aliases: tuple[str, ...] = (),
                  mention_prefix: str = "@",
@@ -243,16 +242,11 @@ class ThirdChair:
             hint_writer=self.hint_writer,
             observe_store=self.observe_store, reports=self.report_log)
         self.translator = Translator(self.client)
-        self.composer = Composer(self.client)
         self.relay_writer = RelayWriter(self.client)
-        self.gate = ProactiveGate(self.storage, self.states, self.clock,
-                                  _proactive_cfg(proactive_config),
-                                  carries=getattr(self.storage, "carries", None))
 
         # 能力入口（惰性属性，用到才建）
         self._memory_api: MemoryAPI | None = None
         self._mediation_api: MediationAPI | None = None
-        self._proactive_api: ProactiveAPI | None = None
         self._carry_api: CarryAPI | None = None
 
     # ---------- 身份 ----------
@@ -643,7 +637,7 @@ class ThirdChair:
     def set_observe(self, enabled: bool) -> bool:
         """开 / 关观察模式。
 
-        开着的时候：主动消息与隐蔽提示**照常生成、照常过审稿**，
+        开着的时候：隐蔽提示**照常生成、照常过审稿**，
         只是不真的投递——它们进「观察箱」，等人看过再放行。
         """
         store = getattr(self.storage, "observe_store", None)
@@ -692,10 +686,6 @@ class ThirdChair:
                 ch.send(h)
             except Exception:
                 pass
-        elif kind == KIND_PROACTIVE:
-            text = item.text or ""
-            basis = item.basis or ""
-            self.output.emit(text + ("\n" + basis if basis else ""))
 
     # ---------- 结构化报告（v4.11） ----------
 
@@ -955,16 +945,6 @@ class ThirdChair:
                 elapsed_ms=(time.perf_counter() - t0) * 1000,
             )
         elapsed = (time.perf_counter() - t0) * 1000
-        # 记一次「刚聊过」：主动消息要避开这个窗口。
-        # 旧版靠「思念值被打掉 0.4 倍」表达同一件事，
-        # 但那是在承认「AI 想你」；新版没有那个量。
-        try:
-            u = user or self.user
-            st = self.states.load(u)
-            self.gate.on_interaction(st, self.clock.now())
-            self.states.save(st)
-        except Exception:
-            pass
         mood = reply.mood
         pending = [
             PendingMemory(text=p.text, scope=p.scope,
@@ -987,6 +967,7 @@ class ThirdChair:
             guarded=reply.guarded, guard_reason=reply.guard_reason,
             error_code=reply.error_code, error_detail=reply.error_detail,
             cancelled=reply.cancelled,
+            crisis=reply.crisis, crisis_kind=reply.crisis_kind,
             elapsed_ms=elapsed,
         )
 
@@ -1176,12 +1157,6 @@ class ThirdChair:
         return self._mediation_api
 
     @property
-    def proactive(self) -> "ProactiveAPI":
-        if self._proactive_api is None:
-            self._proactive_api = ProactiveAPI(self)
-        return self._proactive_api
-
-    @property
     def carry(self) -> "CarryAPI":
         if self._carry_api is None:
             self._carry_api = CarryAPI(self)
@@ -1192,37 +1167,6 @@ class ThirdChair:
     def sync(self) -> dict:
         """把派生状态与真相源对齐（重建向量索引）。"""
         return self.storage.sync()
-
-    def make_scheduler(self, *, users: tuple[str, ...] = ("A", "B"),
-                       interval: int = 60):
-        """造一个主动消息调度器。
-
-        这是「AI 主动开口」的最后一公里：
-        gate 决定能不能开口，compose 决定说什么，
-        scheduler 决定什么时候开口。
-
-        调度器的产出进本对象的输出队列（`drain()` 取），
-        所以宿主可以直接把它当成「AI 主动说的话」来渲染。
-        """
-        from ..proactive.scheduler import Scheduler
-        chair = self
-
-        def _emit(msg) -> None:
-            text = msg.text if hasattr(msg, "text") else str(msg)
-            basis = getattr(msg, "basis", "") or ""
-            chair.output.emit(text + ("\n" + basis if basis else ""))
-
-        return Scheduler(gate=self.gate, composer=self.composer,
-                         states=self.states, clock=self.clock,
-                         users=tuple(users), interval=interval, emit=_emit,
-                         observe_store=self.observe_store)
-
-    def start_scheduler(self, *, users: tuple[str, ...] = ("A", "B"),
-                        interval: int = 60):
-        """启动后台调度线程。返回那个调度器（stop() 可以停它）。"""
-        sched = self.make_scheduler(users=users, interval=interval)
-        sched.start()
-        return sched
 
     def describe(self) -> dict:
         """运行时事实，供宿主渲染状态面板。
@@ -1354,6 +1298,104 @@ class MemoryAPI:
     def shared(self) -> list[MemoryItem]:
         """共享层的全部记忆（双方都知道的那些）。"""
         return list(self._chair.storage.list_scope_items("shared"))
+
+    # ---------- 前端要的三件事 ----------
+
+    def list_for_display(self, *, user: str | None = None,
+                         mode: str | None = None, limit: int = 50,
+                         offset: int = 0, kinds=None, query: str | None = None,
+                         since: str | None = None, until: str | None = None,
+                         scopes=None) -> dict:
+        """**前端要的列表视图**：结构化 JSON，带过滤与分页。
+
+        为什么不让前端直接读 MD 文件：
+            文件布局是引擎的实现细节（层、文件、行号），
+            换个存储实现前端就得重写一遍。
+            而 MD 的内容（原文）一个字都不会变——
+            这一层只做形状转换与筛选。
+        """
+        items = self.list(user=user, mode=mode)
+        return display_view(items, limit=limit, offset=offset, kinds=kinds,
+                            query=query, since=since, until=until,
+                            scopes=scopes)
+
+    def export_all(self, *, user: str | None = None,
+                   mode: str | None = None,
+                   everything: bool = False) -> dict:
+        """导出包：一切可读的东西，按层分好。
+
+        everything=False -> 只导当前用户可见的那些；
+        everything=True  -> 连对方的层一起导（**要用户明确要求**）。
+
+        导出的每一条都是**原文**——用户拿到的应该是
+        「AI 记得我什么」这句话本身，而不是向量或行号。
+        """
+        chair = self._chair
+        u = user or chair.user
+        items = self.list(user=user, mode=mode)
+        scopes = None
+        if everything:
+            scopes = {"shared", "p_A", "p_B"}
+        episodes = []
+        try:
+            for s in (scopes or {f"p_{u}", "shared"}):
+                episodes.extend(chair.storage.episodes.list_episodes(s))
+        except Exception:
+            episodes = []
+        hints = []
+        try:
+            if chair.hints is not None:
+                hints = list(chair.hints.list(f"p_{u}"))
+        except Exception:
+            hints = []
+        sessions = []
+        try:
+            sessions = list(chair.sessions.list_ids())
+        except Exception:
+            sessions = []
+        return export_bundle(items, scopes=scopes, episodes=episodes,
+                             hints=hints, sessions=sessions,
+                             extra={"user": u,
+                                    "exported_at": chair.clock.now().isoformat()
+                                    if hasattr(chair.clock, "now") else ""})
+
+    def wipe(self, *, user: str | None = None,
+             everything: bool = False) -> dict:
+        """彻底删除。
+
+        删的：记忆层（MD + 索引分片）、话题段、提示、会话日志。
+        不删的：日志（运行痕迹，有保留期；而且日志里本来就不该有记忆原文）。
+
+        everything=False -> 只删这个用户自己的私密层 + 他的话题段与提示；
+        everything=True  -> 连共享层与对方的层一起删。
+
+        返回删掉了多少——用户要一个交代。
+        """
+        chair = self._chair
+        u = user or chair.user
+        storage = chair.storage
+        targets = ["shared", "p_A", "p_B"] if everything else [f"p_{u}"]
+        report = {"user": u, "everything": bool(everything), "scopes": []}
+        for scope in targets:
+            r = wipe_scope(storage.store, storage.index, scope,
+                           episodes=storage.episodes,
+                           hints=chair.hints)
+            report["scopes"].append(r)
+        # 会话日志：按身份清。
+        try:
+            log = chair.log
+            if log is not None and getattr(log, "dir", None) is not None:
+                n = 0
+                for f in Path(log.dir).glob("%s__*.jsonl" % u):
+                    try:
+                        f.unlink()
+                        n += 1
+                    except OSError:
+                        pass
+                report["session_files"] = n
+        except Exception:
+            report["session_files"] = 0
+        return report
 
     def forget(self, content_hash: str, scope: str | None = None) -> str | None:
         """按内容哈希删除一条记忆。
@@ -1565,125 +1607,10 @@ class CarryAPI:
         return self._chair.storage.carries.withdraw(carry_id)
 
     def pending_for(self, recipient: str) -> list[Carry]:
-        """待送达给某人的转达（主动消息调度用）。"""
+        """待送达给某人的转达。"""
         return self._chair.storage.carries.list(recipient=recipient, state=PENDING)
 
 
-# ---------------- 能力：主动消息 ----------------
-
-class ProactiveAPI:
-    """门控主动消息。
-
-    「主动开口」是这个产品最容易变招摇的地方，所以这里的规矩是：
-        - 数值模型决定**能不能**开口（思念值 vs 门槛），不是模型决定；
-        - 到了门槛之后由模型写正文，但**必须带依据**；
-        - 只从共享层取材，永远不碰私密层。
-    """
-
-    def __init__(self, chair: ThirdChair) -> None:
-        self._chair = chair
-        # 「对方还活跃吗」由宿主给——要知道这件事需要跨设备状态，
-        # 那是 L1 的事。在那之前默认 True（不拦着）。
-        self.partner_active = True
-
-    def deliver(self, carry_id: str, *,
-                recipient: str | None = None) -> ProactiveMessage:
-        """把一条待送达的转达做成主动消息送给对方。
-
-        送出后标记为已送达（账本里留痕）。
-        """
-        ledger = self._chair.storage.carries
-        c = ledger.get(carry_id)
-        if c is None or c.state != "pending":
-            return ProactiveMessage(ok=False)
-        msg = self.compose(c.text, user=c.recipient, key=f"carry:{c.id}",
-                           ready_text=c.text)
-        if msg.ok:
-            ledger.update(c.id, state=DELIVERED,
-                          delivered_at=self._chair.clock.now().isoformat())
-        return msg
-
-    def compose(self, text: str, *, fact_type: str = "约定",
-                user: str | None = None, key: str = "",
-                file: str = "", ready_text: str = "") -> ProactiveMessage:
-        """基于一条共享层事实写一条主动消息。
-
-        生成之后会走一次**独立的模型审稿**，专查「把 AI 自己放进
-        这段关系里」（我想你 / 我等你好久了）、施压、替对方表态、
-        泛泛的关心。不过就退回纯客观模板（degraded=True）。
-
-        注意措辞里的「你」指的是**伴侣**，不是 AI 自己。
-        """
-        ctx = self._chair.context(user=user)
-        fact = {"text": text, "fact_type": fact_type,
-                "key": key or f"shared#{text[:16]}", "file": file or "shared"}
-        if ready_text:
-            fact["ready_text"] = ready_text
-        c = self._chair.composer.compose(fact=fact, ctx=ctx)
-        return ProactiveMessage(body=c.body, basis=c.basis, key=c.key, ok=c.ok,
-                                degraded=c.degraded)
-
-    def state(self, user: str | None = None) -> UserState:
-        return self._chair.states.load(user or self._chair.user)
-
-    def set_quiet(self, user: str | None = None,
-                  hours: int | None = None) -> UserState:
-        """进入勿扰：抬高开口门槛，但思念值不清零。"""
-        u = user or self._chair.user
-        st = self._chair.states.load(u)
-        self._chair.gate.set_quiet(st, self._chair.clock.now(), hours)
-        self._chair.states.save(st)
-        return st
-
-    def feedback(self, level: int, user: str | None = None) -> UserState:
-        """对最近一条主动消息的反馈：1 舒服 / 2 一般 / 3 烦。"""
-        u = user or self._chair.user
-        st = self._chair.states.load(u)
-        self._chair.gate.on_feedback(st, level)
-        self._chair.states.save(st)
-        return st
-
-    def should_send(self, user: str | None = None,
-                    now=None) -> tuple[bool, str]:
-        """现在该不该主动开口。返回 (该发, 原因)。"""
-        u = user or self._chair.user
-        st = self._chair.states.load(u)
-        return self._chair.gate.should_send(st, now or self._chair.clock.now(),
-                                            partner_active=self.partner_active)
-
-    def plan(self, user: str | None = None, now=None,
-             *, partner_active: bool | None = None) -> "ProactivePlan":
-        """完整的主动消息计划：能不能发 + 为什么 + 拿什么发。
-
-        这是宿主跑调度循环时该用的方法——
-        判定顺序是「先看有没有话可说，再看别的」：
-        共享层没有未发过的共同记忆，就直接不发，不管分数多高。
-        """
-        u = user or self._chair.user
-        st = self._chair.states.load(u)
-        now = now or self._chair.clock.now()
-        pa = self.partner_active if partner_active is None else partner_active
-        # 分量由候选紧迫度推导，每次判定前刷新一次。
-        self._chair.gate.accumulate(st, now)
-        self._chair.states.save(st)
-        ok, why, cand = self._chair.gate.plan(st, now, partner_active=pa)
-        return ProactivePlan(ok=ok, reason=why, candidates=cand,
-                             weight=st.pending_weight, threshold=st.threshold)
-
-    def mark_sent(self, key: str, user: str | None = None,
-                  now=None) -> None:
-        """记一条已发出的主动消息（去重 + 频率统计）。"""
-        u = user or self._chair.user
-        st = self._chair.states.load(u)
-        self._chair.gate.mark_sent(st, key, now or self._chair.clock.now())
-        self._chair.states.save(st)
-
-    def candidates(self, user: str | None = None, now=None) -> list[dict]:
-        """可以拿来触发主动消息的共享层事实。"""
-        u = user or self._chair.user
-        st = self._chair.states.load(u)
-        return self._chair.gate.collect_candidates(
-            st, now or self._chair.clock.now())
 
 
 # ---------------- 异步外观 ----------------
@@ -1738,31 +1665,6 @@ class AsyncMediationAPI:
         return await asyncio.to_thread(self._inner.list, *args, **kwargs)
 
 
-class AsyncProactiveAPI:
-    """主动消息的异步包装。"""
-
-    def __init__(self, inner: ProactiveAPI) -> None:
-        self._inner = inner
-
-    async def compose(self, *args, **kwargs):
-        return await asyncio.to_thread(self._inner.compose, *args, **kwargs)
-
-    async def state(self, *args, **kwargs):
-        return await asyncio.to_thread(self._inner.state, *args, **kwargs)
-
-    async def set_quiet(self, *args, **kwargs):
-        return await asyncio.to_thread(self._inner.set_quiet, *args, **kwargs)
-
-    async def feedback(self, *args, **kwargs):
-        return await asyncio.to_thread(self._inner.feedback, *args, **kwargs)
-
-    async def should_send(self, *args, **kwargs):
-        return await asyncio.to_thread(self._inner.should_send, *args, **kwargs)
-
-    async def candidates(self, *args, **kwargs):
-        return await asyncio.to_thread(self._inner.candidates, *args, **kwargs)
-
-
 class AsyncThirdChair:
     """异步外观。
 
@@ -1778,8 +1680,6 @@ class AsyncThirdChair:
         self._chair = chair
         self._memory: AsyncMemoryAPI | None = None
         self._mediation: AsyncMediationAPI | None = None
-        self._proactive: AsyncProactiveAPI | None = None
-
     @classmethod
     def create(cls, **kwargs) -> "AsyncThirdChair":
         return cls(ThirdChair(**kwargs))
@@ -1795,12 +1695,6 @@ class AsyncThirdChair:
         if self._mediation is None:
             self._mediation = AsyncMediationAPI(self._chair.mediation)
         return self._mediation
-
-    @property
-    def proactive(self) -> AsyncProactiveAPI:
-        if self._proactive is None:
-            self._proactive = AsyncProactiveAPI(self._chair.proactive)
-        return self._proactive
 
     async def chat(self, *args, **kwargs) -> ChatReply:
         return await asyncio.to_thread(self._chair.chat, *args, **kwargs)
@@ -1850,29 +1744,3 @@ def _split_command(text: str) -> tuple[str, str]:
             if s.lower().startswith(w):
                 return kind, s[len(w):].strip(" ：:，,、")
     return "", s
-
-
-def _proactive_cfg(custom):
-    """主动消息的数值参数，归一成门控能吃的形状。
-
-    ProactiveGate 要的是「一个带 .proactive 的对象」（整份 Config），
-    而插件层手上只有数值参数本身。直接传 ProactiveCfg 会在
-    `self.cfg.proactive` 那一行 AttributeError——
-    而且只在真的要读数值的时候才炸（/quiet 必炸，/f1 炸，/f3 不炸），
-    属于最难查的那类错。
-
-    所以这里做归一化，接受三种给法：
-        None          -> 默认数值（立项书 4.9.1 那一套）
-        ProactiveCfg  -> 包成一份只填了 proactive 段的 Config
-        完整 Config    -> 原样使用
-
-    这里刻意不读 config.toml——那是本项目的布局。
-    """
-    from ..config import Config, ProactiveCfg
-    if custom is None:
-        custom = ProactiveCfg()
-    if isinstance(custom, ProactiveCfg):
-        cfg = Config(root=Path("."))
-        cfg.proactive = custom
-        return cfg
-    return custom

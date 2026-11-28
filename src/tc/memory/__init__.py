@@ -27,7 +27,7 @@ from .scope import (
     scope_dir, with_injected, with_mode, with_user,
 )
 from .store import (
-    FACT_TYPES, PROACTIVE_TYPES, Entry, MemoryItem, MemoryStore,
+    FACT_TYPES, Entry, MemoryItem, MemoryStore,
 )
 
 # 名字 -> 所在子模块。只有依赖 numpy 的放这里。
@@ -59,7 +59,7 @@ __all__ = [
     "Hit", "Retriever",
     "ALLOWED", "allowed_scopes", "contains_private", "make_context",
     "private_scope", "scope_dir", "with_injected", "with_mode", "with_user",
-    "FACT_TYPES", "PROACTIVE_TYPES", "Entry", "MemoryItem", "MemoryStore",
+    "FACT_TYPES", "Entry", "MemoryItem", "MemoryStore",
     "BaseImpressionStore", "Evidence", "Impression", "ImpressionMatch",
     "ImpressionStore", "InMemoryImpressionStore", "compute_confidence",
     "decide_status", "decay",

@@ -7,7 +7,7 @@
 **这一层是插件的第一个用户。**
 
 终端不直接摸引擎——它只调用 `tc.plugin` 公开的那几个能力入口
-（chat / confirm / memory / mediation / proactive / describe）。
+（chat / confirm / memory / mediation / describe）。
 这样做的收益不是「架构好看」，而是：
     - 终端验证的就是插件用户拿到的东西，
       终端跑通了，插件才算跑通；
@@ -17,9 +17,11 @@
 
 from __future__ import annotations
 
+import json
 import queue
 import sys
 import threading
+from pathlib import Path
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -166,7 +168,6 @@ COMMANDS = [
     Command("/mem", "<list|scope>", "列出可见记忆 / 显示本次允许范围与召回来源"),
     Command("/forget", "<id>", "删除一条记忆"),
     Command("/moderate", "[join <短码>|submit <文本>|resume]", "调解会话"),
-    Command("/quiet", "", "进入勿扰"),
     Command("/carry", "[send <文本>]", "转达账本：看 AI 替你带过什么 / 请求带一句"),
     Command("/persona", "[<性格>]", "查看 / 切换 AI 的性格"),
     Command("/impressions", "[deny <主题词>]", "查看我对对方的印象 / 否认一条"),
@@ -186,7 +187,6 @@ COMMANDS = [
     Command("/resume", "<会话id>", "切回某个会话，继续聊"),
 
     Command("/confirm", "<yes|no>", "确认或拒绝待写入的记忆"),
-    Command("/f1|/f2|/f3", "", "对最近一条主动消息的反馈：舒服/一般/烦"),
     Command("/quit", "", "退出"),
 ]
 
@@ -437,8 +437,7 @@ class Repl:
             "/mem": self._mem,
             "/forget": self._forget,
             "/moderate": self._moderate,
-            "/quiet": self._quiet,
-            "/confirm": self._confirm,
+                "/confirm": self._confirm,
             "/carry": self._carry,
             "/persona": self._persona,
             "/impressions": self._impressions,
@@ -454,9 +453,6 @@ class Repl:
             "/sessions": self._sessions,
             "/new": self._new,
             "/resume": self._resume,
-            "/f1": lambda a: self._feedback(1),
-            "/f2": lambda a: self._feedback(2),
-            "/f3": lambda a: self._feedback(3),
             "/quit": lambda a: 0,
             "/q": lambda a: 0,
         }
@@ -500,13 +496,9 @@ class Repl:
 
     def _status(self, arg: str = "") -> int:
         chair = self.chair
-        st = chair.proactive.state(self.app.user)
         info = chair.describe()
         self._say(f"用户 {self.app.user} · 形态 {self.app.mode}")
         self._say(f"允许读取：{sorted(chair.context().allowed_scopes)}")
-        self._say(f"想说的话攒了 {st.pending_weight:.0f} 份"
-                   f"（攒到 {st.threshold:.0f} 就会开口）"
-                   f" · 勿扰至 {st.quiet_until or '无'}")
         models = []
         if info.get("remote_model"):
             models.append(f"远端 {info['remote_model']}")
@@ -551,7 +543,34 @@ class Repl:
                           f"   id={it.content_hash}")
             self._say(f"共 {len(items)} 条（只显示当前形态允许读取的层）")
             return 0
-        self._say("用法：/mem list 或 /mem scope")
+        if arg == "export":
+            # 导出 = 把自己的数据带走。
+            # 导出包里每一条都是**原文**（不是向量、不是行号）。
+            bundle = chair.memory.export_all()
+            out = Path(self.app.cfg.root) / "state" / "memory-export.json"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps(bundle, ensure_ascii=False, indent=2),
+                           encoding="utf-8")
+            counts = bundle.get("counts") or {}
+            self._say(f"已导出：{out}")
+            self._say("  " + "  ".join(f"{k}: {v} 条" for k, v in counts.items()))
+            self._say("  （记忆原文、话题段、提示、会话列表）")
+            return 0
+        if arg == "wipe":
+            # 彻底删除是不可逆的，要用户明确说一次。
+            self._say("这会删掉你的记忆、话题段、提示与会话记录，且不可撤销。")
+            self._say("确认请敲：/mem wipe yes")
+            return 1
+        if arg == "wipe yes":
+            rep = chair.memory.wipe()
+            total = sum(s.get("entries", 0) for s in rep.get("scopes", []))
+            files = sum(s.get("files", 0) for s in rep.get("scopes", []))
+            self._say(f"已删除：记忆 {total} 条（{files} 个文件）、"
+                      f"话题段 {sum(s.get('episodes', 0) for s in rep['scopes'])}、"
+                      f"提示 {sum(s.get('hints', 0) for s in rep['scopes'])}、"
+                      f"会话文件 {rep.get('session_files', 0)}")
+            return 0
+        self._say("用法：/mem list | /mem scope | /mem export | /mem wipe yes")
         return 1
 
     def _forget(self, arg: str = "") -> int:
@@ -624,20 +643,7 @@ class Repl:
             self._say(f"（这次没能给出完整翻译：{res.reason}）")
         self._say("")
 
-    # ---------- 门控与反馈 ----------
-
-    def _quiet(self, arg: str = "") -> int:
-        st = self.chair.proactive.set_quiet(self.app.user)
-        self._say(f"已进入勿扰。开口门槛升到 {st.threshold:.0f}，"
-                  f"静默期内不主动开口（到期前就算有急事也不说）")
-        return 0
-
-    def _feedback(self, level: int) -> int:
-        self.chair.proactive.feedback(level, self.app.user)
-        self._say("谢谢，已记录")
-        return 0
-
-    # ---------- 确认写入 ----------
+    # ---------- 状态与反馈 ----------
 
     def _carry(self, arg: str = "") -> int:
         """转达账本。
@@ -1331,12 +1337,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-ui", action="store_true",
                         help="关掉终端像素动效")
     parser.add_argument("--command", help="执行单条命令后退出")
-    parser.add_argument("--daemon", action="store_true",
-                        help="启动后台调度线程（AI 会主动开口、转达会自动送达）")
-    parser.add_argument("--once", action="store_true",
-                        help="跑一轮调度就退出（看这一轮会发什么）")
-    parser.add_argument("--tick", type=int, default=60,
-                        help="调度周期（秒），默认 60")
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve() if args.root else Path.cwd()
@@ -1349,41 +1349,13 @@ def main(argv: list[str] | None = None) -> int:
         app.cfg.ui.enabled = False
     repl = Repl(app)
 
-    if args.once:
-        # 跑一轮调度，把这一轮会发出去的东西打印出来。
-        # 用来验证「该发的时候到底发不发」——不启动长驻线程。
-        sched = app.chair.make_scheduler(interval=args.tick)
-        now = app.clock.now()
-        for user in ("A", "B"):
-            st = app.chair.states.load(user)
-            app.chair.gate.accumulate(st, now)
-            app.chair.states.save(st)
-            ok, why, cands = app.chair.gate.plan(st, now)
-            print(f"[{user}] {'会发' if ok else '不发'}：{why}"
-                  + (f"  候选 {len(cands)} 条" if cands else ""))
-            for c in cands[:3]:
-                print(f"      - [{c.get('fact_type')}] {c.get('text','')[:50]}")
-        for msg in sched.tick(now):
-            print(f"[{msg.user}] {msg.text}")
-        app.close()
-        return 0
-
-    if args.daemon:
-        sched = app.chair.start_scheduler(interval=args.tick)
-        print(f"调度线程已启动（周期 {args.tick} 秒）。"
-              f"AI 会在合适的时候主动开口。")
-
     if args.command:
         code = repl.dispatch(args.command)
-        if args.daemon:
-            sched.stop()
         app.close()
         return code
     try:
         return repl.run()
     finally:
-        if args.daemon:
-            sched.stop()
         app.close()
 
 

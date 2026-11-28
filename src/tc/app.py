@@ -3,7 +3,7 @@
 
 **这一层不再自己装配引擎。**
 
-以前 App 在这里 new 出 Client / Orchestrator / Critic / ProactiveGate ……
+以前 App 在这里 new 出 Client / Orchestrator / Critic ……
 插件层又 new 了一遍同样的东西。两条并行的装配路径意味着：
     - 装配层的修复可能只落到一边；
     - 终端验证的是引擎，插件用户验证的是另一套接线；
@@ -35,7 +35,7 @@ from .llm.providers.base import MockTarget, OllamaTarget, OpenAICompatibleTarget
 from .memory.scope import make_context
 from .plugin import ThirdChair
 from .plugin.storage import FileSessionStore, FileStorage
-from .proactive.gate import StateStore
+from .core.userstate import StateStore
 from .util.clock import SystemClock
 
 
@@ -118,10 +118,7 @@ class App:
         self.critic = self.chair.critic
         self.decider = self.chair.decider
         self.orchestrator = self.chair.orchestrator
-        self.composer = self.chair.composer
         self.translator = self.chair.translator
-        self.gate = self.chair.gate
-        self.proactive = self.chair.gate
         self.states = self.chair.states
         self.sessions = self.chair.sessions
 

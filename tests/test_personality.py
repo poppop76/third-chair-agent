@@ -29,7 +29,7 @@ from tc.personality import (                           # noqa: E402
     ALIASES, ALL, BY_KEY, DEFAULT, get, with_persona,
 )
 from tc.plugin import ThirdChair                       # noqa: E402
-from tc.proactive.gate import UserState                # noqa: E402
+from tc.core.userstate import UserState              # noqa: E402
 
 
 # ---------------- 观测用的假目标 ----------------
@@ -276,33 +276,6 @@ class TestPersonaState(unittest.TestCase):
     def test_from_json_reads_persona(self):
         st = UserState.from_json({"user": "A", "persona": "energetic"})
         self.assertEqual(st.persona, "energetic")
-
-    def test_from_json_legacy_without_persona(self):
-        """老状态文件没有 persona 字段——要退回 default，不能崩。"""
-        st = UserState.from_json({"user": "A", "missing_value": 12.0})
-        self.assertEqual(st.persona, "default")
-
-    def test_from_json_legacy_picks_pending_weight(self):
-        st = UserState.from_json({"user": "A", "missing_value": 12.0})
-        self.assertEqual(st.pending_weight, 12.0)
-
-    def test_persona_mult(self):
-        """性格影响主动消息的活跃度。"""
-        from tc.proactive.gate import ProactiveGate
-        self.assertAlmostEqual(
-            ProactiveGate._persona_mult(UserState(user="A", persona="cold")), 0.6,
-            places=3)
-        self.assertAlmostEqual(
-            ProactiveGate._persona_mult(UserState(user="A", persona="gentle")), 1.2,
-            places=3)
-
-    def test_persona_mult_unknown_is_one(self):
-        from tc.proactive.gate import ProactiveGate
-        st = UserState(user="A", persona="??")
-        self.assertEqual(ProactiveGate._persona_mult(st), 1.0)
-
-
-# ---------------- 插件层 ----------------
 
 class TestPluginPersona(unittest.TestCase):
 

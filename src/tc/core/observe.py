@@ -3,8 +3,7 @@
 
 这是什么：
     这个产品有几类**会自己跑出去**的动作——
-        - 主动消息（AI 主动找用户说话）
-        - 隐蔽提示（写给对方那边 AI 的那一句）
+               - 隐蔽提示（写给对方那边 AI 的那一句）
         - 转达（明着送到对方眼前）
     它们全都过得了机器闸门（审稿、隐私、门控），
     但**机器判断不了「现在这样合不合适」**：
@@ -37,7 +36,6 @@ from pathlib import Path
 from typing import Any
 
 # ---------- 观察项的类型 ----------
-KIND_PROACTIVE = "proactive"   # 主动消息
 KIND_HINT = "hint"             # 隐蔽提示
 KIND_RELAY = "relay"           # 转达
 

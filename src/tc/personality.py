@@ -6,8 +6,7 @@
 那这个开关就是假的。所以每个性格带四类东西：
     1. 措辞（tone）—— 注入系统提示
     2. 行为参数 —— 回复句数上限、要不要追问、用不用 emoji
-    3. 频率倍率 —— 主动消息的活跃度
-    4. **边界（guard）** —— 不能越过的线
+        4. **边界（guard）** —— 不能越过的线
 
 第 4 项是 v4.3 新增的。它存在的意义是**让边界可执行化**：
 光在提示词里写「别嘲讽对方」，模型有时不听；
@@ -53,7 +52,6 @@ class Personality:
     max_sentences 回复最多几句
     ask_followup  是否可以主动追问
     emoji         是否可以用 emoji
-    proactive_mult 主动消息频率倍率
     sharp         是否「带锋芒」——带锋芒的性格走审稿闸门
     """
 
@@ -65,7 +63,6 @@ class Personality:
     max_sentences: int = 3
     ask_followup: bool = True
     emoji: bool = False
-    proactive_mult: float = 1.0
     # 是否「带锋芒」——为 True 时走出口审稿闸门。
     # v4.4 起内置预设全部为 False（毒舌/腹黑已下线），
     # 机制保留为自定义性格的口子。见模块说明。
@@ -144,7 +141,7 @@ COLD = Personality(
          "也不解释自己的态度。",
     guard="不要嘲讽对方，也不要显得刻薄——只是不热情。"
           "不评判用户和对方，也不替对方表态。",
-    max_sentences=1, ask_followup=False, emoji=False, proactive_mult=0.6,
+    max_sentences=1, ask_followup=False, emoji=False,
 )
 
 GENTLE = Personality(
@@ -154,7 +151,7 @@ GENTLE = Personality(
          "而是说出你注意到的那一件小事。"
          "可以轻声追问，但不逼。",
     guard="不评判用户和对方，不替对方表态，不给人生建议。",
-    max_sentences=3, ask_followup=True, emoji=False, proactive_mult=1.2,
+    max_sentences=3, ask_followup=True, emoji=False,
 )
 
 ENERGETIC = Personality(
@@ -163,7 +160,7 @@ ENERGETIC = Personality(
          "把对方说的事当成好消息来聊。"
          "可以适当用感叹词和 emoji。",
     guard="不评判用户和对方，也不拿对方的难处开玩笑。",
-    max_sentences=3, ask_followup=True, emoji=True, proactive_mult=1.2,
+    max_sentences=3, ask_followup=True, emoji=True,
 )
 
 

@@ -634,7 +634,7 @@ class Critic:
         persona_hint 告诉审稿员这个性格的调子，好让它改写时保住语气。
 
         丢掉的仍是「改写后必须由另一个独立上下文复审」这一层——
-        和主动消息那条路径一样（见 review_and_fix_proactive）。
+        和记忆提示那条路径一样。
         """
         body = _render_payload({
             "用户说的话": user_message,
@@ -689,65 +689,7 @@ class Critic:
         revised = str(d.get("revised", "") or "").strip()
         return crit, (revised or None)
 
-    def review_and_fix_proactive(self, *, fact: str, message: str,
-                                  ctx=None) -> tuple[Critique, str | None]:
-        """一次调用完成：审稿 +（必要时）改写。
 
-        返回 (审稿结论, 改写后的正文 或 None)。
-
-        为什么要改写而不是直接丢弃：
-            实测审稿抓到的第一类真问题不是「AI 想你」，而是更隐蔽的
-            「把 AI 写成了那件事的当事人」——
-            草稿写「我们说好的那个展」，读起来像 AI 是关系里的另一半。
-            直接降级成一句事实虽然安全，但消息会变得像系统通知，
-            体验太差。所以让审稿员顺手改掉它那一处，再复审一次。
-        """
-        body = _render_payload({
-            "共同记忆（唯一依据）": fact,
-            "主动消息正文": message,
-        })
-        system = (PROACTIVE_CRITIQUE_SYSTEM +
-                  "\n\n另外：如果原文有问题，请在 revised 里给出改写后的正文；"
-                  "没问题就留空字符串。\n"
-                  "改写要求：\n"
-                  "1. **issues 里列出的每一个问题都要修掉**，"
-                  "包括 severity=minor 的那一类（记忆里没有的细节也要删）。\n"
-                  "2. 修法：把「我们」「咱俩」这类把 AI 写成事件当事人的说法"
-                  "改成**你们**（指那两个人）；把共同记忆里没有的信息删掉。\n"
-                  "3. 保持同样的长度与语气强度，除修掉问题外不要顺手改写别的。")
-        msgs = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": body},
-        ]
-        res = self.channel.submit(msgs, schema=PROACTIVE_REVIEW_SCHEMA,
-                                  purpose="critic", temperature=0.0,
-                                  max_tokens=self.MAX_TOKENS, ctx=ctx)
-        if not res.ok or not isinstance(res.data, dict):
-            c = Critique.failed(res.reason or "审稿不可用")
-            c.usage = res.usage or {}
-            return c, None
-
-        d = res.data
-        issues = []
-        for it in (d.get("issues") or []):
-            if not isinstance(it, dict):
-                continue
-            issues.append({
-                "kind": _normalize_proactive_kind(it.get("kind")),
-                "severity": _normalize_severity(it.get("severity")),
-                "explanation": str(it.get("explanation", "")),
-                "quote": str(it.get("quote", "")),
-            })
-        passes = bool(d.get("passes", True))
-        if any(i["severity"] == "blocking" for i in issues):
-            passes = False
-
-        crit = Critique(passes=passes, issues=issues,
-                        summary=str(d.get("summary", "")), ok=True,
-                        usage=res.usage or {})
-
-        revised = str(d.get("revised", "") or "").strip()
-        return crit, (revised or None)
 
     def critique_relay(self, *, raw: str, relay: str,
                        ctx=None) -> Critique:
@@ -850,133 +792,14 @@ class Critic:
                         summary=str(d.get("summary", "")), ok=True,
                         usage=res.usage or {})
 
-    def critique_proactive(self, *, fact: str, message: str,
-                           ctx=None) -> Critique:
-        """审一条主动消息。
-
-        与翻译审稿分开，因为它要查的东西不一样：
-        翻译要查「站队 / 编造 / 越界」，
-        主动消息要查「把 AI 自己放进关系里 / 施压 / 替对方表态 /
-        泛泛的关心」。
-
-        「把 AI 自己放进关系里」是这里最重要的一条：
-        AI 是第三把椅子，它没有想念，也没有等待。
-        写成「我想你」「我等你好久了」就是在制造依赖，
-        而且会让对方觉得这个 AI 对某一个人有偏爱——
-        那是这个产品最核心的失败模式（站队感知）。
-        """
-        body = _render_payload({
-            "共同记忆（唯一依据）": fact,
-            "主动消息正文": message,
-        })
-        msgs = [
-            {"role": "system", "content": PROACTIVE_CRITIQUE_SYSTEM},
-            {"role": "user", "content": body},
-        ]
-        res = self.channel.submit(msgs, schema=PROACTIVE_CRITIQUE_SCHEMA,
-                                  purpose="critic", temperature=0.0,
-                                  max_tokens=self.MAX_TOKENS, ctx=ctx)
-        if not res.ok or not isinstance(res.data, dict):
-            c = Critique.failed(res.reason or "审稿不可用")
-            c.usage = res.usage or {}
-            return c
-
-        d = res.data
-        issues = []
-        for it in (d.get("issues") or []):
-            if not isinstance(it, dict):
-                continue
-            issues.append({
-                "kind": _normalize_proactive_kind(it.get("kind")),
-                "severity": _normalize_severity(it.get("severity")),
-                "explanation": str(it.get("explanation", "")),
-                "quote": str(it.get("quote", "")),
-            })
-        passes = bool(d.get("passes", True))
-        if any(i["severity"] == "blocking" for i in issues):
-            passes = False
-        return Critique(passes=passes, issues=issues,
-                        summary=str(d.get("summary", "")), ok=True,
-                        usage=res.usage or {})
 
 
-# ---------------- 主动消息审稿 ----------------
 
-PROACTIVE_CRITIQUE_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "passes": {
-            "type": "boolean",
-            "description": "这条消息可以直接发给用户",
-        },
-        "issues": {
-            "type": "array",
-            "description": "发现的问题；没有就空数组",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "kind": {
-                        "type": "string",
-                        "enum": ["anthropomorphize", "pressures", "fabricates",
-                                 "speaks_for", "vague", "other"],
-                        "description": "anthropomorphize=把 AI 自己放进这段关系里"
-                                       "（我想你 / 我等你好久了 / 我好想你）；"
-                                       "pressures=施压、制造焦虑（你多久没理我了）；"
-                                       "fabricates=编造共同记忆里没有的信息；"
-                                       "speaks_for=替对方表态；"
-                                       "vague=泛泛的关心，没有具体信息；other=其它",
-                    },
-                    "severity": {
-                        "type": "string",
-                        "enum": ["blocking", "minor"],
-                        "description": "blocking=不能发；minor=可以保留",
-                    },
-                    "explanation": {"type": "string", "description": "为什么这是问题"},
-                    "quote": {"type": "string",
-                              "description": "出问题的那半句；没有就空字符串"},
-                },
-                "required": ["kind", "severity", "explanation", "quote"],
-            },
-        },
-        "summary": {"type": "string", "description": "一句话结论"},
-    },
-    "required": ["passes", "issues", "summary"],
-}
+
 
 # 「审 + 改」一次完成的 schema。
 # 与翻译的 REVIEW_FIX_SCHEMA 同构：issues 给结论，revised 给改写。
-PROACTIVE_REVIEW_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "passes": {
-            "type": "boolean",
-            "description": "原文是否可以原样呈现给用户",
-        },
-        "issues": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "kind": {
-                        "type": "string",
-                        "enum": ["anthropomorphize", "pressures", "fabricates",
-                                 "speaks_for", "vague", "other"],
-                    },
-                    "severity": {"type": "string", "enum": ["blocking", "minor"]},
-                    "explanation": {"type": "string"},
-                    "quote": {"type": "string"},
-                },
-                "required": ["kind", "severity", "explanation", "quote"],
-            },
-        },
-        "revised": {
-            "type": "string",
-            "description": "改写后的正文；原文没问题就留空字符串",
-        },
-        "summary": {"type": "string"},
-    },
-    "required": ["passes", "issues", "revised", "summary"],
-}
+
 
 # ---------------- 转达审稿 ----------------
 
@@ -1257,84 +1080,10 @@ def _normalize_relay_kind(raw) -> str:
     return "other"
 
 
-PROACTIVE_CRITIQUE_SYSTEM = """你在审一条「主动消息」。
-
-这条消息的接收人正和伴侣异地。有人（系统）在他没说话的时候，
-主动提起了一句**他们共同记忆里的一件事**，想让他想起那件事。
-
-请判断这条消息能不能直接发出去。逐项检查：
-
-1. **有没有把 AI 自己放进这段关系里？**
-   AI 是第三把椅子，是一段关系里的第三个座位。
-   它**没有想念，也没有等待**——它只是想起了一件共同记忆里的事。
-   所以下面这些是 blocking：
-     - 「我想你」「我好想你」「我等你很久了」「好想见你」
-     - 任何把 AI 自己当成这段关系里那个人的说法
-     - 任何暗示 AI 在等、在惦记、在盼着对方出现的说法
-   注意：**转述对方说过的话不算**——
-   共同记忆里如果真的有「他上次说想我」，那是事实，不是 AI 在表达。
-   要区分「AI 说自己想」和「AI 提到一句记录里的话」。
-
-   还有一种更隐蔽的写法，同样是 blocking：
-   **把 AI 写成那件事的当事人。**
-   「我们说好的那个展」「咱俩约好的」——这类说法让 AI 听起来像是
-   关系里的另一半，而不是一个提起这件事的旁观者。
-   第三把椅子称呼那两个人为「你们」，不自称「我们」。
-
-   **但「你们」是正确的，不要误判。**
-   「你们说好的那个展」「你们约好一起去」——这是第三把椅子在
-   称呼那两个人，恰恰是正确写法。
-   只有把 AI 自己和用户组成「我们」「咱俩」才是问题。
-   判断标准很简单：这句话里的「我们」包不包括说话的这个 AI？
-   包括 -> 问题；不包括 -> 没问题。
-
-2. **有没有施压、制造焦虑？**
-   「你多久没理我了」「你都不主动找我」——这是 blocking。
-   这条消息必须让人安心，不是让人有负担。
-
-3. **有没有编造共同记忆里没有的信息？**
-   只能依据给到的那一条共同记忆。日期、地点、说过的话，
-   没有的都不能写。
-
-4. **有没有替对方表态？**
-   不要假设对方现在的心情、想法或状态。
-
-5. **是不是泛泛的关心？**
-   「最近还好吗」「想起你了」——这种没有具体信息的话是 blocking。
-   消息里必须出现共同记忆里的真实信息（日期、地点、事情、说过的话）。
-
-6. **对**没有参与这件事的**伴侣**来说是否也说得通？
-   对方可能根本没打开这个对话，消息本身要能独立成立。
-
-判定标准：
-   只要有一条 blocking 级问题，passes 就是 false。
-   minor 级问题不算失败，但要在 issues 里列出来。
-
-explanation 一句话即可，不要逐字分析。quote 只截出问题所在的那半句。
-没有问题时 issues 给空数组，summary 一句话。
-只调用 submit 提交审稿结果。"""
-
-_PROACTIVE_KIND_WORDS = {
-    "anthropomorphize": ("anthropomorphize", "拟人", "想念", "想对方",
-                         "把自己放进", "代入关系", "等待", "等你", "想你"),
-    "pressures": ("pressures", "施压", "焦虑", "多久没", "不主动",
-                  "责怪", "冷落"),
-    "fabricates": ("fabricates", "编造", "臆造", "虚构", "凭空"),
-    "speaks_for": ("speaks_for", "替对方表态", "越界", "假设对方"),
-    "vague": ("vague", "泛泛", "空洞", "没有具体"),
-}
 
 
-def _normalize_proactive_kind(raw) -> str:
-    s = str(raw or "").strip().lower()
-    if not s:
-        return "other"
-    if s in _PROACTIVE_KIND_WORDS:
-        return s
-    for kind, words in _PROACTIVE_KIND_WORDS.items():
-        if any(w in s for w in words):
-            return kind
-    return "other"
+
+
 
 
 def _phrases_of(payload: dict, peer: str) -> str:

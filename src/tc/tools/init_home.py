@@ -52,19 +52,6 @@ type_prior = 0.15
 max_entries_per_scope = 3000
 consolidate_ratio = 0.8
 
-[proactive]
-tick_seconds = 60
-base_rate_per_min = 0.5
-initial_threshold = 30
-min_threshold = 20
-max_threshold = 100
-quiet_threshold_delta = 25
-idle_decay_per_day = 5
-topic_pressure = 8
-interaction_damp = 0.4
-min_interval_hours = 6
-partner_inactive_days = 14
-
 [budget]
 daily_remote_calls = 50
 monthly_usd = 20

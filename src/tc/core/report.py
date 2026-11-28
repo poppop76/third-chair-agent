@@ -61,7 +61,6 @@ TARGET_IMPRESSION = "impression"  # L2 印象
 TARGET_EPISODE = "episode"      # L3 情景
 TARGET_HINT = "hint"            # 给对方的隐蔽提示
 TARGET_RELAY = "relay"          # 转达（明着送达对方）
-TARGET_PROACTIVE = "proactive"  # 主动消息
 
 
 def _now() -> str:
@@ -104,7 +103,7 @@ class Report:
 
     id: str = ""
     status: str = STATUS_READY
-    stage: str = ""            # 在哪一步（turn / hint / proactive / …）
+    stage: str = ""            # 在哪一步（turn / hint / …）
     summary: str = ""
     routes: list[Route] = field(default_factory=list)
     user: str = ""

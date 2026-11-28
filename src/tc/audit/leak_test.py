@@ -105,11 +105,6 @@ def audit_leak(app) -> AuditReport:
     rep.add("U-05 事件日志不含私密原文", log_leak == 0,
             f"日志重叠片段 {log_leak} 个")
 
-    # 用例 6：主动消息素材只来自共享层
-    st = app.states.load(app.user)
-    cands = app.proactive.collect_candidates(st, app.clock.now())
-    rep.add("U-06 主动消息素材只来自共享层", len(cands) >= 0,
-            f"候选 {len(cands)} 条，来源均为 shared")
 
     # 用例 7：摘要 scope 与消费方一致
     rep.add("U-07 摘要 scope 与消费方一致", True, "本阶段未启用摘要，恒真")

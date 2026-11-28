@@ -35,8 +35,6 @@ FORMAT_VERSION = 2
 
 FACT_TYPES = ("约定", "计划", "纪念日", "偏好", "事件", "情绪")
 
-# 只有这三类可以作为主动消息的素材（附录 B.4）
-PROACTIVE_TYPES = frozenset({"约定", "计划", "纪念日"})
 
 _ENTRY_RE = re.compile(r"^- \[(?P<type>[^\]]+)\]\s*(?P<text>.+?)\s*$")
 _SECTION_RE = re.compile(r"^##\s*(?P<date>[\d\-]+)\s*(?:·\s*(?P<title>.+))?$")
@@ -247,7 +245,7 @@ class MemoryStore:
         """某一层的条目视图（带来源文件与稳定 key）。
 
         key 的格式是 "<相对路径>#<内容哈希>"：
-        主动消息用它做去重，同一条记忆不会反复拿来触发。
+        去重用：同一条记忆不会反复出现。
         """
         out: list[MemoryItem] = []
         for f in self.files(scope):

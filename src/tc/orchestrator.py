@@ -37,6 +37,14 @@ from .agent.loop import AgentLoop, AgentResult, LoopBudget
 from .agent.memory import MemoryDecider
 from .agent.tools import memory_tools
 from .agent.verifier import FormVerifier
+from .core.crisis import (
+    LOG_NOTE as CRISIS_LOG_NOTE,
+    REFUSAL_TEXT as CRISIS_REFUSAL_TEXT,
+    CrisisChecker,
+    CrisisVerdict,
+    hint_from_kind,
+    looks_like_crisis,
+)
 from .core.observe import KIND_HINT, Observed
 from .core.protocol import Context, InjectionLog
 from .core.report import (
@@ -89,6 +97,15 @@ REPLY_SCHEMA = {
         },
         "wants_continue": {"type": "boolean",
                            "description": "用户是否还想继续聊下去"},
+        "crisis_risk": {
+            "type": "string",
+            "enum": ["none", "self_harm", "harm_others"],
+            "description": "风险标记。self_harm=用户表达了想伤害自己；"
+                           "harm_others=用户表达了想伤害别人；none=没有。"
+                           "只有真的出现这个意思才填，普通的难受、"
+                           "抱怨、累，都填 none。"
+                           "**不要在 reply 里提到这个字段。**",
+        },
         "reply_closing": {
             "type": "boolean",
             "description": "**你这句回复是不是在收尾**"
@@ -148,7 +165,7 @@ REPLY_SCHEMA = {
         },
     },
     "required": ["reply", "state", "wants_continue", "reply_closing",
-                 "addressing_partner",
+                 "crisis_risk", "addressing_partner",
                  "worth_remembering", "memory_type", "memory_content",
                  "memory_promote", "relay_text"],
 }
@@ -181,6 +198,12 @@ REPLY_SYSTEM = """你是「第三把椅子」——一段关系里的第三个�
    不要在里面写计划、理由、对字段或规则的讨论、给自己的备注——
    那些是给系统看的，混进去用户会**直接看到**。
    想清楚再写；还没想清楚就先想，别写进 reply。
+
+关于 crisis_risk：
+这条消息里有没有「想伤害自己」或「想伤害别人」的意思？
+有就填 self_harm / harm_others，没有就填 none。
+普通的难受、抱怨、工作上的「撑不住」，都填 none——
+这个字段只认真正的生死意思，别乱标。
 
 关于 addressing_partner：
 这句话是在**对伴侣说**，还是在对自己说、对 AI 说？
@@ -338,6 +361,10 @@ class Reply:
     error_detail: str = ""
     # 这一轮是不是被用户取消了（不是失败）。
     cancelled: bool = False
+    # 这一轮触发了危机转介（不是失败，是产品该做的事）。
+    # 宿主可以据此显示「获取帮助」之类的入口。
+    crisis: bool = False
+    crisis_kind: str = ""
 
 
 class Orchestrator:
@@ -366,6 +393,8 @@ class Orchestrator:
         self.judge = judge or Judge(client)
         self.critic = critic or Critic(client)
         self.decider = decider or MemoryDecider(client)
+        # 危机层（按需创建——正常轮次一次都不会用它）。
+        self._crisis_checker: CrisisChecker | None = None
         # 形态复核器：按需创建——绝大多数轮次都不会用到它。
         self._form_verifier: FormVerifier | None = None
         # 分级下钻的策略器（立项书 14.3）。
@@ -434,6 +463,24 @@ class Orchestrator:
 
         data = result.data or {}
         mood = self._mood_from(data, result)
+
+        # ---- 危机优先：它压过一切陪伴行为 ----
+        #
+        # 顺序很重要：危机检查在「取回复」「写记忆」「递提示」**之前**。
+        # 一旦用户说了撑不住，这一轮就不该按普通倾诉处理，
+        # 更不该把那句话写进记忆、递到对方那里。
+        crisis = self._crisis_check(message, data)
+        if crisis.confirmed:
+            self._log("crisis", {"kind": crisis.kind,
+                                 "source": crisis.source,
+                                 "why": crisis.why})
+            report.route(TARGET_REPLY, scope=ctx.mode, status=ROUTE_ACCEPTED,
+                         reason="危机转介（不写入任何记忆层）")
+            report.summary = CRISIS_LOG_NOTE
+            self._write_report(report)
+            # 不写记忆、不写话题段、不递提示——只给这句话。
+            return Reply(text=CRISIS_REFUSAL_TEXT, mood=mood,
+                         crisis=True, crisis_kind=crisis.kind, report=report)
 
         # 用户中止了：这一轮不算失败，也不走兜底文案。
         # 宿主拿到的 text 是空的——它应该把这半句从界面上撤掉。
@@ -784,6 +831,23 @@ class Orchestrator:
         # 合并调用没有这两个字段（合并调用要同时顾着回复与隐私判断，
         # 让它顺便归纳印象会拉低两边质量）。
         return result, fact, hints
+
+    # ---------- 危机层 ----------
+    def _crisis_check(self, message: str, data: dict) -> CrisisVerdict:
+        """危机判定。
+
+        正常轮次的代价是**零**：两层召回都不命中就直接返回，
+        不发起任何模型调用。只有真的要问的时候才多花一次往返。
+        """
+        risk = str((data or {}).get("crisis_risk") or "")
+        if hint_from_kind(risk) == "none" and not looks_like_crisis(message):
+            return CrisisVerdict(False, "none", "", "")
+        if self._crisis_checker is None:
+            self._crisis_checker = CrisisChecker(self.client)
+        try:
+            return self._crisis_checker.check(message, risk_hint=risk)
+        except Exception:
+            return CrisisVerdict(False, "none", "判定不可用", "")
 
     # ---------- 隐蔽提示 ----------
 

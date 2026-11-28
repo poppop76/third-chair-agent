@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """第三把椅子 · 可嵌入插件层。
 
-把整个产品（陪伴对话、冲突翻译、分层记忆、门控主动消息、模型审稿）
+把整个产品（陪伴对话、冲突翻译、分层记忆、模型审稿）
 做成一个**能塞进任何宿主项目**的库。
 
 三十秒上手：
@@ -35,14 +35,14 @@ from __future__ import annotations
 
 from .facade import (
     AsyncThirdChair, InMemoryStateStore, MemoryAPI, MediationAPI, MemoryRejected,
-    PluginError, ProactiveAPI, ThirdChair,
+    PluginError, ThirdChair,
 )
 from ..mediation.session import MediationProtocolError
 from .mention import Mention, MentionSpec
 from .provider import Provider, ProviderError, ollama, openai_compatible
 from .results import (
-    ChatReply, CommandResult, CritiqueResult, PendingMemory, ProactiveMessage,
-    ProactivePlan, SessionInfo, TranslationResult,
+    ChatReply, CommandResult, CritiqueResult, PendingMemory,
+    SessionInfo, TranslationResult,
 )
 from .storage import (
     FileSessionStore, FileStorage, InMemorySessionStore, InMemoryStorage,
@@ -58,10 +58,10 @@ __all__ = [
     "Storage", "FileStorage", "InMemoryStorage",
     "SessionStore", "FileSessionStore", "InMemorySessionStore",
     # 能力
-    "MemoryAPI", "MediationAPI", "ProactiveAPI", "InMemoryStateStore",
+    "MemoryAPI", "MediationAPI", "InMemoryStateStore",
     # 返回类型
     "ChatReply", "TranslationResult", "CritiqueResult", "SessionInfo",
-    "ProactiveMessage", "ProactivePlan", "PendingMemory", "CommandResult",
+    "PendingMemory", "CommandResult",
     # 唤起
     "Mention", "MentionSpec",
     # 错误

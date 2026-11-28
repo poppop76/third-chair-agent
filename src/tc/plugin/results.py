@@ -60,6 +60,10 @@ class ChatReply:
     error_detail: str = ""
     # 这一轮被用户取消了（不是失败，text 是空的）。
     cancelled: bool = False
+    # 这一轮触发了危机转介。
+    # 宿主可以据此显示「获取帮助」之类的入口。
+    crisis: bool = False
+    crisis_kind: str = ""
 
 
 @dataclass
@@ -118,17 +122,6 @@ class SessionInfo:
 
 
 @dataclass
-class ProactiveMessage:
-    """一条主动消息。"""
-
-    body: str = ""
-    basis: str = ""      # 触发依据（每条主动消息都必须带）
-    key: str = ""
-    ok: bool = False
-    degraded: bool = False   # 正文被审稿拦下，已退回纯客观模板
-
-
-@dataclass
 class CarryRecord:
     """一条转达的结果。
 
@@ -164,17 +157,4 @@ class CommandResult:
     data: Any = None
     addressed: bool = True
 
-
-@dataclass
-class ProactivePlan:
-    """一次主动消息的完整计划。
-
-    ok=False 时 reason 说明为什么不说；candidates 始终给出，
-    方便宿主展示「本来能说什么」。
-    """
-
-    ok: bool = False
-    reason: str = ""
-    candidates: list[dict] = field(default_factory=list)
-    weight: float = 0.0     # 待说出的分量（0–100）
-    threshold: float = 30.0
+

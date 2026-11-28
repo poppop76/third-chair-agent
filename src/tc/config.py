@@ -86,28 +86,6 @@ class MemoryCfg:
 
 
 @dataclass
-class ProactiveCfg:
-    """门控主动消息的数值参数。
-
-    注意这里**没有**「思念值」这类以沉默为动机的量——
-    分量只由「具体有什么事」决定，见 proactive/gate.py 的模块注释。
-    """
-
-    tick_seconds: int = 60
-    initial_threshold: float = 30.0
-    min_threshold: float = 20.0
-    max_threshold: float = 100.0
-    quiet_threshold_delta: float = 25.0
-    quiet_hours: int = 24             # 勿扰至少静默多久
-    idle_decay_per_day: float = 5.0   # 久未互动 -> 门槛降低
-    min_interval_hours: float = 6.0
-    max_per_day: int = 2              # 每天最多几条
-    max_per_week: int = 2             # 每周最多几条（立项书 3.5：每周 1–2 次）
-    chat_cooldown_minutes: int = 30   # 刚聊过就别凑上去
-    partner_inactive_days: int = 14
-
-
-@dataclass
 class BudgetCfg:
     # 一天允许多少次**远端调用**。
     # 一轮对话约 2–4 次（生成回复 + 提取记忆 + 形态复核 + 审稿），
@@ -155,7 +133,6 @@ class Config:
     remote: RemoteCfg = field(default_factory=RemoteCfg)
     embedder: EmbedderCfg = field(default_factory=EmbedderCfg)
     memory: MemoryCfg = field(default_factory=MemoryCfg)
-    proactive: ProactiveCfg = field(default_factory=ProactiveCfg)
     budget: BudgetCfg = field(default_factory=BudgetCfg)
     logging: LoggingCfg = field(default_factory=LoggingCfg)
     paths: PathsCfg = field(default_factory=PathsCfg)
@@ -185,7 +162,6 @@ def load_config(root: Path | None = None, path: Path | None = None) -> Config:
     cfg.remote = _section(RemoteCfg, data.get("llm_remote"))
     cfg.embedder = _section(EmbedderCfg, data.get("embedder"))
     cfg.memory = _section(MemoryCfg, data.get("memory"))
-    cfg.proactive = _section(ProactiveCfg, data.get("proactive"))
     cfg.budget = _section(BudgetCfg, data.get("budget"))
     cfg.logging = _section(LoggingCfg, data.get("logging"))
     cfg.paths = _section(PathsCfg, data.get("paths"))

@@ -309,10 +309,6 @@ class TestAsync(unittest.TestCase):
             await achair.mediation.submit(s.session_id, "B", "另一句")
             res = await achair.mediation.translate(s.session_id)
             self.assertFalse(res.degraded, res.reason)
-            st = await achair.proactive.state("A")
-            self.assertEqual(st.user, "A")
-            msg = await achair.proactive.compose("10 月 25 号一起去看展")
-            self.assertTrue(msg.ok)
 
         asyncio.run(main())
         asyncio.run(achair.close())
@@ -328,56 +324,13 @@ class TestAsync(unittest.TestCase):
         chair.close()
 
 
-class TestProactiveAPI(unittest.TestCase):
-    """门控主动消息。
-
-    之前这一组是空的，于是「门控拿到错的配置形状」只有终端实测抓得到：
-    /quiet 必炸、/f1 炸、/f3 不炸——因为只有前两者会去读数值参数。
-    """
-
-    def setUp(self):
-        self.chair = ThirdChair(target=MockTarget("mock", is_local=True),
-                                storage=InMemoryStorage())
-
-    def tearDown(self):
-        self.chair.close()
-
-    def test_set_quiet_raises_threshold(self):
-        before = self.chair.proactive.state("A")
-        base_threshold = before.threshold
-        self.chair.proactive.set_quiet("A")
-        after = self.chair.proactive.state("A")
-        self.assertGreater(after.threshold, base_threshold)
-        self.assertTrue(after.quiet_until)
-
-    def test_feedback_is_recorded(self):
-        self.chair.proactive.feedback(1, "A")
-        self.chair.proactive.feedback(3, "A")
-        fb = self.chair.proactive.state("A").feedback
-        self.assertEqual(fb["comfortable"], 1)
-        self.assertEqual(fb["annoyed"], 1)
-
-    def test_should_send_respects_threshold_and_quiet(self):
-        ok, why = self.chair.proactive.should_send("A")
-        self.assertFalse(ok, why)
-        self.chair.proactive.set_quiet("A")
-        ok, why = self.chair.proactive.should_send("A")
-        self.assertFalse(ok, why)
-
-    def test_compose_produces_body_and_basis(self):
-        msg = self.chair.proactive.compose("10 月 25 号一起去看展")
-        self.assertTrue(msg.ok)
-        self.assertTrue(msg.body)
-        self.assertTrue(msg.basis)
-
-
 # ---------------- F. 终端是插件的第一个用户 ----------------
 
 class TestTerminalIsPluginClient(unittest.TestCase):
     """终端必须走插件的公开 API。
 
     这是「能力只有一份实现」的守卫。
-    终端一旦自己摸引擎（orchestrator / mediation / memory / proactive），
+    终端一旦自己摸引擎（orchestrator / mediation / memory），
     就会出现两条并行的实现路径——迟早一边修好了、另一边还坏着。
     """
 
@@ -407,7 +360,7 @@ class TestTerminalIsPluginClient(unittest.TestCase):
         ui_dir = ROOT / "src" / "tc" / "ui"
         self.assertTrue(ui_dir.exists())
         engine = {"app", "config", "plugin", "memory", "agent", "core",
-                  "orchestrator", "llm", "mediation", "proactive", "infra",
+                  "orchestrator", "llm", "mediation", "infra",
                   "util", "events", "personality", "session_log"}
         for path in sorted(ui_dir.glob("*.py")):
             tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -427,16 +380,16 @@ class TestTerminalIsPluginClient(unittest.TestCase):
     def test_cli_does_not_reach_into_engine_attributes(self):
         text = (ROOT / "src" / "tc" / "cli.py").read_text(encoding="utf-8")
         for attr in ("app.orchestrator", "app.store", "app.sessions",
-                     "app.proactive", "app.states", "app.index",
+                     "app.states", "app.index",
                      "app.retriever", "app.client", "app.local", "app.remote",
-                     "app.embedder", "app.gate"):
+                     "app.embedder"):
             self.assertNotIn(attr, text, f"终端不该摸 {attr}")
 
     def test_app_assembles_through_the_plugin(self):
         """App 只做「读配置 + 建目录 + 装预算 + 探测本地」，装配交给插件层。"""
         text = (ROOT / "src" / "tc" / "app.py").read_text(encoding="utf-8")
         self.assertIn("ThirdChair(", text)
-        for engine in ("Orchestrator(", "ProactiveGate(", "Client(",
+        for engine in ("Orchestrator(", "Client(",
                        "Judge(", "Critic(", "MemoryDecider(",
                        "VectorIndex(", "Retriever("):
             self.assertNotIn("self." + engine, text,
@@ -454,7 +407,7 @@ class TestPublicContract(unittest.TestCase):
     def test_result_types_are_dataclasses(self):
         import dataclasses
         for name in ("ChatReply", "TranslationResult", "CritiqueResult",
-                     "SessionInfo", "ProactiveMessage", "PendingMemory"):
+                     "SessionInfo", "PendingMemory"):
             cls = getattr(results_mod, name)
             self.assertTrue(dataclasses.is_dataclass(cls), name)
 

@@ -18,7 +18,7 @@ from ..core.protocol import Span
 
 SPAN_NAMES = {
     "retrieve", "inject", "generate", "write", "translate",
-    "proactive", "judge", "sync", "extract", "handle",
+    "judge", "sync", "extract", "handle",
 }
 
 # 这些键名出现在 attrs 里时一律拒绝，防止误把原文写进日志。

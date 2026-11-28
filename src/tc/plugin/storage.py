@@ -74,7 +74,7 @@ class FileStorage:
         root/memories/p_A/*.md         A 私密
         root/memories/p_B/*.md         B 私密
         root/memories/index/*.npy      向量分片（可随时重建）
-        root/state/users/*.json        主动消息状态
+        root/state/users/*.json        用户状态（当前性格）
     """
 
     def __init__(self, root: str | Path, *, embedder=None, top_k: int = 8,
