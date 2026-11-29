@@ -49,7 +49,7 @@ from .core.hint_gate import (
     check_hint_text, check_reply, has_residue, texts_of,
 )
 from .core.observe import KIND_HINT, Observed
-from .core.protocol import Context, InjectionLog
+from .core.protocol import DIARY_TYPES, SHARED, Context, InjectionLog
 from .core.report import (
     ROUTE_ACCEPTED, ROUTE_DROPPED, ROUTE_PENDING,
     STATUS_FAILED, STATUS_READY, STATUS_WAITING,
@@ -65,7 +65,7 @@ from .memory.labels import (
     ALL_LABELS, LABEL_BLAMES_PARTNER, LABEL_NONE, label_name, may_transmit,
 )
 from .memory.impression import Evidence
-from .memory.scope import make_context, with_injected
+from .memory.scope import make_context, private_scope, with_injected
 from .memory.store import Entry, MemoryStore
 
 
@@ -249,11 +249,15 @@ REPLY_SYSTEM = """你是「第三把椅子」——一段关系里的第三个�
   「时间 + 动作」已经构成一条完整记忆，
   不知道是哪个展、约在几点，不影响「11 月 20 号一起去看展」这条约定本身。
   不要因为细节不全而放弃。
+- **记忆现在不是「你说记就记」，是「先给你过目、你点头才存」。**
+  所以**不要在回复里宣布已经记下**——
+  「记下了」「我记着了」「我帮你存着」都不行：
+  你还没拿到用户的点头，说记下了就是在骗他。
+  要提就用**征询**的说法（「这件事要不要留着？」），
+  或者干脆不提——卡片会自己说。
 - **要说记下来，就写进 memory_content**（worth_remembering=true 并填内容）。
-  反之，**不要在回复里说「我记下来」「我帮你记」「我给你存着」这类话**——
-  记忆的确认与保存由系统负责，你只管把值得记的事写进 memory_content。
-  口头承诺了却没填字段，用户会以为记住了、其实没记住，
-  **这比没记更糟**。
+  字段是**你的提议**，回复是**你对用户说的话**，两件事分开：
+  填了字段**不等于**存好了，存不存由用户点头。
 - memory_promote 只有在用户**明确说了**「这个要让她知道」「帮我跟 TA 说一声」
   这类话时才为 true。没有明确说就是 false——不要替用户决定分享。
 - 说了 true 之后，还要给出 relay_text：**改写后可送达对方的一句话**。
@@ -330,6 +334,15 @@ def classify_error(reason: str) -> tuple[str, str]:
 
 @dataclass
 class PendingFact:
+    """一条**等着用户点头**的记忆（日记卡片）。
+
+    为什么事件也要走这里：
+        以前事件是**静默写进**私密层的——
+        用户不知道 AI 记了什么，更没法纠正它。
+        现在事件也变成一张卡片：
+        AI 说他认为发生了什么，用户改、确认，才落盘。
+    """
+
     fact: Any
     scope: str
     text: str
@@ -337,6 +350,23 @@ class PendingFact:
     # 空串 = 用户没有要求转达，或者模型改不出来。
     # 原话永远不进这里——原话留在私密层。
     relay_text: str = ""
+    # 事件的经过（卡片上的「描述」那一行）。
+    detail: str = ""
+    # 事实的类型（约定/计划/纪念日/偏好/事件/情绪）。
+    fact_type: str = ""
+    # 这一条是不是「双方都知道」。
+    #
+    # None = 用户还没选（卡片上的默认提议）。
+    # True  = 双方都知道 -> 写共享层。
+    # False = 只有自己知道 -> 写自己的私密层。
+    #
+    # 为什么交给用户定：
+    #     「双方都知道」这件事**只有用户知道**——
+    #     AI 猜不准「你昨天跟她说的那个安排，她知不知道」。
+    #     所以这一格是用户点头的，不是模型判的。
+    shared: bool | None = None
+    # 给用户看的一句话：为什么提议放这一层。
+    scope_hint: str = ""
 
 
 @dataclass
@@ -1535,20 +1565,39 @@ class Orchestrator:
         return imp
 
     def _append(self, scope: str, fact_type: str, text: str,
-                topic: list[str] | None = None):
-        """写一条记忆，顺带把话题标签带下去。
+                topic: list[str] | None = None, confirmed: bool = False):
+        """写一条记忆，顺带把话题标签与「用户确认过」带下去。
 
-        宿主的存储可能没有 topic 这个参数（那是插件协议的向后兼容问题），
+        宿主的存储可能没有 topic / confirmed 这两个参数
+        （那是插件协议的向后兼容问题），
         所以先看签名再决定传不传——
         直接 try/except TypeError 会把**存储内部**抛的 TypeError
         也当成「不支持」，那种错会被静默重试一次，更难查。
         """
         topic = list(topic or [])
-        if not topic:
+        kwargs = {}
+        if topic and self._store_takes_topic():
+            kwargs["topic"] = topic
+        if confirmed and self._store_takes_confirmed():
+            kwargs["confirmed"] = True
+        if not kwargs:
             return self.store.append(scope, fact_type, text)
-        if self._store_takes_topic():
-            return self.store.append(scope, fact_type, text, topic=topic)
-        return self.store.append(scope, fact_type, text)
+        return self.store.append(scope, fact_type, text, **kwargs)
+
+    def _store_takes_confirmed(self) -> bool:
+        """宿主存储认不认 confirmed（用户确认过 / 日记条目）。"""
+        cached = getattr(self, "_supports_confirmed", None)
+        if cached is not None:
+            return bool(cached)
+        ok = False
+        try:
+            import inspect
+            params = inspect.signature(self.store.append).parameters
+            ok = "confirmed" in params
+        except (TypeError, ValueError):
+            ok = False
+        self._supports_confirmed = ok
+        return ok
 
     def _store_takes_topic(self) -> bool:
         cached = getattr(self, "_supports_topic", None)
@@ -1682,6 +1731,10 @@ class Orchestrator:
         ftype = str(getattr(fact, "type", "") or "").strip()
         if ftype:
             d["memory_type"] = ftype
+        # 事件的经过（日记卡片上的「描述」）。
+        detail = str(getattr(fact, "detail", "") or "").strip()
+        if detail:
+            d["memory_detail"] = detail
         # 话题标签以**专门提取器**为准（它才是专门做语义判断的那次调用）。
         topics = list(getattr(fact, "topic", []) or [])
         if topics:
@@ -1711,8 +1764,9 @@ class Orchestrator:
         topics = list(getattr(fact, "topic", []) or []) if fact is not None else []
         topics = topics or list(data.get("memory_topic") or [])
 
+        ftype = str(data.get("memory_type") or "事件").strip() or "事件"
         decision = _FactLike({
-            "type": str(data.get("memory_type") or "事件"),
+            "type": ftype,
             "subject": "",
             "promote": bool(data.get("memory_promote")),
             "relay": str(data.get("relay_text") or "").strip(),
@@ -1722,10 +1776,34 @@ class Orchestrator:
         if scope == REJECT:
             return wrote, pending
 
-        if scope == "shared" or _needs_confirmation(decision):
-            pending.append(PendingFact(fact=decision, scope=scope,
-                                       text=content,
-                                       relay_text=getattr(decision, "relay", "")))
+        # ---- 日记卡片：等用户点头 ----
+        #
+        # 哪些类型要问：
+        #     约定 / 计划 / 纪念日 / 事件 -> 问。
+        #     偏好 / 情绪 -> 不问，直接写。
+        #
+        # 为什么事件也要问（以前是静默写进去的）：
+        #     用户不知道 AI 记了什么，更没法纠正它。
+        #     而事件恰恰是最容易记歪的一类——
+        #     「今天被领导骂了」记成「今天工作不顺」，
+        #     回头 AI 就一直拿那个错的版本回答你。
+        #
+        # 为什么偏好与情绪不问：
+        #     偏好是稳定的小事实，情绪是一次性的状态，
+        #     都不打扰用户。
+        #     每一句都弹卡片，用户会烦到不再看卡片——
+        #     那时候卡片就退化成背景噪音了。
+        if _needs_diary(ftype):
+            layer = _propose_shared(ftype)
+            pending.append(PendingFact(
+                fact=decision, scope=scope, text=content,
+                relay_text=getattr(decision, "relay", ""),
+                detail=str(data.get("memory_detail") or "").strip(),
+                fact_type=ftype,
+                shared=layer,
+                scope_hint=("双方都知道——写进共享层，对方也看得到"
+                            if layer else
+                            "只有自己知道——留在你自己的私密层")))
             return wrote, pending
 
         # 提示的残留**不许进记忆层**（H-4 不可存）：
@@ -1742,16 +1820,62 @@ class Orchestrator:
         return wrote, pending
 
     def apply_pending(self, pendings: list[PendingFact], ctx: Context,
-                      confirmed: bool) -> list[Entry]:
-        """用户确认或拒绝后落盘。"""
+                      confirmed: bool, shared: bool | None = None,
+                      text: str | None = None,
+                      fact_type: str | None = None) -> list[Entry]:
+        """用户确认（或拒绝）后落盘。
+
+        参数：
+            confirmed  用户点了头。
+            shared     用户选的层：True = 双方都知道，False = 只留自己这边，
+                        None = 用卡片上的提议。
+            text       用户改写后的事件（None = 不改）。
+            fact_type  用户改过的类型（None = 不改）。
+
+        **层由用户定**，但仍有护栏：
+            调解形态下，共享层要**双方都确认过**——
+            单方面点头不算。那一层是「当面说好的」，不是一方说了算。
+        """
         out: list[Entry] = []
         for p in pendings:
-            scope = decide_scope(p.fact, ctx, confirmed=confirmed)
+            if not confirmed:
+                continue
+            body = str(text or p.text or "").strip()
+            if not body:
+                continue
+            ftype = (fact_type or p.fact_type
+                     or getattr(p.fact, "type", "") or "事件").strip() or "事件"
+            scope = self._resolve_pending_scope(p, ctx, shared)
             if scope == REJECT:
                 continue
-            out.append(self._append(scope, p.fact.type or "事件", p.text,
-                                    list(getattr(p, "topic", []) or [])))
+            out.append(self._append(scope, ftype, body,
+                                    list(getattr(p, "topic", []) or []),
+                                    confirmed=True))
         return out
+
+    @staticmethod
+    def _resolve_pending_scope(p: PendingFact, ctx: Context,
+                               shared: bool | None) -> str:
+        """决定这条待确认的记忆写到哪一层。
+
+        三条：
+            1. 调解形态 -> 共享层要**双方都确认过**；
+               单方面点头不算（那一层是「当面说好的」）。
+            2. 用户选了层 -> 用用户选的。
+               True  = 共享层（双方都知道）
+               False = 自己的私密层
+            3. 用户没选 -> 按门禁的默认（约定类走共享层，其余走私密层）。
+        """
+        if getattr(ctx, "mode", "") == "mediation":
+            if getattr(p.fact, "confirmed_by_both", False):
+                return SHARED
+            return REJECT
+        layer = p.shared if shared is None else shared
+        if layer is None:
+            return decide_scope(p.fact, ctx, confirmed=True)
+        if layer:
+            return SHARED
+        return private_scope(getattr(ctx, "user", "A") or "A")
 
     def _log(self, name: str, attrs: dict) -> None:
         if self.span_log is None:
@@ -1791,3 +1915,38 @@ class _FactLike:
 def _needs_confirmation(decision) -> bool:
     """需要用户确认才写入的类型。"""
     return (decision.type or "") in ("约定", "计划", "纪念日")
+
+
+# 哪些类型要变成**日记卡片**（等用户点头才落盘）。
+#
+# 为什么事件也要问：
+#     以前事件是**静默写进**私密层的——
+#     用户不知道 AI 记了什么，更没法纠正它。
+#     而事件恰恰是最容易记歪的一类：
+#     「今天被领导骂了」记成「今天工作不顺」，
+#     回头 AI 就一直拿那个错的版本回答你。
+#
+# 为什么偏好与情绪不问：
+#     偏好是稳定的小事实（他喜欢喝美式），情绪是一次性的状态。
+#     每一句都弹卡片，用户会烦到不再看卡片——
+#     那时候卡片就退化成背景噪音了。
+def _needs_diary(fact_type: str) -> bool:
+    """这个类型要不要走日记卡片。"""
+    return (fact_type or "") in DIARY_TYPES
+
+
+def _propose_shared(fact_type: str) -> bool:
+    """提议放哪一层。
+
+    约定 / 计划 / 纪念日 -> 提议「双方都知道」。
+        它们天生是**共同**的事：不写共享层，
+        对方那边永远不知道这件事存在。
+
+    事件 -> 提议「只有自己知道」。
+        事件大多数是「我这边发生的事」；
+        真的是「我们一起做的事」时，
+        用户在卡片上改一下就行——
+        **这一格本来就该由用户定**，
+        AI 猜不准「你昨天跟她说的那个安排，她知不知道」。
+    """
+    return (fact_type or "") in ("约定", "计划", "纪念日")

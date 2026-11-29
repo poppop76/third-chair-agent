@@ -35,6 +35,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
+from ..core.protocol import DIARY_TYPES
 from ..llm.protocol import strip_think
 
 # 思维链标签。各家模型写法不一，闭合标签不能按字面匹配（见 llm/protocol.py）。
@@ -85,6 +86,29 @@ INTERNAL_TERMS = (
     ("话题段", "话题段"),
     ("情景层", "情景层"),
     ("印象层", "印象层"),
+)
+
+
+# 「已经记下了」这类**完成态**的记录用语。
+#
+# 为什么要有这一组：
+#     记忆现在是**先给你过目、你点头才存**——
+#     说「记下了」而用户还没点头，那是在骗他。
+#     而这个项目认定的最糟失败恰恰是
+#     「说记了、其实没记」：用户以为记住了，回头一查，什么都没有。
+#
+# 为什么只收**完成态**的那几个：
+#     「记下来」「我记着」是征询式的说法，本身不算撒谎；
+#     「记下了」「存好了」才是**宣布做完了**。
+#     名单越窄，误杀越少——
+#     宁可漏掉一句弯弯的绕法，也不要把一句正常的话拦下来。
+#
+# 这不是「用词表猜意思」：
+#     它查的是**协议用语**（跟 schema 字段名同一性质），
+#     而且只在「这条记忆还在等用户点头」时才查。
+RECORD_CLAIM_PHRASES = (
+    "记下了", "记好了", "存下了", "存好了", "已记录", "已经记下",
+    "存起来了",
 )
 
 
@@ -372,6 +396,41 @@ def inspect(text: str, *, schema: dict | None = None,
 
     fatal = [d for d in defects if d.fatal]
     return Verdict(ok=not fatal, text=clean, defects=defects)
+
+
+def record_claim(reply: str, data: dict, schema: dict | None = None) -> Defect | None:
+    """回复宣布了「已经记下」，而这条记忆还在等用户点头。
+
+    什么时候会这样：
+        记忆有两种落法：
+            自动写（偏好、情绪）-> 说「记下了」是真的；
+            日记卡片（约定、计划、纪念日、事件）-> 还在等用户点头。
+        后者如果说「记下了」，用户会以为已经存好了——
+        而实际上他还没点过头，
+        回头问「你还记得吗」，AI 只能说「你还没确认」——
+        那就是「说记了、其实没记」，这个项目认定的最糟失败。
+
+    这是**结构判据**，不是语义判断：
+        查的是几个固定的完成态用语，
+        而且只在「这条记忆还在等确认」时才查。
+    """
+    if not reply or not isinstance(data, dict):
+        return None
+    if not data.get("worth_remembering"):
+        return None
+    ftype = str(data.get("memory_type") or "").strip()
+    if ftype not in DIARY_TYPES:
+        return None
+    for ph in RECORD_CLAIM_PHRASES:
+        if ph in reply:
+            return Defect(
+                "record_claim",
+                "回复里说「" + ph + "」，但这条记忆还在等用户确认"
+                "——说记下了而用户还没点头，那是在骗他。"
+                "要么把这句去掉，要么改成征询的说法"
+                "（要不要留着？）。",
+                ph, fatal=True)
+    return None
 
 
 def memory_contract(data: dict, schema: dict | None) -> Defect | None:

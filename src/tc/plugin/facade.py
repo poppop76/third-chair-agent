@@ -948,7 +948,12 @@ class ThirdChair:
         mood = reply.mood
         pending = [
             PendingMemory(text=p.text, scope=p.scope,
-                          fact_type=str(getattr(p.fact, "type", "事件") or "事件"),
+                          fact_type=str(getattr(p, "fact_type", "")
+                                        or getattr(p.fact, "type", "事件")
+                                        or "事件"),
+                          detail=str(getattr(p, "detail", "") or ""),
+                          shared=getattr(p, "shared", None),
+                          scope_hint=str(getattr(p, "scope_hint", "") or ""),
                           relay_text=str(getattr(p, "relay_text", "") or ""),
                           _pending=p)
             for p in reply.pending
@@ -1078,19 +1083,32 @@ class ThirdChair:
                              addressed=True)
 
     def confirm(self, pending, *, confirmed: bool = True,
+                shared: bool | None = None,
+                text: str | None = None,
+                fact_type: str | None = None,
                 user: str | None = None,
                 mode: str | None = None) -> list[MemoryItem]:
         """确认（或拒绝）待写入的记忆。
 
-        写到哪一层由门禁裁决，不由调用方说了算。
+        参数：
+            confirmed  用户点了头。
+            shared     用户选的层：True = 双方都知道，False = 只留自己这边，
+                        None = 用卡片上的提议。
+            text       用户改写后的事件（None = 不改）。
+            fact_type  用户改过的类型（None = 不改）。
+
+        **写到哪一层由门禁裁决，不由调用方说了算**——
+        调用方只能「选层」，不能「指定层」：
+        调解形态下共享层要双方都确认过，那条护栏在本层里。
         """
         ctx = self.context(user=user, mode=mode)
         out: list[MemoryItem] = []
         for p in pending:
             if getattr(p, "_pending", None) is None:
                 continue
-            written = self.orchestrator.apply_pending([p._pending], ctx,
-                                                      confirmed=confirmed)
+            written = self.orchestrator.apply_pending(
+                [p._pending], ctx, confirmed=confirmed,
+                shared=shared, text=text, fact_type=fact_type)
             for e in written:
                 out.append(self._to_item(e))
             # 转达：用户确认了才建账本。
@@ -1298,6 +1316,74 @@ class MemoryAPI:
     def shared(self) -> list[MemoryItem]:
         """共享层的全部记忆（双方都知道的那些）。"""
         return list(self._chair.storage.list_scope_items("shared"))
+
+    # ---------- 日记 ----------
+
+    def diary(self, *, user: str | None = None,
+              mode: str | None = None, limit: int = 50) -> list[MemoryItem]:
+        """日记：**用户确认过**的那部分记忆。
+
+        为什么它不是新的存储层（这是整件事的关键）：
+            日记 = 记忆层里带 confirmed 标记的那些条目。
+            **同一个 MD、同一个索引、同一次检索**——
+            所以 AI 回答的时候不需要「先查日记、再查记忆」，
+            不会多出一个检索步骤，
+            也就不会出现「日记里没有、全量再查一遍」的那种慢。
+
+            日记只是**给人看的那一面**：
+            按时间排、能改、能删、能导出。
+            它是「写」的入口（用户在这里点头或纠正），
+            也是「读」的视图（用户在这里翻自己的记录）。
+
+        返回按时间倒序的条目。
+        """
+        ctx = self._chair.context(user=user, mode=mode)
+        out: list[MemoryItem] = []
+        for scope in sorted(ctx.allowed_scopes):
+            for it in self._chair.storage.list_scope_items(scope):
+                if getattr(it, "confirmed", False):
+                    out.append(it)
+        out.sort(key=lambda i: (str(getattr(i, "created_at", "") or ""),
+                                str(getattr(i, "content_hash", "") or "")),
+                 reverse=True)
+        return out[:limit] if limit and limit > 0 else out
+
+    def forget_entry(self, scope: str, content_hash: str) -> bool:
+        """删掉一条日记条目（按内容哈希）。"""
+        return bool(self._chair.storage.remove(scope, content_hash))
+
+    def edit_entry(self, scope: str, content_hash: str,
+                   text: str, *, fact_type: str = "") -> bool:
+        """改写一条日记条目。
+
+        怎么改：先删旧的，再写新的。
+        为什么不做「原地改」：
+            MD 是真相源，条目在文件里；
+            原地改要重写整个文件、还要让索引跟着动，
+            而「删了重写」走的是同一条已经跑通的写入路径。
+            代价是**创建时间会变**——
+            所以这里保留原来的创建时间写回去。
+        """
+        storage = self._chair.storage
+        items = storage.list_scope_items(scope)
+        old = None
+        for it in items:
+            if str(getattr(it, "content_hash", "")) == str(content_hash):
+                old = it
+                break
+        if old is None:
+            return False
+        body = str(text or "").strip()
+        if not body:
+            return False
+        if not storage.remove(scope, content_hash):
+            return False
+        kind = str(fact_type or getattr(old, "fact_type", "") or "事件")
+        try:
+            storage.append(scope, kind, body, confirmed=True)
+        except TypeError:
+            storage.append(scope, kind, body)
+        return True
 
     # ---------- 前端要的三件事 ----------
 

@@ -60,6 +60,18 @@ FACT_SCHEMA = {
             "description": "用户是否明确表达了希望对方也知道。"
                            "没有明确表达就是 false——不要替用户决定。",
         },
+        "detail": {
+            "type": "string",
+            "description": (
+                "这条事实的**经过**：一句话，补充说明它是怎么发生的、"
+                "背景是什么。\n"
+                "content 是「发生了什么」，detail 是「怎么回事」——"
+                "用户会在日记卡片上看到这两行，"
+                "所以 detail 要让人一眼看懂，"
+                "但**不要重复 content 已经说过的话**。\n"
+                "实在没有更多可说就填空字符串。"
+            ),
+        },
         "reason": {"type": "string", "description": "一句话说明判断依据"},
         "topic": {
             "type": "string",
@@ -152,8 +164,9 @@ FACT_SCHEMA = {
         },
     },
     "required": ["worth", "type", "content", "subject", "event_date",
-                 "promote", "reason", "topic", "impression", "impression_key",
-                 "impression_deny", "hint_for_partner", "hint_label"],
+                 "promote", "detail", "reason", "topic", "impression",
+                 "impression_key", "impression_deny", "hint_for_partner",
+                 "hint_label"],
 }
 
 FACT_SYSTEM = """你在帮一个人管理他的关系记忆。判断刚说的一句话是否值得长期记住。
@@ -164,6 +177,13 @@ FACT_SYSTEM = """你在帮一个人管理他的关系记忆。判断刚说的一
 2. **不值得记的**：寒暄与客套、当下情绪的随口一句、一次性的抱怨、
    闲聊与玩笑、对方明确表示「不用记」的内容。
 3. **拿不准时倾向不记**。记忆库是给人看的，宁可少记也不要堆垃圾。
+
+关于 content 与 detail（日记卡片上会显示的两行）：
+- content 是「发生了什么」，一句话，陈述句。
+- detail 是「怎么回事」：经过、背景、为什么会这样。
+- 两行都不许抄原句，要改写成陈述句。
+- detail 填不出来就留空——空着只是卡片上少一行，
+  硬凑一句只会写出废话。
 
 关于 promote（是否要让对方也知道）：
 - 只有用户**明确说了**「你也告诉她」「这个要让她知道」之类的话，才填 true。
@@ -246,6 +266,8 @@ class FactDecision:
     subject: str = ""
     event_date: str = ""
     promote: bool = False
+    # 事件的经过（日记卡片上的「描述」那一行）。
+    detail: str = ""
     reason: str = ""
     # ---- 话题标签（阶段 1）----
     topic: list[str] = field(default_factory=list)
@@ -294,6 +316,7 @@ class MemoryDecider:
             subject=str(d.get("subject", "")).strip().upper()[:1],
             event_date=str(d.get("event_date", "")).strip(),
             promote=bool(d.get("promote", False)),
+            detail=str(d.get("detail", "") or "").strip(),
             reason=str(d.get("reason", "")),
             topic=_split_topics(str(d.get("topic", "") or "")),
             hint_for_partner=str(d.get("hint_for_partner", "") or "").strip(),

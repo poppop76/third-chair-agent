@@ -470,6 +470,38 @@ def build(b):
 
 
 
+    b.h3("A.2.1  日记：写入口与视图")
+
+    b.body("**日记不是新的存储层**——"
+           "它是记忆层里带 confirmed 标记的那部分条目。"
+           "同一个 MD、同一个索引、同一次检索。")
+
+    b.code([
+        "# tc/plugin/facade.py",
+        "",
+        "def confirm(self, pending, *, confirmed: bool = True,",
+        "            shared: bool | None = None,      # True=双方都知道",
+        "            text: str | None = None,         # 用户改写的内容",
+        "            fact_type: str | None = None,    # 用户改过的类型",
+        "            user=None, mode=None) -> list[MemoryItem]: ...",
+        "",
+        "def diary(self, *, user=None, mode=None,",
+        "          limit: int = 50) -> list[MemoryItem]: ...",
+        "def edit_entry(self, scope, content_hash, text,",
+        "               *, fact_type=\"\") -> bool: ...",
+        "def forget_entry(self, scope, content_hash) -> bool: ...",
+        "",
+        "# tc/plugin/results.py",
+        "class PendingMemory:",
+        "    text: str",
+        "    scope: str",
+        "    fact_type: str = \"事件\"",
+        "    detail: str = \"\"          # 事件的经过（卡片上的「描述」）",
+        "    shared: bool | None = None  # None=还没选；True=双方都知道",
+        "    scope_hint: str = \"\"",
+        "    relay_text: str = \"\"",
+    ], caption="日记相关的接口（追加，不新增层）")
+
     b.h2("A.3  模型层")
 
 

@@ -81,6 +81,13 @@ class MemoryItem:
     created_at: str = ""
     last_updated: str = ""
     topic: list[str] = field(default_factory=list)
+    # 这条是不是**用户确认过**的（日记条目）。
+    #
+    # 为什么要有：
+    #     日记不是新的记忆层，而是**用户确认过的那部分记忆**。
+    #     这个标记就是「确认过」这件事本身——
+    #     有了它，日记视图能筛出来，检索输出也能标出来。
+    confirmed: bool = False
     # 条目在 MD 文件里的行号（1 起）。
     #
     # 为什么要有（v4.8）：印象层的证据要指向**原文的具体位置**
@@ -98,6 +105,14 @@ class Entry:
     scope: str = "shared"
     owner: str | None = None
     confirmed_by_both: bool = False
+    # 用户确认过（日记条目）。
+    #
+    # 为什么与 confirmed_by_both 分开：
+    #     confirmed_by_both = 「双方都知道」（可见性）
+    #     confirmed        = 「用户本人确认过要记」（来源可信度）
+    #     一件事可以「用户确认过但只留在自己这边」，
+    #     也可以「双方都知道但还没经过用户确认」。
+    confirmed: bool = False
     # ---- 时间与频次元数据（v4.7）----
     # 为什么要这些：检索结果如果不带它们，模型拿到的是三行一模一样的话，
     # 既说不出「你上周也说过」，也看不出「周一累 → 周五好了」的变化。
@@ -229,6 +244,10 @@ class MemoryStore:
         lu = d.get("last_updated")
         if isinstance(lu, str) and lu:
             entry.last_updated = lu
+        # 「用户确认过」——日记条目的标记。
+        # 老文件没有这个键 -> 缺省 False（没确认过）。
+        if d.get("confirmed") is True:
+            entry.confirmed = True
 
     def list_scope_entries(self, scope: str) -> list[Entry]:
         """读出某一层的全部条目。
@@ -261,6 +280,7 @@ class MemoryStore:
                     created_at=e.created_at,
                     last_updated=e.last_updated,
                     topic=list(e.topic),
+                    confirmed=e.confirmed,
                     line_start=e.line_start,
                 ))
         return out
@@ -276,6 +296,7 @@ class MemoryStore:
     def append(self, scope: str, fact_type: str, text: str,
                *, now: datetime | None = None,
                confirmed_by_both: bool = False,
+               confirmed: bool = False,
                topic: list[str] | None = None) -> Entry:
         """在 scope 锁内追加一条记忆。只改 MD，索引由 index 层重算。
 
@@ -301,14 +322,21 @@ class MemoryStore:
             found = self._find_by_hash(scope, h)
             if found is not None:
                 path, entry = found
+                # 折叠时也要把「确认过」补上：
+                #     同一件事，用户后来确认了，
+                #     那它就是日记条目了。
+                if confirmed and not entry.confirmed:
+                    entry.confirmed = True
                 return self._touch(path, entry, now, fact_type=fact_type,
-                                   topic=topic)
+                                   topic=topic,
+                                   confirmed=entry.confirmed)
             name = f"{now.strftime('%Y-%m-%d')}-{fact_type}-{content_hash(text, 6)}.md"
             path = self.scope_path(scope) / name
             entry = Entry(text=text, fact_type=fact_type,
                           content_hash=h,
                           line_start=0, scope=scope, owner=owner,
                           confirmed_by_both=confirmed_by_both,
+                          confirmed=confirmed,
                           mentions=1,
                           mentioned_at=[now.strftime("%Y-%m-%d")],
                           created_at=now.isoformat(),
@@ -368,17 +396,29 @@ class MemoryStore:
         topic 放在这里（而不是单独一行）是为了不破坏 MD 的格式约定：
         条目行 + 一行缩进元数据。读取方只认这两种行。
         """
+        # confirmed 只在 True 时写。
+        # 为什么不在 False 时也写：
+        #     这一行元数据是 MD 格式的一部分，
+        #     老文件没有这个字段——**缺省就是没确认过**，
+        #     不需要为了「写一个 false」把每个文件的格式都改一遍。
+        # 注意逗号：这一行是**整个 JSON**，
+        # 少一个逗号它就不是合法 JSON 了——
+        # 而 _apply_meta 解析失败会**整块忽略**，
+        # 于是 mentions / topic 也一起丢了（静默丢数据）。
+        extra = ', "confirmed": true' if entry.confirmed else ''
         return ('  {"mentions": %d, "mentioned_at": %s, "last_updated": "%s", '
-                '"topic": %s}') % (
+                '"topic": %s%s}') % (
             entry.mentions,
             json.dumps(entry.mentioned_at, ensure_ascii=False),
             entry.last_updated,
             json.dumps(list(entry.topic or []), ensure_ascii=False),
+            extra,
         )
 
     def _touch(self, path: Path, entry: Entry, now: datetime,
               fact_type: str | None = None,
-              topic: list[str] | None = None) -> Entry:
+              topic: list[str] | None = None,
+              confirmed: bool | None = None) -> Entry:
         """给已有条目加一次提及。返回更新后的条目。
 
         类型也一起合并：取优先级更高的那个（见 _TYPE_RANK）。
@@ -395,6 +435,8 @@ class MemoryStore:
         entry.mentions += 1
         entry.mentioned_at = list(entry.mentioned_at) + [now.strftime("%Y-%m-%d")]
         entry.last_updated = now.isoformat()
+        if confirmed is not None:
+            entry.confirmed = bool(confirmed)
         # 话题取**并集**：同一件事被再次提起时，
         # 这次用到的话题词也应该被记下来——
         # 话题标签的消费者是「话题段聚合」，

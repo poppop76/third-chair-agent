@@ -208,7 +208,16 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
                 lines.append(f"[原话·当时说的·{_stamp(h)}] {h.text}")
                 continue
             scope_label = "共享" if h.scope == "shared" else "仅自己可见"
-            lines.append(f"[{scope_label}{_stamp(h)}] {h.text}")
+            # 「已确认」= 用户自己点头记下来的。
+            #
+            # 为什么标出来、但**不加权重**：
+            #     标出来，模型就知道这条更可信（用户自己认过的）。
+            #     不加权重，是因为加权会带来一个反效果——
+            #     模型可能因为「用户确认过」就更愿意拿它
+            #     去回答一个其实没有答案的问题，那反而是幻觉。
+            #     召回顺序仍然由相关性决定。
+            mark = "·已确认" if getattr(h, "confirmed", False) else ""
+            lines.append(f"[{scope_label}{mark}{_stamp(h)}] {h.text}")
         return "\n".join(lines)
 
 
@@ -236,7 +245,10 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
                 hits = []
             if not hits:
                 return f"共享层里没有与「{query}」足够相关的记录。"
-            return "\n".join(f"[{h.fact_type}] {h.text}" for h in hits)
+            return "\n".join(
+                f"[{h.fact_type}"
+                + ("·已确认" if getattr(h, "confirmed", False) else "")
+                + f"] {h.text}" for h in hits)
 
         try:
             entries = store.list_scope_entries("shared")

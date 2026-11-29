@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from tc.agent.guard import (  # noqa: E402
     echoed_template, inspect, max_sentences, memory_contract,
-    protocol_tokens, repair_message,
+    protocol_tokens, record_claim, repair_message,
 )
 from tc.agent.loop import (  # noqa: E402
     AgentLoop, LoopBudget, StreamAbort, ToolSpec, _DeltaAdapter,
@@ -171,6 +171,45 @@ class TestInternalTerms(unittest.TestCase):
         v = inspect("共享层就是你们都知道的那些事，你和对方都看得到。",
                     schema=REPLY_SCHEMA, user_text="共享层是什么？")
         self.assertEqual([d.code for d in v.defects], [])
+
+
+class TestRecordClaim(unittest.TestCase):
+    """「宣布记下了」而这条还在等用户点头 -> 说记了、其实没记。
+
+    背景：记忆改成**日记卡片**之后，
+    约定/计划/纪念日/事件都要用户点头才落盘。
+    这时候 AI 在回复里说「记下了」，用户会以为存好了——
+    而实际上他还没点过头。
+    """
+
+    def test_claim_is_rejected_while_pending(self):
+        d = record_claim("记下了——下周三开始，出差三天。",
+                         {"worth_remembering": True, "memory_type": "计划"})
+        self.assertIsNotNone(d)
+        self.assertEqual(d.code, "record_claim")
+        self.assertTrue(d.fatal)
+
+    def test_claim_is_fine_for_auto_written_types(self):
+        """偏好与情绪是直接写进去的，说「记下了」是真的。"""
+        d = record_claim("记下了，你喜欢喝美式这件事。",
+                         {"worth_remembering": True, "memory_type": "偏好"})
+        self.assertIsNone(d)
+
+    def test_no_claim_no_defect(self):
+        d = record_claim("出差三天，住公司旁边那个酒店倒是省事。",
+                         {"worth_remembering": True, "memory_type": "计划"})
+        self.assertIsNone(d)
+
+    def test_questioning_wording_is_fine(self):
+        """征询的说法不算撒谎。"""
+        d = record_claim("这件事要不要留着？",
+                         {"worth_remembering": True, "memory_type": "事件"})
+        self.assertIsNone(d)
+
+    def test_not_worth_means_no_claim_problem(self):
+        d = record_claim("记下了。",
+                         {"worth_remembering": False, "memory_type": "计划"})
+        self.assertIsNone(d)
 
 
 class TestStatusQuote(unittest.TestCase):

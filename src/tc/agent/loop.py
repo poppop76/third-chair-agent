@@ -44,6 +44,7 @@ from .guard import (
     inspect,
     max_sentences,
     memory_contract,
+    record_claim,
     repair_message,
 )
 

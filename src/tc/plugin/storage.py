@@ -35,7 +35,12 @@ class Storage(Protocol):
     """
 
     def append(self, scope: str, fact_type: str, text: str) -> Any:
-        """写入一条记忆，返回条目。"""
+        """写入一条记忆，返回条目。
+
+        可选实现 confirmed（用户确认过 / 日记条目）：
+            宿主自己的存储实现可以先不支持——
+            引擎会看签名再决定传不传。
+        """
         ...
 
     def remove(self, scope: str, content_hash: str) -> bool:
@@ -142,8 +147,10 @@ class FileStorage:
 
     # ---- 存储协议 ----
     def append(self, scope: str, fact_type: str, text: str,
-               *, topic: list[str] | None = None) -> MemoryItem:
-        entry = self.store.append(scope, fact_type, text, topic=topic)
+               *, topic: list[str] | None = None,
+               confirmed: bool = False) -> MemoryItem:
+        entry = self.store.append(scope, fact_type, text, topic=topic,
+                                  confirmed=confirmed)
         # 写完立刻重算这一层的索引。
         # 否则「刚记下的事马上问」会查不到——记忆写入与可检索之间
         # 不该有时间差。
@@ -229,7 +236,8 @@ class FileStorage:
                           mentions=getattr(entry, "mentions", 1),
                           mentioned_at=list(getattr(entry, "mentioned_at", []) or []),
                           created_at=getattr(entry, "created_at", ""),
-                          last_updated=getattr(entry, "last_updated", ""))
+                          last_updated=getattr(entry, "last_updated", ""),
+                          confirmed=getattr(entry, "confirmed", False))
 
 
 def _pick_embedder(model_dir: Path):
@@ -292,12 +300,14 @@ class InMemoryStorage:
         self.date_mode = DateModeStore()
 
     def append(self, scope: str, fact_type: str, text: str,
-               *, topic: list[str] | None = None) -> MemoryItem:
+               *, topic: list[str] | None = None,
+               confirmed: bool = False) -> MemoryItem:
         h = content_hash(text)
         item = MemoryItem(text=text, fact_type=fact_type, content_hash=h,
                           scope=scope, file="memory", key=f"memory#{h}",
                           owner=None if scope == "shared" else scope[-1],
-                          topic=list(topic or []))
+                          topic=list(topic or []),
+                          confirmed=confirmed)
         self._scopes.setdefault(scope, []).append(item)
         return item
 

@@ -186,7 +186,10 @@ COMMANDS = [
     Command("/new", "[<名字>]", "新建一个会话（旧的留着，可 /resume 回去）"),
     Command("/resume", "<会话id>", "切回某个会话，继续聊"),
 
-    Command("/confirm", "<yes|no>", "确认或拒绝待写入的记忆"),
+    Command("/confirm", "<yes|no> [--shared|--private] [--type 约定] [--text 新说法]",
+            "日记卡片：确认 / 拒绝 / 改内容 / 改层"),
+    Command("/diary", "[rm <序号>|edit <序号> <新说法>]",
+            "我确认过的记录（可改可删）"),
     Command("/quit", "", "退出"),
 ]
 
@@ -453,6 +456,7 @@ class Repl:
             "/sessions": self._sessions,
             "/new": self._new,
             "/resume": self._resume,
+            "/diary": self._diary,
             "/quit": lambda a: 0,
             "/q": lambda a: 0,
         }
@@ -1199,21 +1203,148 @@ class Repl:
         return 0
 
     def _confirm(self, arg: str = "") -> int:
+        """处理日记卡片。
+
+        用法：
+            /confirm yes                   按卡片上的提议记下来
+            /confirm yes shared            记下来，并且双方都知道
+            /confirm yes private           记下来，只有自己知道
+            /confirm yes --type 约定        改类型再记
+            /confirm yes --text 新的说法    改内容再记
+            /confirm no                    不记
+        """
         if not self.pending:
             self._say("没有待确认的记忆")
             return 2
-        if arg not in ("yes", "no", "是", "否"):
-            self._say("用法：/confirm yes 或 /confirm no")
+        arg = (arg or "").strip()
+        if not arg:
+            self._say_card()
             return 1
+        parts = arg.split()
+        head = parts[0]
+        if head not in ("yes", "no", "是", "否"):
+            self._say("用法：/confirm yes 或 /confirm no")
+            self._say("也可以加选项：--shared / --private / --type 约定 / --text 新说法")
+            return 1
+        shared = None
+        new_text = None
+        new_type = None
+        i = 1
+        while i < len(parts):
+            tok = parts[i]
+            if tok in ("--shared", "shared"):
+                shared = True
+            elif tok in ("--private", "private"):
+                shared = False
+            elif tok in ("--type", "type") and i + 1 < len(parts):
+                i += 1
+                new_type = parts[i]
+            elif tok in ("--text", "text") and i + 1 < len(parts):
+                i += 1
+                new_text = " ".join(parts[i:])
+            i += 1
         entries = self.chair.confirm(self.pending,
-                                     confirmed=(arg in ("yes", "是")))
+                                     confirmed=(head in ("yes", "是")),
+                                     shared=shared, text=new_text,
+                                     fact_type=new_type)
         self.pending = []
         if not entries:
             self._say("已拒绝，不写入")
             return 0
         for e in entries:
             self._say(f"已记下：{e.text}")
+            if getattr(e, "confirmed", False):
+                self._say("  （已确认进日记）")
         return 0
+
+    def _diary(self, arg: str = "") -> int:
+        """我确认过的记录。
+
+        日记不是另一个库——它就是记忆层里「用户确认过」的那些条目，
+        按时间排出来给人看、能改、能删。
+        同一份 MD、同一个索引、同一次检索：
+        AI 回答时不需要「先查日记再查记忆」。
+        """
+        arg = (arg or "").strip()
+        items = self.chair.memory.diary(user=self.chair.user,
+                                         mode=self.app.mode, limit=200)
+        if not items:
+            self._say("日记还是空的。")
+            self._say("以后 AI 觉得某件事值得记，会先给你看一张卡片，"
+                      "你点头才进来。")
+            return 0
+        if arg.startswith("rm "):
+            try:
+                n = int(arg[3:].strip())
+            except ValueError:
+                self._say("用法：/diary rm <序号>")
+                return 1
+            if n < 1 or n > len(items):
+                self._say("没有这一条。")
+                return 2
+            it = items[n - 1]
+            ok = self.chair.memory.forget_entry(it.scope, it.content_hash)
+            self._say("删掉了。" if ok else "没删掉。")
+            return 0 if ok else 2
+        if arg.startswith("edit "):
+            head, _, body = arg[5:].strip().partition(" ")
+            try:
+                n = int(head)
+            except ValueError:
+                self._say("用法：/diary edit <序号> <新说法>")
+                return 1
+            if n < 1 or n > len(items):
+                self._say("没有这一条。")
+                return 2
+            body = body.strip()
+            if not body:
+                self._say("用法：/diary edit <序号> <新说法>")
+                return 1
+            it = items[n - 1]
+            ok = self.chair.memory.edit_entry(it.scope, it.content_hash, body)
+            self._say("改好了。" if ok else "没改成。")
+            return 0 if ok else 2
+        self._say("我确认过的记录（新→旧）：")
+        for i, it in enumerate(items, 1):
+            when = str(getattr(it, "created_at", "") or "")[:16]
+            scope = "双方" if it.scope == "shared" else "自己"
+            self._say(f"  {i}. [{it.fact_type}·{scope}] {it.text}")
+            if when:
+                self._say(f"     {when}")
+        self._say("改一条：/diary edit <序号> <新说法>")
+        self._say("删一条：/diary rm <序号>")
+        return 0
+
+    def _say_card(self) -> None:
+        """把待确认的记忆画成卡片。
+
+        卡片上要有四样东西：
+            事件（一句话）、描述（经过）、类型、层。
+        「层」这一格最要紧——
+        它决定对方能不能看到这条，
+        而**这件事只有用户知道**，所以由用户点头。
+        """
+        for i, p in enumerate(self.pending, 1):
+            self._say("")
+            self._say(f"┌ 日记卡片 {i} ──────────────────────────")
+            self._say(f"│ 事件  {p.text}")
+            detail = str(getattr(p, "detail", "") or "")
+            if detail:
+                self._say(f"│ 描述  {detail}")
+            self._say(f"│ 类型  {getattr(p, 'fact_type', '') or '事件'}")
+            layer = getattr(p, "shared", None)
+            where = "双方都知道" if layer else "只有自己知道"
+            hint = str(getattr(p, "scope_hint", "") or "")
+            self._say(f"│ 层    {where}" + (f"（{hint}）" if hint else ""))
+            if getattr(p, "relay_text", ""):
+                self._say(f"│ 转达  {p.relay_text}（原话留在你自己这边）")
+            self._say("└──────────────────────────────────────")
+        self._say("")
+        self._say("  /confirm yes            按上面的提议记下来")
+        self._say("  /confirm yes shared     记下来，双方都知道")
+        self._say("  /confirm yes private    记下来，只有自己知道")
+        self._say("  /confirm yes --text 新说法   改内容再记")
+        self._say("  /confirm no             不记")
 
     # ---------- 对话 ----------
 
@@ -1298,13 +1429,7 @@ class Repl:
             self._say(f"⚠ {reply.error_detail}")
         if reply.pending:
             self.pending = list(reply.pending)
-            self._say("")
-            for p in reply.pending:
-                self._say(f"要记住吗？「{p.text}」"
-                          f"（写进 {p.scope}）—— /confirm yes 或 /confirm no")
-                if p.relay_text:
-                    self._say(f"要带到 TA 那里吗？「{p.relay_text}」"
-                              f"（原话留在你自己这边）")
+            self._say_card()
         return 0
 
 
