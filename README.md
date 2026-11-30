@@ -16,13 +16,14 @@
 当前形态是**终端命令行**——这是实现顺序，不是产品边界。
 
 
-两份正式文档在同目录：
+仓库里只有**一份正式文档**：
 
-- **《第三把椅子-项目立项书》**（108 页）——为什么做、验证什么、什么条件下停、
-  每个技术选择的拍板理由。
-- **《第三把椅子-项目启动书》**（160 页）——有什么功能、每块干什么、怎么实现、
-  数据格式、接口契约、隐私边界、部署与工程实践。
-  还没定下来的部分集中在**第 16 章「待定区域」**。
+- **《第三把椅子-后端开发文档 v4.22》**（`第三把椅子-后端开发文档-v4.22.md`
+  与同名 `.docx`）——后端权威开发规格。六大篇章加两个附录：
+  产品与业务规约、系统总体架构、各模块详细设计、数据契约、
+  工程规范与故障处理与质量保障、项目实施与边界说明，
+  外加术语表与变更记录。
+  全文按**已实现 / 设计规格待实现 / 未来拓展暂不开发**三类标记区分状态。
 
 
 
@@ -1980,55 +1981,31 @@ python tools/memory_bench.py --layer answers  # 回答：回答里有没有用�
 
 ## 文档
 
-仓库里只有**最新一版**：
+仓库里只有**一份正式文档**：
 
 | 文档 | 文件 | 回答什么 |
 | --- | --- | --- |
-| **立项书** | `第三把椅子-项目立项书-v0.1.docx` / `.pdf` | 决策档案：拍板台账、停止条件、评审清单 |
-| 立项书评审版 | `第三把椅子-立项书-评审版-v0.1.docx` / `.pdf` | 给评审会看的精简版 |
-| **项目启动书** | `第三把椅子-项目启动书-v0.1.docx` / `.pdf` | 四层：为什么要做 / 做什么 / 怎么做 / 怎么管 |
-| **技术规格** | `第三把椅子-技术规格-v0.1.docx` / `.pdf` | 模块实现说明、字段明细、工程问题清单 |
+| **后端开发文档** | `第三把椅子-后端开发文档-v4.22.md` / `.docx` | 后端权威开发规格：业务规约、总体架构、模块设计、数据契约、工程规范与故障处理、边界说明 |
 
-**两份文档不重复**：立项书是**决策档案**（为什么这么定 + 研发过程记录）；
-项目启动书是**执行文档**（四层结构，只讲软件产品本身）。
-研发过程记录（工程问题清单、终端命令表、测试脚本清单）
-一律进立项书附录，不进项目启动书正文。
+这份文档由原先的立项书、项目启动书、技术规格与附录契约四份材料整合而成，
+四份来源文档已删除，内容以整合版为准。**历年的旧版一律删除。**
 
-**目录可点击跳转**：docx 与 PDF 里都能点。构建时会把 Word 生成的
-「HYPERLINK 域」换成真正的 `<w:hyperlink w:anchor>` 元素——
-域在 Word 里能点，但 WPS / Pages / Google Docs 只认元素。
+状态标记：`✅已实现` / `📐设计规格待实现` / `🔮未来拓展暂不开发`，
+标记置于对应标题之后。
 
-历年的旧版一律删除。
-**当前文档集是 v0.1**（文档体系刚成形，版本号从头起算；
-不维护变更记录，改动看 Git 历史）。
+**目录可点击跳转**：Markdown 目录锚点由 `_build/gen_toc.py` 按标题自动生成，
+Word 版的目录是域，可在 Word 里按 F9 刷新。
 
-出了新版本要做三件事：改 `.gitignore` 里那几行的版本号、
-`git rm` 上一版、删掉上一版的文件。
-
-### 怎么重建这两份文档
+### 校验与重建
 
 ```powershell
-cd _build
-python charter_main.py        # 立项书       -> ../第三把椅子-项目立项书-v<版本>.docx
-python make_review.py         # 立项书评审版 -> ../第三把椅子-立项书-评审版-v<版本>.docx
-python project_main.py        # 项目启动书   -> ../第三把椅子-项目启动书-v<版本>.docx
-cd ..
-
-# 导出 PDF（走 Word COM，本机要装 Word）
-powershell -ExecutionPolicy Bypass -File _build\export.ps1
-powershell -ExecutionPolicy Bypass -File _build\export_review.ps1
-powershell -ExecutionPolicy Bypass -File _build\export_project.ps1
+python _build\validate_doc.py   # 结构与禁用内容校验（标题标记、重复标题、禁用项）
+python _build\check_toc.py      # 目录锚点与正文标题是否一一对应
+python _build\gen_toc.py        # 按标题重新生成目录
+python _build\md_to_docx.py     # Markdown -> Word（复用 charter_lib 的 Builder 排版）
 ```
 
-源码分片：`_build/charter_s*.py` 是立项书，`_build/project_p1..p6.py` 是项目启动书，
 公共排版库是 `_build/charter_lib.py`（`Builder`：h1-h4、body、bullet、table、flow、code、note）。
-
-**项目启动书的技术章节是从立项书搬过来的**，由 `_build/gen_project.py`
-自动生成 `_build/project_gen.py`：搬内容、重编号、改正文里的交叉引用。
-要改技术内容，改立项书对应章节后重新生成（不要手改 `project_gen.py`）。
-
-`_build/fix_toc_links.py` 在 Word 导出后跑一次，把目录里的
-「HYPERLINK 域」换成真正的超链接元素（导出脚本已经自动调用）。
 
 **构建需要一个带 lxml 的 Python**（脚本会自动找：`.venv` →
 Codex 自带运行时 → PATH 上的 `python`）。
