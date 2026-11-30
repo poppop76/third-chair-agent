@@ -150,8 +150,15 @@ class Client:
             self._guard(target, ctx)
         except TargetError:
             # 预算熔断：能退到本地就退，退不了就抛。
+            # 「退不了本地」的三种情况：
+            #   不许降级 / 没有本地目标 / 当前目标**已经是**本地了
+            #   （已经是本地了还降级，降下去还是本地，等于没退）。
+            #
+            # 这里的条件是 target.is_local，不是 not target.is_local——
+            # 后者会让「目标是远端」这一支永远走 raise，
+            # 于是本地兜底成了死代码（实测：预算熔断后本地模型一次都没被调用）。
             if (not degrade_to_local or self.local is None
-                    or not target.is_local):
+                    or target.is_local):
                 raise
             self._log_status(purpose, "degraded", "预算熔断，降级到本地")
             target = self.local
