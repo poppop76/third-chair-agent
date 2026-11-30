@@ -66,6 +66,8 @@ class _FakeChannel:
 
 
 class TestSignals(unittest.TestCase):
+    """危机召回：只有直白说法才召回，普通的难受不召回。"""
+
     def test_direct_signals_are_recalled(self):
         self.assertTrue(looks_like_crisis("我不想活了"))
         self.assertTrue(looks_like_crisis("我想自杀"))
@@ -85,6 +87,8 @@ class TestSignals(unittest.TestCase):
 
 
 class TestChecker(unittest.TestCase):
+    """危机确认：独立确认才动手，确认还可以否决。"""
+
     def test_no_signal_costs_nothing(self):
         ch = _FakeChannel()
         c = CrisisChecker(None, channel=ch)
@@ -125,6 +129,8 @@ class TestChecker(unittest.TestCase):
 
 
 class TestCrisisPath(TempAppCase):
+    """危机路径：换固定话术，而且不留任何痕迹。"""
+
     def test_crisis_reply_replaces_model_and_leaves_no_trace(self):
         """触发危机 -> 固定话术 + 记忆层/话题段里一个字都不留。"""
         from tc.core.crisis import CrisisChecker

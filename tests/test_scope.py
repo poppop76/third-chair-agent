@@ -19,6 +19,8 @@ from tc.memory.scope import (
 
 
 class TestScopeTable(unittest.TestCase):
+    """可见范围表：形态 + 身份 -> 允许读哪些层。"""
+
     def test_chat_allows_shared_and_own_private(self):
         self.assertEqual(allowed_scopes("chat", "A"), frozenset({"shared", "p_A"}))
         self.assertEqual(allowed_scopes("chat", "B"), frozenset({"shared", "p_B"}))
@@ -35,6 +37,8 @@ class TestScopeTable(unittest.TestCase):
 
 
 class TestWriteGate(unittest.TestCase):
+    """写入门禁：调解形态要双方确认、约定类要确认才进共享层。"""
+
     class F:
         def __init__(self, t, subject=None, promote=False, both=False):
             self.type = t
@@ -68,6 +72,8 @@ class TestWriteGate(unittest.TestCase):
 
 
 class TestRealIsolation(TempAppCase):
+    """真隔离：A 的私密层 B 检索不到，调解形态下私密层完全不读。"""
+
     def test_private_entry_not_retrievable_by_other_user(self):
         self.app.store.append("p_A", "情绪", "公司那边出点事，我很累")
         self.app.index.rebuild_scope("p_A")

@@ -16,6 +16,8 @@ from tc.audit.symmetry import run as run_symmetry
 
 
 class TestLeakAudit(TempAppCase):
+    """泄露审计：每条路径都要过；闸门被绕过时它必须报出来。"""
+
     def test_all_paths_pass(self):
         self.app.store.append("p_A", "情绪", "公司那边出点事，我很累")
         self.app.store.append("shared", "约定", "10 月 25 日一起去美术馆")

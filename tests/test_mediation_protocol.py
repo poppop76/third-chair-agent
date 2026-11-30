@@ -24,6 +24,8 @@ def _now():
 
 
 class TestMediationProtocol(unittest.TestCase):
+    """调解会话：两边交齐才翻，一人份不算。"""
+
     def setUp(self):
         self.s = create_session(["A", "B"], _now())
 
@@ -64,6 +66,8 @@ class TestMediationProtocol(unittest.TestCase):
 
 
 class TestHardGate(TempAppCase):
+    """调解硬门：没交齐不许翻。"""
+
     def test_translate_refused_before_both_submitted(self):
         from tc.mediation.pipeline import translate_session
         from tc.mediation.session import SessionStore, submit

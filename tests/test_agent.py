@@ -49,6 +49,8 @@ def _tool_call(name, args):
 
 
 class TestChannel(unittest.TestCase):
+    """通道：结构化提交的字段类型、解析失败与错误上报。"""
+
     def test_tool_path_returns_typed_data(self):
         tgt = _FakeTarget([_tool_call("submit", {"reply": "在的", "intensity": 0.3})])
         ch = Channel(None, submit_tool=as_tool("submit", "提交", {
@@ -122,6 +124,8 @@ class TestChannel(unittest.TestCase):
 
 
 class TestJudgeFallback(unittest.TestCase):
+    """判定不可用时的兜底：宁可不判，也不要乱判。"""
+
     def test_failed_judgement_falls_back_to_neutral(self):
         """判定失败 -> 落中性，不落 withdrawn。"""
         j = Judgement.neutral("超时")
@@ -135,6 +139,8 @@ class TestJudgeFallback(unittest.TestCase):
 
 
 class TestCritiqueSemantics(unittest.TestCase):
+    """审稿语义：blocking 与 minor 的区别，以及意见怎么渲染。"""
+
     def test_blocking_issue_implies_fail(self):
         c = Critique(passes=False, issues=[
             {"kind": "asymmetric", "severity": "blocking",
@@ -160,6 +166,8 @@ class TestCritiqueSemantics(unittest.TestCase):
 
 
 class TestLoopBudget(unittest.TestCase):
+    """回合预算：轮数、工具次数、提交收尾与工具回喂。"""
+
     def test_turn_limit_is_enforced(self):
         """模型一直要工具 -> 循环必须被预算停下来。"""
         def _tool(name="search_memory"):

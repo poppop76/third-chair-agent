@@ -66,6 +66,8 @@ def _reply(text="嗯，听着就挺累的。今天是发生了什么吗？"):
 
 
 class TestBudgetGate(unittest.TestCase):
+    """预算闸门：每一轮都计数，超了就不许发出去。"""
+
     def setUp(self):
         self.tmp = make_tempdir()
         self.addCleanup(remove_tempdir, self.tmp)
@@ -285,6 +287,8 @@ class TestErrorClassification(unittest.TestCase):
 
 
 class TestPrivacyGate(unittest.TestCase):
+    """隐私闸门：没授权的私密层不许出网，授权了就放行。"""
+
     def test_private_injection_blocks_the_remote_call(self):
         """私密层被注入了、又没有授权外发 -> 不许发往远端。"""
         tgt = _FakeTarget([_reply()])
@@ -322,6 +326,8 @@ class _SlowDecider:
 
 
 class TestExtractTimeout(TempAppCase):
+    """提取超时：慢的那一次不许拖住整轮。"""
+
     def test_slow_extraction_does_not_block_the_turn(self):
         """回复已经好了，就不该为了慢的记忆提取让用户干等。"""
         app = self.app
@@ -342,6 +348,8 @@ def _call(name, args):
 
 
 class TestDuplicateSearch(unittest.TestCase):
+    """反打转：同一件事不许反复查。"""
+
     def _run(self, script, handler_calls):
         class _T:
             name = "fake"

@@ -65,9 +65,17 @@ class TestCharterSourcesAreImportable(unittest.TestCase):
     """源文件语法坏了，必须当场暴露。"""
 
     def test_every_charter_source_imports(self):
+        """每个文档源文件都必须能 import。
+
+        为什么这条重要：文档装配器是**把源文件当文本解析**的，
+        所以源文件语法坏了不会让构建失败——它会被**静默吞掉**。
+        （charter_s4b.py 就这样丢过一整章，见工程问题清单 E48 之前的记录。）
+        """
         for path in _sources():
             with self.subTest(file=path.name):
-                importlib.import_module(path.stem)
+                module = importlib.import_module(path.stem)
+                self.assertIsNotNone(module,
+                                     f"{path.name} import 出来是空的")
 
 
 class TestGeneratorKeepsEverySection(unittest.TestCase):

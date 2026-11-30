@@ -26,6 +26,8 @@ from tc.memory.date_mode import (
 
 
 class TestDateMode(unittest.TestCase):
+    """约会模式：结束不等于还原，必须等系统回报。"""
+
     def setUp(self):
         self.store = DateModeStore()
 
@@ -86,6 +88,8 @@ class TestDateMode(unittest.TestCase):
 
 
 class TestDateModeFacade(unittest.TestCase):
+    """约会模式的对外接口。"""
+
     def setUp(self):
         from tc.llm.providers.base import MockTarget
         from tc.plugin import ThirdChair

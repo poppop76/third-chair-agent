@@ -58,6 +58,8 @@ TRANSLATE_SCHEMA = {
 
 
 class TestCoerce(unittest.TestCase):
+    """类型清洗：转不了就丢掉，绝不猜。"""
+
     def test_keeps_correct_types(self):
         out = coerce_to_schema(
             {"valence": -0.3, "intensity": 0.4, "wants_continue": True,
@@ -98,6 +100,8 @@ class TestCoerce(unittest.TestCase):
 
 
 class TestLineProtocol(unittest.TestCase):
+    """行式协议：点号键、只认允许的键、思维链要剥掉。"""
+
     def test_parses_dotted_keys(self):
         lines = parse_kv_lines(
             "A.feeling: 听起来有点委屈\nA.need: 想被认真听见")

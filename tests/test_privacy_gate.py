@@ -88,13 +88,26 @@ class TestGateUnit(unittest.TestCase):
             self.client._assert_privacy(self.remote, ctx)
 
     def test_authorized_private_passes(self):
+        """**明确授权**之后，私密层可以随对话进模型（不该被拦）。
+
+        写成 try/except + fail，而不是「直接调、不抛就算过」：
+        后者在闸门被改成什么都不做时依然是绿的，
+        而且失败时没有一句人话告诉你是哪一条没过。
+        """
         ctx = make_context("chat", "A", release=frozenset({"p_A"}))
         with_injected(ctx, ["p_A"])
-        self.client._assert_privacy(self.remote, ctx)      # 不应抛错
+        try:
+            self.client._assert_privacy(self.remote, ctx)
+        except Exception as e:                           # noqa: BLE001
+            self.fail(f"授权后的私密层不该被拦：{type(e).__name__}: {e}")
 
     def test_shared_always_passes(self):
+        """共享层双方都知道，永远可以出网。"""
         ctx = with_injected(make_context("chat", "A"), ["shared"])
-        self.client._assert_privacy(self.remote, ctx)
+        try:
+            self.client._assert_privacy(self.remote, ctx)
+        except Exception as e:                           # noqa: BLE001
+            self.fail(f"共享层不该被拦：{type(e).__name__}: {e}")
 
 
 class TestToolLevelFilter(unittest.TestCase):

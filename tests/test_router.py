@@ -19,6 +19,8 @@ from tc.llm.router import pick
 
 
 class TestRouter(unittest.TestCase):
+    """路由：翻译与陪伴都优先远端。"""
+
     def test_translate_prefers_remote(self):
         ctx = make_context("chat", "A")
         self.assertEqual(pick("translate", ctx).layer, "remote")
@@ -41,6 +43,8 @@ class TestRouter(unittest.TestCase):
 
 
 class TestPrivacyGate(TempAppCase):
+    """隐私闸门在路由这一层也要生效。"""
+
     def test_private_context_cannot_reach_remote(self):
         ctx = with_injected(self.app.context(), ["p_A"])
         remote = MockTarget("mock:remote", is_local=False)
@@ -48,13 +52,22 @@ class TestPrivacyGate(TempAppCase):
             self.app.client._assert_privacy(remote, ctx)
 
     def test_clean_context_may_reach_remote(self):
+        """没有私密层注入时，远端当然放行。"""
         ctx = with_injected(self.app.context(), ["shared"])
         remote = MockTarget("mock:remote", is_local=False)
-        self.app.client._assert_privacy(remote, ctx)   # 不应抛错
+        try:
+            self.app.client._assert_privacy(remote, ctx)
+        except Exception as e:                           # noqa: BLE001
+            self.fail(f"干净上下文不该被拦：{type(e).__name__}: {e}")
 
     def test_local_target_always_allowed(self):
+        """本地目标永远放行——它本来就不出设备。"""
         ctx = with_injected(self.app.context(), list(PRIVATE_SCOPES))
-        self.app.client._assert_privacy(MockTarget("mock:local", is_local=True), ctx)
+        local = MockTarget("mock:local", is_local=True)
+        try:
+            self.app.client._assert_privacy(local, ctx)
+        except Exception as e:                           # noqa: BLE001
+            self.fail(f"本地目标不该被拦：{type(e).__name__}: {e}")
 
     def test_authorized_private_may_reach_remote(self):
         """**明确授权**之后，私密层可以随对话进模型。
@@ -65,7 +78,10 @@ class TestPrivacyGate(TempAppCase):
         ctx = make_context("chat", "A", release=frozenset({"p_A"}))
         with_injected(ctx, ["p_A"])
         remote = MockTarget("mock:remote", is_local=False)
-        self.app.client._assert_privacy(remote, ctx)   # 不应抛错
+        try:
+            self.app.client._assert_privacy(remote, ctx)
+        except Exception as e:                           # noqa: BLE001
+            self.fail(f"授权后的私密层不该被拦：{type(e).__name__}: {e}")
 
 
 if __name__ == "__main__":

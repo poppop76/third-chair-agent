@@ -26,6 +26,8 @@ BASE = datetime(2026, 11, 20, 10, 0, tzinfo=timezone.utc)
 
 
 class TestTopicParsing(unittest.TestCase):
+    """话题标签：多标签拆分、去重、数量上限。"""
+
     def test_split_multiple_topics(self):
         self.assertEqual(_split_topics("工作压力、失眠"),
                          ["工作压力", "失眠"])
@@ -137,6 +139,8 @@ class TestTopicIsRetrievable(unittest.TestCase):
 
 
 class TestFactDecisionCarriesTopic(unittest.TestCase):
+    """话题标签要跟着判定结果一起走。"""
+
     def test_topic_field(self):
         d = FactDecision(topic=["工作压力"])
         self.assertEqual(d.topic, ["工作压力"])

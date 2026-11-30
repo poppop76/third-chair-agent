@@ -120,6 +120,8 @@ class StubCritic:
 # ---------------- 单元层 ----------------
 
 class TestPersonalityUnit(unittest.TestCase):
+    """性格定义：未知 key、取值归一、默认无语气、key 唯一。"""
+
 
     def test_unknown_key_returns_none(self):
         """认不出的 key 返回 None——不静默退回默认。
@@ -273,6 +275,8 @@ class TestPersonalityUnit(unittest.TestCase):
 # ---------------- 状态层 ----------------
 
 class TestPersonaState(unittest.TestCase):
+    """性格状态：默认是默认性格，状态文件读得回来。"""
+
 
     def test_new_state_defaults_to_default_persona(self):
         self.assertEqual(UserState(user="A").persona, "default")
@@ -282,6 +286,8 @@ class TestPersonaState(unittest.TestCase):
         self.assertEqual(st.persona, "energetic")
 
 class TestPluginPersona(unittest.TestCase):
+    """性格切换的对外接口：列出、读取、切换要落盘。"""
+
 
     def setUp(self) -> None:
         self.tmp = make_tempdir("persona-")

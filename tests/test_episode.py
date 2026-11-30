@@ -106,6 +106,8 @@ class TestVisibility(unittest.TestCase):
 
 
 class TestRetrieval(unittest.TestCase):
+    """话题段检索：按话题、按关键词，以及查不到。"""
+
     def setUp(self):
         self.s = InMemoryEpisodeStore()
         self.s.append_turn(

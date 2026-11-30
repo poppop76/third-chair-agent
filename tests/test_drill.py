@@ -45,6 +45,8 @@ def _level(name, items):
 
 
 class TestTokenEstimate(unittest.TestCase):
+    """token 估算：中文一字一个，英文四字一个。"""
+
     def test_cjk_counts_one_per_char(self):
         self.assertEqual(estimate_tokens("今天被批评"), 5)
 

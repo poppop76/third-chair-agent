@@ -120,9 +120,10 @@ class TestNormalTurn(_PipelineCase):
         """
         r = self.chair.chat("我们约好下周三一起去美术馆")
         claimed = any(p in r.text for p in ("记下了", "存好了", "已经记"))
-        if claimed:
-            self.assertTrue(r.wrote,
-                            f"回复说「{r.text}」，但这一轮没写任何记忆")
+        # **不要写成 if claimed:** 那样模型没这么说的时候分支一次都不进，
+        # 用例一直是绿的——断言要无条件地成立。
+        self.assertFalse(claimed and not r.wrote,
+                         f"回复说「{r.text}」，但这一轮没写任何记忆")
 
     def test_a_claiming_model_does_not_get_to_claim(self):
         """模型宣布「记下了」-> 出口闸门不许把这句话放出去。

@@ -17,6 +17,8 @@ from tc.infra import keyring
 
 
 class TestKeyring(unittest.TestCase):
+    """密钥保管：存取往返、磁盘上不是明文、不同服务不串。"""
+
     def setUp(self):
         # 临时目录放在工作区内：系统 %TEMP% 在受限环境下不可写。
         import shutil

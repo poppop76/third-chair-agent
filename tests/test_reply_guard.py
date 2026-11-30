@@ -82,6 +82,8 @@ def _payload(reply, **kw):
 
 
 class TestProtocolTokens(unittest.TestCase):
+    """协议词要从 schema 推出来，不是人工词表。"""
+
     def test_tokens_come_from_schema_not_a_hand_written_list(self):
         toks = protocol_tokens(REPLY_SCHEMA)
         self.assertIn("memory_content", toks)
@@ -107,6 +109,8 @@ class TestProtocolTokens(unittest.TestCase):
 
 
 class TestInspect(unittest.TestCase):
+    """形态闸门：思维链、JSON、赋值协议要拦，正常回复要放。"""
+
     def test_leaked_reasoning_is_rejected(self):
         v = inspect(LEAK, schema=REPLY_SCHEMA)
         self.assertFalse(v.ok)
@@ -269,6 +273,8 @@ class TestStatusQuote(unittest.TestCase):
 
 
 class TestMemoryContract(unittest.TestCase):
+    """记忆契约：说记了就得真记。"""
+
     def test_worth_true_but_empty_content_is_a_defect(self):
         d = memory_contract({"worth_remembering": True, "memory_content": ""},
                             REPLY_SCHEMA)
@@ -288,6 +294,8 @@ class TestMemoryContract(unittest.TestCase):
 
 
 class TestRepairMessage(unittest.TestCase):
+    """纠正说明要说清哪里不对，并让它自己重写。"""
+
     def test_message_says_what_is_wrong_and_asks_for_a_rewrite(self):
         v = inspect(LEAK, schema=REPLY_SCHEMA)
         msg = repair_message(v.defects, field_name="reply", max_sent=3)
@@ -299,6 +307,8 @@ class TestRepairMessage(unittest.TestCase):
 
 
 class TestLoopGate(unittest.TestCase):
+    """闸门在循环里的效果：重写一次，还不行就降级。"""
+
     def _loop(self, script):
         tgt = _FakeTarget(script)
         loop = AgentLoop(None)
@@ -347,6 +357,8 @@ class TestLoopGate(unittest.TestCase):
 
 
 class TestStreamingAbort(unittest.TestCase):
+    """流式到一半发现是推演，立刻中断。"""
+
     def test_delta_adapter_aborts_on_a_fatal_defect(self):
         """流式到一半发现是推演 -> 立刻中断，别让用户看完。"""
         seen = []
@@ -420,6 +432,8 @@ class _LeakingTarget(MockTarget):
 
 
 class TestOrchestratorGate(TempAppCase):
+    """泄漏的回复不许到用户眼前。"""
+
     def test_leaked_reply_never_reaches_the_user(self):
         app = self.app
         app.client.remote = _LeakingTarget("mock:leak", is_local=False)

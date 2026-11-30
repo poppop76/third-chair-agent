@@ -147,6 +147,8 @@ def _chair() -> ThirdChair:
 
 
 class TestHintPool(unittest.TestCase):
+    """提示池：相关性、冷却、一次一件事、方向不能反。"""
+
     def setUp(self):
         self.pool = HintPool()
 
@@ -232,6 +234,8 @@ class TestHintBlockWording(unittest.TestCase):
 
 
 class TestHintBlock(unittest.TestCase):
+    """提示块：给模型看的背景要说清「这是什么、怎么用」。"""
+
     def test_block_says_it_is_background(self):
         block = hint_block([Hint(text="最近有点想跟你多待一会儿")])
         self.assertIn("背景", block)

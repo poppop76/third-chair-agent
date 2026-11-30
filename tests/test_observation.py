@@ -31,6 +31,8 @@ from tc.memory.observation import (
 
 
 class TestNoCoordinates(unittest.TestCase):
+    """坐标不落盘：只留地点名与语义锚点。"""
+
     def test_trip_has_no_coordinate_fields(self):
         """这一层的输入里没有经纬度。
 
@@ -52,6 +54,8 @@ class TestNoCoordinates(unittest.TestCase):
 
 
 class TestModeConfidence(unittest.TestCase):
+    """交通方式判定：置信度不够就不许说「开车」。"""
+
     def test_low_confidence_is_not_known(self):
         t = Trip(mode=MODE_CAR, mode_confidence=0.4)
         self.assertFalse(t.mode_known)
@@ -70,6 +74,8 @@ class TestModeConfidence(unittest.TestCase):
 
 
 class TestStore(unittest.TestCase):
+    """观测存储：写入读回、按天汇总、别人看不到。"""
+
     def setUp(self):
         self.store = ObservationStore()
 
@@ -497,6 +503,8 @@ class TestDeviceLabelsNeverTransmit(unittest.TestCase):
 
 
 class TestReadObservationsTool(unittest.TestCase):
+    """观测读取工具：注册了、没数据时明说、返回摘要。"""
+
     def test_tool_is_registered(self):
         from tc.agent.tools import memory_tools
         tools = memory_tools(None, store=None)
@@ -535,6 +543,8 @@ class TestReadObservationsTool(unittest.TestCase):
 
 
 class TestDailyDefaults(unittest.TestCase):
+    """观测的日默认值。"""
+
     def test_daily_defaults(self):
         d = Daily()
         self.assertEqual(d.driving_km, 0.0)

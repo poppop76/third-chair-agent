@@ -23,6 +23,8 @@ from tc.plugin import Mention, MentionSpec, ThirdChair
 
 
 class TestMentionDetection(unittest.TestCase):
+    """唤起判定：@名字、别名；像邮箱的不算。"""
+
     def setUp(self):
         self.spec = MentionSpec(names=("第三把椅子",), aliases=("小椅",))
 
@@ -79,6 +81,8 @@ class TestMentionDetection(unittest.TestCase):
 
 
 class TestChairInvocation(unittest.TestCase):
+    """被叫到才回答；@要从正文里摘掉。"""
+
     def setUp(self):
         self.chair = ThirdChair(target=MockTarget("mock", is_local=True),
                                 name="第三把椅子", aliases=("小椅",))

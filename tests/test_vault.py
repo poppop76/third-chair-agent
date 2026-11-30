@@ -40,6 +40,8 @@ class _Item:
 
 
 class TestDisplayView(unittest.TestCase):
+    """列表视图：分页、过滤、带上原文。"""
+
     def _items(self):
         return [
             _Item(text="周末一起去看展", fact_type="约定", content_hash="a1",
@@ -76,6 +78,8 @@ class TestDisplayView(unittest.TestCase):
 
 
 class TestExportBundle(unittest.TestCase):
+    """导出包：按层分组，带上原文。"""
+
     def test_bundle_groups_by_scope_and_keeps_text(self):
         b = export_bundle([_Item(text="甲", content_hash="a", scope="p_A"),
                            _Item(text="乙", content_hash="b", scope="shared")])
@@ -85,6 +89,8 @@ class TestExportBundle(unittest.TestCase):
 
 
 class TestWipe(TempAppCase):
+    """彻底删除：层与索引一起没。"""
+
     def test_wipe_removes_the_layer_and_its_index(self):
         app = self.app
         app.store.append("p_A", "约定", "周末一起去看展")

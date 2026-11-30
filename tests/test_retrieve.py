@@ -76,6 +76,8 @@ class _Entry:
 
 
 class TestKeywordScore(unittest.TestCase):
+    """关键词打分：方向是「查询被覆盖了多少」，日期要加分。"""
+
     def test_direction_is_query_coverage(self):
         """长记忆里命中查询的两个字，应当算「完全命中」。"""
         from tc.memory.retrieve import Retriever
@@ -95,6 +97,8 @@ class TestKeywordScore(unittest.TestCase):
 
 
 class TestSearchFilter(unittest.TestCase):
+    """检索过滤：向量再噪也拦不住关键词命中；负余弦要归零。"""
+
     def _retriever(self, items, cosines):
         """造一个可控的检索器：命中固定、余弦固定。"""
         store = _Store(items)

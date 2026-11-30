@@ -15,6 +15,8 @@ from tc.memory.index import FileState, VectorIndex
 
 
 class TestStore(TempAppCase):
+    """MD 真相源：文件格式、条目解析、重复陈述折叠。"""
+
     def test_append_creates_file_with_frontmatter(self):
         e = self.app.store.append("shared", "约定", "10 月 25 日一起去美术馆")
         self.assertTrue(e.content_hash)
@@ -87,6 +89,8 @@ class TestStore(TempAppCase):
 
 
 class TestIndex(TempAppCase):
+    """向量索引：MD 变了要标过期，重建要归一化。"""
+
     def test_state_stale_when_md_changes(self):
         self.app.store.append("shared", "约定", "一起去看展")
         f = self.app.store.files("shared")[0]

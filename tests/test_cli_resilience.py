@@ -32,6 +32,8 @@ from helpers import TempAppCase  # noqa: E402
 
 
 class TestTerminalResilience(TempAppCase):
+    """终端韧性：一轮崩了不能带着终端一起崩。"""
+
     def _cli(self):
         cli = Repl(self.app, ui=_NoUI())
         return cli

@@ -78,8 +78,13 @@ class TestSprites(unittest.TestCase):
         self.assertIn("记忆", frame_for("search", 0))
 
 
-class TestDisabledUI:
-    """关掉就是零。"""
+class TestDisabledUI(unittest.TestCase):
+    """关掉就是零。
+
+    注意：这个类原来**没有继承 TestCase**——
+    所以 unittest 根本不收集它，下面两条用例从来没跑过。
+    文件看起来有测试、实际是空的，正是「有产出」这条线要抓的东西。
+    """
 
     def test_disabled_writes_nothing(self):
         buf = io.StringIO()
@@ -105,6 +110,8 @@ class TestDisabledUI:
 
 
 class TestDrawing(unittest.TestCase):
+    """像素动效：画完要清、每个阶段有自己的标签。"""
+
     def test_draws_and_clears(self):
         buf = _FakeTTY()
         ui = PixelUI(buf)

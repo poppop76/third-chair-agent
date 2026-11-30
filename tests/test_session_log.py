@@ -27,6 +27,8 @@ from tc.llm.providers.base import MockTarget  # noqa: E402
 
 
 class TestChatLog(unittest.TestCase):
+    """会话日志：只留完整的问答对，按轮数窗口取。"""
+
 
     def setUp(self) -> None:
         self.tmp = make_tempdir("chatlog-")
@@ -113,6 +115,8 @@ class TestChatLog(unittest.TestCase):
 
 
 class TestPluginSessionApi(unittest.TestCase):
+    """会话接口：新建、回到旧会话、读当前会话。"""
+
 
     def setUp(self) -> None:
         self.tmp = make_tempdir("plugin-session-")

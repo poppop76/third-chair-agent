@@ -25,6 +25,8 @@ from helpers import TempAppCase  # noqa: E402
 
 
 class TestPluginErrorContract(TempAppCase):
+    """错误契约：出错要结构化返回，不是抛异常。"""
+
     def test_chat_returns_structured_error_instead_of_raising(self):
         chair = self.app.chair
 

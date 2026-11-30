@@ -33,6 +33,8 @@ from helpers import TempAppCase  # noqa: E402
 
 
 class TestTypewriter(unittest.TestCase):
+    """打字机：逐字渲染、速率低于瞬时、清空要擦掉已写的。"""
+
     def test_push_is_rendered(self):
         buf = io.StringIO()
         tw = Typewriter(buf, cps=200.0)

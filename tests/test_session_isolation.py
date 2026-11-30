@@ -28,6 +28,8 @@ from helpers import TempAppCase, remove_tempdir   # noqa: F401
 
 
 class TestSessionIsolation(TempAppCase):
+    """会话隔离：A 与 B 不共用文件、互相读不到历史。"""
+
     def _chair(self, user: str):
         """同一份存储下的另一个身份。"""
         c = self.app.chair

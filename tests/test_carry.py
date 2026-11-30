@@ -28,6 +28,8 @@ from tc.plugin import ThirdChair
 
 
 class TestLeakRatio(unittest.TestCase):
+    """转达泄漏率：照抄原话的重合度必须算得出来。"""
+
     def test_verbatim_is_one(self):
         raw = "他最近总不回消息，我很难过"
         self.assertEqual(relay_leak_ratio(raw, raw), 1.0)
@@ -42,6 +44,8 @@ class TestLeakRatio(unittest.TestCase):
 
 
 class TestCarryAPI(unittest.TestCase):
+    """转达账本：建账、拒收照抄、投递前撤回。"""
+
     def setUp(self):
         self.chair = ThirdChair(target=MockTarget("mock", is_local=True),
                                 storage=__import__(

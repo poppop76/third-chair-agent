@@ -95,6 +95,8 @@ class TestEmbedContract(unittest.TestCase):
 # ---------------- B. 装配 ----------------
 
 class TestAssembly(unittest.TestCase):
+    """装配：端点必须有、provider 要能建出目标、本地端点要标出来。"""
+
     def test_requires_an_endpoint(self):
         with self.assertRaises(PluginError):
             ThirdChair()
@@ -134,6 +136,8 @@ class TestAssembly(unittest.TestCase):
 # ---------------- C. 记忆能力 ----------------
 
 class TestMemoryAPI(unittest.TestCase):
+    """记忆写入门禁：约定走共享层、事件走私密层、调解形态不许写。"""
+
     def setUp(self):
         self.chair = ThirdChair(target=MockTarget("mock", is_local=True),
                                 storage=InMemoryStorage())
@@ -246,6 +250,8 @@ class TestFileStorageBackend(unittest.TestCase):
 # ---------------- D. 调解硬门 ----------------
 
 class TestMediation(unittest.TestCase):
+    """调解：没交齐不许翻、翻译要给两边不同的文本、不能交两次。"""
+
     def setUp(self):
         self.chair = ThirdChair(target=MockTarget("mock", is_local=True),
                                 storage=InMemoryStorage())
@@ -288,6 +294,8 @@ class TestMediation(unittest.TestCase):
 # ---------------- E. 异步 ----------------
 
 class TestAsync(unittest.TestCase):
+    """异步外观：跟同步版形状一致。"""
+
     def test_async_chat_works(self):
         chair = ThirdChair(target=MockTarget("mock", is_local=True),
                            storage=InMemoryStorage())
@@ -403,6 +411,8 @@ class TestTerminalIsPluginClient(unittest.TestCase):
 # ---------------- G. 公开契约 ----------------
 
 class TestPublicContract(unittest.TestCase):
+    """公开契约：导出的名字、返回类型、存储协议。"""
+
     def test_all_exports_exist(self):
         import tc.plugin as plugin
         for name in plugin.__all__:
