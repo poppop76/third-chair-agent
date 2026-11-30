@@ -41,14 +41,14 @@ def make_app(tag: str) -> App:
 
 
 def show_card(pending) -> None:
+    from tc.plugin import LEVEL_HINTS, LEVEL_LABELS
     for i, p in enumerate(pending, 1):
+        lv = getattr(p, "level", None) or "private"
         print(f"┌ 日记卡片 {i} ──────────────────────────")
+        print(f"│ 级别  {LEVEL_LABELS.get(lv, lv)}"
+              f"（{LEVEL_HINTS.get(lv, '')}）")
+        print(f"│ 性质  {getattr(p, 'fact_type', '')}")
         print(f"│ 事件  {p.text}")
-        if getattr(p, "detail", ""):
-            print(f"│ 描述  {p.detail}")
-        print(f"│ 类型  {getattr(p, 'fact_type', '')}")
-        layer = getattr(p, "shared", None)
-        print(f"│ 层    {'双方都知道' if layer else '只有自己知道'}")
         print("└──────────────────────────────────────")
 
 
@@ -59,9 +59,9 @@ def main() -> int:
         r = app.chair.chat("下周三我要去出差三天，住公司附近那个酒店。",
                            user="A", mode="chat")
         out["reply"] = r.text
-        out["pending"] = [{"text": p.text, "detail": getattr(p, "detail", ""),
+        out["pending"] = [{"text": p.text,
                            "type": getattr(p, "fact_type", ""),
-                           "shared": getattr(p, "shared", None)}
+                           "level": getattr(p, "level", None)}
                           for p in r.pending]
         print("--- 卡片 ---")
         show_card(r.pending)
@@ -71,7 +71,7 @@ def main() -> int:
         else:
             # 用户改内容 + 选「双方都知道」
             written = app.chair.confirm(r.pending, confirmed=True,
-                                        shared=True,
+                                        level="shared",
                                         text="下周三到下周五出差，住公司附近那家酒店")
             out["written"] = [{"text": w.text, "scope": w.scope,
                                "type": w.fact_type,

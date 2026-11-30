@@ -951,9 +951,7 @@ class ThirdChair:
                           fact_type=str(getattr(p, "fact_type", "")
                                         or getattr(p.fact, "type", "事件")
                                         or "事件"),
-                          detail=str(getattr(p, "detail", "") or ""),
-                          shared=getattr(p, "shared", None),
-                          scope_hint=str(getattr(p, "scope_hint", "") or ""),
+                          level=getattr(p, "level", None),
                           relay_text=str(getattr(p, "relay_text", "") or ""),
                           _pending=p)
             for p in reply.pending
@@ -1083,7 +1081,7 @@ class ThirdChair:
                              addressed=True)
 
     def confirm(self, pending, *, confirmed: bool = True,
-                shared: bool | None = None,
+                level: str | None = None,
                 text: str | None = None,
                 fact_type: str | None = None,
                 user: str | None = None,
@@ -1092,7 +1090,7 @@ class ThirdChair:
 
         参数：
             confirmed  用户点了头。
-            shared     用户选的层：True = 双方都知道，False = 只留自己这边，
+            level      用户选的级别："private" = 隐私、"shared" = 公开，
                         None = 用卡片上的提议。
             text       用户改写后的事件（None = 不改）。
             fact_type  用户改过的类型（None = 不改）。
@@ -1108,7 +1106,7 @@ class ThirdChair:
                 continue
             written = self.orchestrator.apply_pending(
                 [p._pending], ctx, confirmed=confirmed,
-                shared=shared, text=text, fact_type=fact_type)
+                level=level, text=text, fact_type=fact_type)
             for e in written:
                 out.append(self._to_item(e))
             # 转达：用户确认了才建账本。

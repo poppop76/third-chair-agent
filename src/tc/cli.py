@@ -28,11 +28,28 @@ from pathlib import Path
 
 from .app import App
 from .config import load_config
-from .plugin import MediationProtocolError
+from .plugin import (
+    LEVEL_HINTS, LEVEL_LABELS, LEVEL_PRIVATE, LEVEL_SHARED,
+    MediationProtocolError,
+)
 from .ui import PixelUI
 from .ui.typing import Typewriter
 
 PROMPT = "> "
+
+
+def _level_of(raw: str) -> str:
+    """把用户写的级别名翻成枚举值。
+
+    认中文名（隐私 / 公开）与英文名（private / shared）。
+    认不出来就按**隐私**处理——
+    级别这一格猜错的代价是把私事摊开给另一半，
+    所以宁可往严的一边倒。
+    """
+    s = str(raw or "").strip()
+    if s in (LEVEL_SHARED, LEVEL_LABELS[LEVEL_SHARED], "双方", "公开"):
+        return LEVEL_SHARED
+    return LEVEL_PRIVATE
 
 
 class _InputReader:
@@ -186,8 +203,9 @@ COMMANDS = [
     Command("/new", "[<名字>]", "新建一个会话（旧的留着，可 /resume 回去）"),
     Command("/resume", "<会话id>", "切回某个会话，继续聊"),
 
-    Command("/confirm", "<yes|no> [--shared|--private] [--type 约定] [--text 新说法]",
-            "日记卡片：确认 / 拒绝 / 改内容 / 改层"),
+    Command("/confirm",
+            "<yes|no> [--private|--shared] [--type 约定] [--text 新说法]",
+            "日记卡片：确认 / 拒绝 / 改级别 / 改性质 / 改描述"),
     Command("/diary", "[rm <序号>|edit <序号> <新说法>]",
             "我确认过的记录（可改可删）"),
     Command("/quit", "", "退出"),
@@ -1224,18 +1242,22 @@ class Repl:
         head = parts[0]
         if head not in ("yes", "no", "是", "否"):
             self._say("用法：/confirm yes 或 /confirm no")
-            self._say("也可以加选项：--shared / --private / --type 约定 / --text 新说法")
+            self._say("也可以加选项：--private / --shared / "
+                      "--level 隐私|公开 / --type 约定 / --text 新说法")
             return 1
-        shared = None
+        level = None
         new_text = None
         new_type = None
         i = 1
         while i < len(parts):
             tok = parts[i]
             if tok in ("--shared", "shared"):
-                shared = True
+                level = LEVEL_SHARED
             elif tok in ("--private", "private"):
-                shared = False
+                level = LEVEL_PRIVATE
+            elif tok in ("--level", "level") and i + 1 < len(parts):
+                i += 1
+                level = _level_of(parts[i])
             elif tok in ("--type", "type") and i + 1 < len(parts):
                 i += 1
                 new_type = parts[i]
@@ -1245,7 +1267,7 @@ class Repl:
             i += 1
         entries = self.chair.confirm(self.pending,
                                      confirmed=(head in ("yes", "是")),
-                                     shared=shared, text=new_text,
+                                     level=level, text=new_text,
                                      fact_type=new_type)
         self.pending = []
         if not entries:
@@ -1318,33 +1340,35 @@ class Repl:
     def _say_card(self) -> None:
         """把待确认的记忆画成卡片。
 
-        卡片上要有四样东西：
-            事件（一句话）、描述（经过）、类型、层。
-        「层」这一格最要紧——
-        它决定对方能不能看到这条，
-        而**这件事只有用户知道**，所以由用户点头。
+        卡片上就三格：
+            **级别**（隐私 / 公开）——决定对方能不能看到这条，
+                而**这件事只有用户知道**，所以由用户点头；
+            **性质**（约定 / 计划 / 纪念日 / 偏好 / 事件 / 情绪）；
+            **事件**（AI 润色过的一句话，用户可以改）。
+
+        为什么级别排在最上面：
+            它是三格里唯一有**不可逆后果**的一格——
+            写错了就是把私事摊开给另一半。
+            性质写错改一下就行，描述写错改一下就行。
         """
         for i, p in enumerate(self.pending, 1):
             self._say("")
             self._say(f"┌ 日记卡片 {i} ──────────────────────────")
+            lv = getattr(p, "level", None) or LEVEL_PRIVATE
+            self._say(f"│ 级别  {LEVEL_LABELS.get(lv, lv)}"
+                      f"（{LEVEL_HINTS.get(lv, '')}）")
+            self._say(f"│ 性质  {getattr(p, 'fact_type', '') or '事件'}")
             self._say(f"│ 事件  {p.text}")
-            detail = str(getattr(p, "detail", "") or "")
-            if detail:
-                self._say(f"│ 描述  {detail}")
-            self._say(f"│ 类型  {getattr(p, 'fact_type', '') or '事件'}")
-            layer = getattr(p, "shared", None)
-            where = "双方都知道" if layer else "只有自己知道"
-            hint = str(getattr(p, "scope_hint", "") or "")
-            self._say(f"│ 层    {where}" + (f"（{hint}）" if hint else ""))
             if getattr(p, "relay_text", ""):
                 self._say(f"│ 转达  {p.relay_text}（原话留在你自己这边）")
             self._say("└──────────────────────────────────────")
         self._say("")
-        self._say("  /confirm yes            按上面的提议记下来")
-        self._say("  /confirm yes shared     记下来，双方都知道")
-        self._say("  /confirm yes private    记下来，只有自己知道")
-        self._say("  /confirm yes --text 新说法   改内容再记")
-        self._say("  /confirm no             不记")
+        self._say("  /confirm yes                 按上面的提议记下来")
+        self._say("  /confirm yes private         记下来，隐私（只有你看得到）")
+        self._say("  /confirm yes shared          记下来，公开（双方都知道）")
+        self._say("  /confirm yes --type 约定      改性质")
+        self._say("  /confirm yes --text 新说法    改事件的描述")
+        self._say("  /confirm no                  不记")
 
     # ---------- 对话 ----------
 

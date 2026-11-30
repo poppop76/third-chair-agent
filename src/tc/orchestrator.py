@@ -49,7 +49,10 @@ from .core.hint_gate import (
     check_hint_text, check_reply, has_residue, texts_of,
 )
 from .core.observe import KIND_HINT, Observed
-from .core.protocol import DIARY_TYPES, SHARED, Context, InjectionLog
+from .core.protocol import (
+    DIARY_TYPES, LEVEL_HINTS, LEVEL_LABELS, LEVEL_PRIVATE, LEVEL_SHARED,
+    SHARED, Context, InjectionLog,
+)
 from .core.report import (
     ROUTE_ACCEPTED, ROUTE_DROPPED, ROUTE_PENDING,
     STATUS_FAILED, STATUS_READY, STATUS_WAITING,
@@ -350,23 +353,19 @@ class PendingFact:
     # 空串 = 用户没有要求转达，或者模型改不出来。
     # 原话永远不进这里——原话留在私密层。
     relay_text: str = ""
-    # 事件的经过（卡片上的「描述」那一行）。
-    detail: str = ""
     # 事实的类型（约定/计划/纪念日/偏好/事件/情绪）。
     fact_type: str = ""
-    # 这一条是不是「双方都知道」。
+    # 可见级别（卡片上的「级别」那一格）。
     #
-    # None = 用户还没选（卡片上的默认提议）。
-    # True  = 双方都知道 -> 写共享层。
-    # False = 只有自己知道 -> 写自己的私密层。
+    # None = 用户还没选（用卡片上的默认提议）。
+    # "private" = 隐私：只有自己看得到 -> 写自己的私密层。
+    # "shared"  = 公开：双方都知道 -> 写共享层。
     #
     # 为什么交给用户定：
-    #     「双方都知道」这件事**只有用户知道**——
+    #     「对方知不知道这件事」**只有用户知道**——
     #     AI 猜不准「你昨天跟她说的那个安排，她知不知道」。
     #     所以这一格是用户点头的，不是模型判的。
-    shared: bool | None = None
-    # 给用户看的一句话：为什么提议放这一层。
-    scope_hint: str = ""
+    level: str | None = None
 
 
 @dataclass
@@ -1731,10 +1730,6 @@ class Orchestrator:
         ftype = str(getattr(fact, "type", "") or "").strip()
         if ftype:
             d["memory_type"] = ftype
-        # 事件的经过（日记卡片上的「描述」）。
-        detail = str(getattr(fact, "detail", "") or "").strip()
-        if detail:
-            d["memory_detail"] = detail
         # 话题标签以**专门提取器**为准（它才是专门做语义判断的那次调用）。
         topics = list(getattr(fact, "topic", []) or [])
         if topics:
@@ -1794,16 +1789,12 @@ class Orchestrator:
         #     每一句都弹卡片，用户会烦到不再看卡片——
         #     那时候卡片就退化成背景噪音了。
         if _needs_diary(ftype):
-            layer = _propose_shared(ftype)
+            lv = _propose_level(ftype)
             pending.append(PendingFact(
                 fact=decision, scope=scope, text=content,
                 relay_text=getattr(decision, "relay", ""),
-                detail=str(data.get("memory_detail") or "").strip(),
                 fact_type=ftype,
-                shared=layer,
-                scope_hint=("双方都知道——写进共享层，对方也看得到"
-                            if layer else
-                            "只有自己知道——留在你自己的私密层")))
+                level=lv))
             return wrote, pending
 
         # 提示的残留**不许进记忆层**（H-4 不可存）：
@@ -1820,14 +1811,14 @@ class Orchestrator:
         return wrote, pending
 
     def apply_pending(self, pendings: list[PendingFact], ctx: Context,
-                      confirmed: bool, shared: bool | None = None,
+                      confirmed: bool, level: str | None = None,
                       text: str | None = None,
                       fact_type: str | None = None) -> list[Entry]:
         """用户确认（或拒绝）后落盘。
 
         参数：
             confirmed  用户点了头。
-            shared     用户选的层：True = 双方都知道，False = 只留自己这边，
+            level      用户选的级别："private" = 隐私、"shared" = 公开，
                         None = 用卡片上的提议。
             text       用户改写后的事件（None = 不改）。
             fact_type  用户改过的类型（None = 不改）。
@@ -1845,7 +1836,7 @@ class Orchestrator:
                 continue
             ftype = (fact_type or p.fact_type
                      or getattr(p.fact, "type", "") or "事件").strip() or "事件"
-            scope = self._resolve_pending_scope(p, ctx, shared)
+            scope = self._resolve_pending_scope(p, ctx, level)
             if scope == REJECT:
                 continue
             out.append(self._append(scope, ftype, body,
@@ -1855,25 +1846,25 @@ class Orchestrator:
 
     @staticmethod
     def _resolve_pending_scope(p: PendingFact, ctx: Context,
-                               shared: bool | None) -> str:
+                               level: str | None) -> str:
         """决定这条待确认的记忆写到哪一层。
 
         三条：
             1. 调解形态 -> 共享层要**双方都确认过**；
                单方面点头不算（那一层是「当面说好的」）。
-            2. 用户选了层 -> 用用户选的。
-               True  = 共享层（双方都知道）
-               False = 自己的私密层
+            2. 用户选了级别 -> 用用户选的。
+               公开   = 共享层（双方都知道）
+               隐私   = 自己的私密层
             3. 用户没选 -> 按门禁的默认（约定类走共享层，其余走私密层）。
         """
         if getattr(ctx, "mode", "") == "mediation":
             if getattr(p.fact, "confirmed_by_both", False):
                 return SHARED
             return REJECT
-        layer = p.shared if shared is None else shared
-        if layer is None:
+        lv = p.level if level is None else level
+        if lv is None:
             return decide_scope(p.fact, ctx, confirmed=True)
-        if layer:
+        if lv == LEVEL_SHARED:
             return SHARED
         return private_scope(getattr(ctx, "user", "A") or "A")
 
@@ -1935,18 +1926,20 @@ def _needs_diary(fact_type: str) -> bool:
     return (fact_type or "") in DIARY_TYPES
 
 
-def _propose_shared(fact_type: str) -> bool:
-    """提议放哪一层。
+def _propose_level(fact_type: str) -> str:
+    """提议一个可见级别。
 
-    约定 / 计划 / 纪念日 -> 提议「双方都知道」。
+    约定 / 计划 / 纪念日 -> 提议「公开」。
         它们天生是**共同**的事：不写共享层，
         对方那边永远不知道这件事存在。
 
-    事件 -> 提议「只有自己知道」。
+    事件 -> 提议「隐私」。
         事件大多数是「我这边发生的事」；
         真的是「我们一起做的事」时，
         用户在卡片上改一下就行——
         **这一格本来就该由用户定**，
         AI 猜不准「你昨天跟她说的那个安排，她知不知道」。
     """
-    return (fact_type or "") in ("约定", "计划", "纪念日")
+    if (fact_type or "") in ("约定", "计划", "纪念日"):
+        return LEVEL_SHARED
+    return LEVEL_PRIVATE

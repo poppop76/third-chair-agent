@@ -26,6 +26,28 @@ MODES = ("chat", "private", "mediation")
 #     用户以为记住了，其实还在等他点头。
 DIARY_TYPES = ("约定", "计划", "纪念日", "事件")
 
+# 记忆的可见级别——日记卡片上让用户选的那一格。
+#
+# 为什么是枚举而不是布尔：
+#     以后要加第三档（比如「限时公开」）时，
+#     布尔会变成三态布尔，越改越乱。
+LEVEL_PRIVATE = "private"   # 隐私：只有自己看得到
+LEVEL_SHARED = "shared"    # 公开：双方都知道
+LEVELS = (LEVEL_PRIVATE, LEVEL_SHARED)
+
+# 给用户看的名字与含义。
+# 卡片上必须写清楚「这一档意味着什么」——
+# 让用户猜「公开」是不是「公开给全世界」，那是设计失职。
+LEVEL_LABELS = {
+    LEVEL_PRIVATE: "隐私",
+    LEVEL_SHARED: "公开",
+}
+
+LEVEL_HINTS = {
+    LEVEL_PRIVATE: "只有你看得见",
+    LEVEL_SHARED: "双方都知道，对方也看得到",
+}
+
 # 形态 + 身份 -> 允许读取的层集合。
 # 放在 protocol 层而不是 memory 层，是为了让 Context 能在构造时校验自己，
 # 不依赖上层模块（否则会形成循环导入）。

@@ -9,6 +9,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+
+from ..core.protocol import (
+    LEVEL_HINTS, LEVEL_LABELS, LEVEL_PRIVATE, LEVEL_SHARED, LEVELS,
+)
 from typing import Any
 
 from ..memory.store import MemoryItem
@@ -25,20 +29,16 @@ class PendingMemory:
     text: str
     scope: str
     fact_type: str = "事件"
-    # 事件的经过（日记卡片上的「描述」那一行）。
-    detail: str = ""
-    # 这一条是不是「双方都知道」。
+    # 可见级别（卡片上的「级别」那一格）。
     #
-    # None  = 用户还没选（卡片上的默认提议）
-    # True  = 双方都知道 -> 写共享层
-    # False = 只有自己知道 -> 写自己的私密层
+    # None     = 用户还没选（用卡片上的默认提议）
+    # "private" = 隐私：只有自己看得到 -> 写自己的私密层
+    # "shared"  = 公开：双方都知道 -> 写共享层
     #
     # 为什么交给用户定：
     #     「对方知不知道这件事」只有用户知道。
-    #     AI 猜不准「你昨天跟她说的那个安排，她知不知道」。
-    shared: bool | None = None
-    # 给用户看的一句话：这一层意味着什么。
-    scope_hint: str = ""
+    #     AI 猜不准「你昨天跟她说的这个安排，她知不知道」。
+    level: str | None = None
     # 可送达对方的改写版（用户明确要求转达时才有）。
     # 确认后由 chair.confirm() 建转达账本。
     relay_text: str = ""

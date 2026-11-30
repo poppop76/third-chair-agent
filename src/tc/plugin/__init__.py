@@ -44,6 +44,12 @@ from .results import (
     ChatReply, CommandResult, CritiqueResult, PendingMemory,
     SessionInfo, TranslationResult,
 )
+# 可见级别（隐私 / 公开）——日记卡片上让用户选的那一格。
+# 终端要用这些常量，但它**不许直接摸引擎内部**（见 tests/test_plugin.py），
+# 所以从插件层公开出去。
+from .results import (
+    LEVEL_HINTS, LEVEL_LABELS, LEVEL_PRIVATE, LEVEL_SHARED, LEVELS,
+)
 from .storage import (
     FileSessionStore, FileStorage, InMemorySessionStore, InMemoryStorage,
     SessionStore, Storage,
@@ -64,6 +70,9 @@ __all__ = [
     "PendingMemory", "CommandResult",
     # 唤起
     "Mention", "MentionSpec",
+    # 可见级别
+    "LEVEL_PRIVATE", "LEVEL_SHARED", "LEVELS",
+    "LEVEL_LABELS", "LEVEL_HINTS",
     # 错误
     "PluginError", "MemoryRejected", "MediationProtocolError",
 ]

@@ -21,7 +21,9 @@ from contextlib import redirect_stdout
 
 from helpers import ROOT, TempAppCase  # noqa: F401
 from tc.orchestrator import PendingFact, _FactLike
-from tc.plugin import ThirdChair
+from tc.plugin import (
+    LEVEL_PRIVATE, LEVEL_SHARED, ThirdChair,
+)
 from tc.plugin.results import PendingMemory
 from tc.plugin.storage import InMemoryStorage
 
@@ -117,9 +119,9 @@ class TestDiaryCard(unittest.TestCase):
         self.assertEqual(reply.wrote, [], "没确认之前不许写")
         p = reply.pending[0]
         self.assertEqual(p.fact_type, "事件")
-        self.assertEqual(p.detail, "临时加了个班，赶出来的方案没过")
-        # 层默认「只有自己知道」
-        self.assertFalse(p.shared)
+        self.assertEqual(p.text, "今天加班到十点，加班费被扣了一半")
+        # 级别默认「隐私」
+        self.assertEqual(p.level, LEVEL_PRIVATE)
 
     def test_confirm_writes_to_private_layer_with_the_confirmed_flag(self):
         chair, reply = self._run(_DiaryTarget())
@@ -130,16 +132,19 @@ class TestDiaryCard(unittest.TestCase):
         self.assertTrue(item.confirmed, "确认过的条目要带 confirmed 标记")
 
     def test_user_can_promote_to_shared(self):
-        """「双方都知道」由用户点头，不由模型判。"""
+        """「公开」由用户点头，不由模型判。"""
         chair, reply = self._run(_DiaryTarget())
-        written = chair.confirm(reply.pending, confirmed=True, shared=True)
+        written = chair.confirm(reply.pending, confirmed=True,
+                                level=LEVEL_SHARED)
         self.assertEqual(written[0].scope, "shared")
 
     def test_user_can_keep_it_private(self):
-        """约定类默认提议「双方都知道」，但用户可以改回私密。"""
+        """约定类默认提议「公开」，但用户可以改回隐私。"""
         chair, reply = self._run(_DiaryTarget(ftype="约定"))
-        self.assertTrue(reply.pending[0].shared, "约定默认提议双方都知道")
-        written = chair.confirm(reply.pending, confirmed=True, shared=False)
+        self.assertEqual(reply.pending[0].level, LEVEL_SHARED,
+                         "约定默认提议公开")
+        written = chair.confirm(reply.pending, confirmed=True,
+                                level=LEVEL_PRIVATE)
         self.assertEqual(written[0].scope, "p_A")
 
     def test_user_can_edit_the_text(self):
@@ -226,26 +231,30 @@ class TestDiaryCLI(TempAppCase):
         from tc.cli import Repl
         return Repl(self.app, ui=_NoUI())
 
-    def _pending(self, *, text="今天加班到十点", ftype="事件", shared=False):
+    def _pending(self, *, text="今天加班到十点", ftype="事件",
+                 level=LEVEL_PRIVATE):
         fact = _FactLike({"type": ftype, "subject": "", "promote": False,
                            "relay": ""}, text)
         pf = PendingFact(fact=fact, scope="p_A", text=text, fact_type=ftype,
-                         shared=shared)
+                         level=level)
         return PendingMemory(text=text, scope="p_A", fact_type=ftype,
-                             detail="临时加了个班，赶出来的方案没过",
-                             shared=shared, _pending=pf)
+                             level=level, _pending=pf)
 
-    def test_card_shows_event_detail_type_and_layer(self):
+    def test_card_shows_level_type_and_event(self):
+        """卡片上就三格：级别 / 性质 / 事件。"""
         cli = self._cli()
         cli.pending = [self._pending()]
         buf = io.StringIO()
         with redirect_stdout(buf):
             cli._say_card()
         out = buf.getvalue()
-        self.assertIn("今天加班到十点", out)
-        self.assertIn("临时加了个班", out)
+        self.assertIn("级别", out)
+        self.assertIn("隐私", out)
+        self.assertIn("性质", out)
         self.assertIn("事件", out)
-        self.assertIn("只有自己知道", out)
+        self.assertIn("今天加班到十点", out)
+        # 级别那一格要写清「这一档意味着什么」
+        self.assertIn("只有你看得见", out)
 
     def test_confirm_yes_shared_writes_to_shared(self):
         cli = self._cli()
@@ -260,7 +269,7 @@ class TestDiaryCLI(TempAppCase):
 
     def test_confirm_yes_private_keeps_it_local(self):
         cli = self._cli()
-        cli.pending = [self._pending(ftype="约定", shared=True)]
+        cli.pending = [self._pending(ftype="约定", level=LEVEL_SHARED)]
         buf = io.StringIO()
         with redirect_stdout(buf):
             cli._confirm("yes private")

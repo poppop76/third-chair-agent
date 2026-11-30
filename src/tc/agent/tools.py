@@ -208,6 +208,9 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
                 lines.append(f"[原话·当时说的·{_stamp(h)}] {h.text}")
                 continue
             scope_label = "共享" if h.scope == "shared" else "仅自己可见"
+            # 下面这句是给「同一件事被整理过」的情况兜底：
+            #     原始对话在 L3、整理过的那条在 L1，
+            #     两边都命中时**不是用户说了两次**。
             # 「已确认」= 用户自己点头记下来的。
             #
             # 为什么标出来、但**不加权重**：
@@ -550,6 +553,10 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
                 "「翻一下我们以前聊的」「上次那件事你还记得吗」时调用。"
                 "只想看有哪些话题段就不传 query。"
                 "闲聊、寒暄时不要调用。"
+                "**注意**：同一件事可能既有这里的原话，"
+                "也有记忆层里整理过的一条。"
+                "两边都出现时**那是同一件事，不是用户说了两次**——"
+                "以整理过的那条为准，别重复计数。"
             ),
             parameters={
                 "type": "object",
