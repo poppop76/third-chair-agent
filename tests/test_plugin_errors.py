@@ -17,6 +17,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))
 
+# 测试目录要在路径上：这样按模块名跑（python -m unittest tests.test_x）
+# 也能 import 到 helpers——两种跑法都能跑，才不会有人踩坑。
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from helpers import TempAppCase  # noqa: E402
 
 

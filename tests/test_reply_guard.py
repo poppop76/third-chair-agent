@@ -35,6 +35,10 @@ from tc.agent.loop import (  # noqa: E402
 from tc.llm.providers.base import MockTarget  # noqa: E402
 from tc.orchestrator import REPLY_SCHEMA  # noqa: E402
 
+# 测试目录要在路径上：这样按模块名跑（python -m unittest tests.test_x）
+# 也能 import 到 helpers——两种跑法都能跑，才不会有人踩坑。
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from helpers import TempAppCase  # noqa: E402
 
 
@@ -189,6 +193,15 @@ class TestRecordClaim(unittest.TestCase):
         self.assertEqual(d.code, "record_claim")
         self.assertTrue(d.fatal)
 
+    def test_claiming_without_worth_is_rejected_for_auto_types(self):
+        """就算类型是偏好 / 情绪（本来可以直接写下去），"""
+        """这一轮没打算记时说「记下了」，照样是骗人。"""
+        d = record_claim("记下了，你喜欢喝美式这件事。",
+                         {"worth_remembering": False, "memory_type": "偏好"})
+        self.assertIsNotNone(d)
+        self.assertEqual(d.code, "record_claim")
+        self.assertTrue(d.fatal)
+
     def test_claim_is_fine_for_auto_written_types(self):
         """偏好与情绪是直接写进去的，说「记下了」是真的。"""
         d = record_claim("记下了，你喜欢喝美式这件事。",
@@ -206,10 +219,23 @@ class TestRecordClaim(unittest.TestCase):
                          {"worth_remembering": True, "memory_type": "事件"})
         self.assertIsNone(d)
 
-    def test_not_worth_means_no_claim_problem(self):
+    def test_claiming_without_worth_is_rejected(self):
+        """这一轮**根本没有要记的东西**时说「记下了」-> 也是骗人。
+
+        原来的写法是「不 worth 就没问题」——
+        它把「模型宣布记下了、而系统压根没打算记」当成了合法。
+        可这正是项目认定的最糟失败：
+        用户听到「记下了」，回头问「你还记得吗」，
+        AI 只能说「没记」。
+
+        这条期望值当时写错了，闸门的语义后来也改了：
+        **不 worth 恰恰是最该拦的一种**。
+        """
         d = record_claim("记下了。",
                          {"worth_remembering": False, "memory_type": "计划"})
-        self.assertIsNone(d)
+        self.assertIsNotNone(d)
+        self.assertEqual(d.code, "record_claim")
+        self.assertTrue(d.fatal)
 
 
 class TestStatusQuote(unittest.TestCase):

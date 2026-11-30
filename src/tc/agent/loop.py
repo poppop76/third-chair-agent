@@ -758,6 +758,13 @@ class AgentLoop:
         d = memory_contract(data, schema)
         if d is not None:
             defects.append(d)
+        # 「宣布记下了」而这一轮根本没有要记的东西（或还在等确认）
+        # -> 说记了、其实没记。这个项目认定的最糟失败。
+        # 注意：这一道以前写了函数、也 import 了，**但调用点没接上**——
+        # 等于死代码，闸门从来没生效过。
+        rc = record_claim(reply, data, schema)
+        if rc is not None:
+            defects.append(rc)
         fatal = [x for x in defects if x.fatal]
         verdict = Verdict(ok=not fatal, text=reply, defects=defects)
         if verdict.needs_review and verifier is not None:

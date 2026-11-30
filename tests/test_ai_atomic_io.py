@@ -27,12 +27,21 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+# 测试目录本身也要在路径上——
+# 否则按模块名跑（python -m unittest tests.test_ai_atomic_io）
+# 会 import 不到 helpers，而 discover -t tests 却能跑通：
+# 同一份用例，两种跑法一个通一个不通，是最难查的那种问题。
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from tc.infra.atomicio import (                     # noqa: E402
     atomic_write_bytes, atomic_write_json, cleanup_tmp,
 )
 
 from helpers import make_tempdir, remove_tempdir   # noqa: E402
+
+
+# 一次测试里并发写的次数——「写调用次数」的基准。
+CALLS = 6 * 10
 
 
 class _AtomicCase(unittest.TestCase):
@@ -52,14 +61,62 @@ class TestTempNameUniqueness(_AtomicCase):
         self.assertEqual(leftovers, [], "写完不该留下临时文件")
 
     def test_two_writers_leave_two_distinct_temp_files(self):
-        """模拟并发：两个写者各自建临时文件，名字不能一样。"""
-        seen = []
-        for _ in range(20):
-            p = self.path.with_name(
-                f"{self.path.name}.{__import__('os').getpid()}."
-                f"{__import__('uuid').uuid4().hex[:8]}.tmp")
-            seen.append(p.name)
-        self.assertEqual(len(set(seen)), len(seen), "临时名不该重复")
+        """两个写者用到的临时文件**不能同名**。
+
+        这条原来是自己照着实现的命名规则**再写一遍**，
+        然后断言自己写的东西不重复——
+        测的是 uuid4，不是 atomicio。
+        实现改回固定名，这条依然会绿。
+
+        现在改成**观测真实发生的 replace**：
+        把 os.replace 换掉，记下每次的源文件名，
+        再断言这些源文件名两两不同。
+        """
+        import tc.infra.atomicio as atomicio
+
+        real_replace = atomicio.os.replace
+        seen: list[str] = []
+        lock = threading.Lock()
+
+        def spy(src, dst):
+            with lock:
+                seen.append(str(src))
+            return real_replace(src, dst)
+
+        atomicio.os.replace = spy
+        try:
+            errors = []
+
+            def worker(i):
+                try:
+                    for _ in range(10):
+                        atomic_write_json(self.path, {"n": i})
+                except Exception as e:                  # noqa: BLE001
+                    errors.append(e)
+
+            threads = [threading.Thread(target=worker, args=(i,))
+                       for i in range(6)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        finally:
+            atomicio.os.replace = real_replace
+
+        self.assertEqual(errors, [], f"并发写不该抛异常：{errors[:2]}")
+        self.assertGreater(len(seen), 1, "至少要观测到两次 replace")
+
+        # **注意：一次写调用可能触发多次 replace**（重试时复用同一个
+        # 临时文件），所以「replace 次数」不等于「写调用次数」。
+        # 真正的不变式是：**每次写调用用到的临时名独有**——
+        # 也就是「不同名的个数 == 写调用次数」。
+        # 撞名的后果不是报错，是**两个写者互相覆盖**：
+        # 一个 replace 之后，另一个就找不到自己的临时文件了。
+        self.assertEqual(len(set(seen)), CALLS,
+                         "每次写调用都该有自己的临时名——撞了就等于互相覆盖")
+        for name in seen:
+            self.assertNotEqual(name, str(self.path) + ".tmp",
+                                "临时名不该是固定的")
 
     def test_no_temp_file_survives_a_successful_write(self):
         atomic_write_json(self.path, {"a": 1})
@@ -156,6 +213,31 @@ class TestConcurrentWrites(_AtomicCase):
 
 class TestCleanup(_AtomicCase):
     """崩溃遗留的临时文件要能清掉。"""
+
+    def test_failed_write_leaves_no_temp_file(self):
+        """写失败时**不许把临时文件留在盘上**。
+
+        为什么：
+            留下的临时文件会一直堆着（崩一次留一个），
+            而且名字里带着 pid 与随机串——没人会去认领它们。
+            这一条原来没人守：把 finally 里的清理去掉，
+            全部用例照样是绿的。
+        """
+        import tc.infra.atomicio as atomicio
+
+        real_replace = atomicio.os.replace
+
+        def boom(src, dst):
+            raise OSError("磁盘炸了")
+
+        atomicio.os.replace = boom
+        try:
+            with self.assertRaises(OSError):
+                atomic_write_json(self.path, {"a": 1})
+        finally:
+            atomicio.os.replace = real_replace
+        self.assertEqual(list(self.tmp.glob("*.tmp")), [],
+                         "写失败不该留下临时文件")
 
     def test_cleanup_removes_leftover_temp_files(self):
         (self.tmp / "a.json.123.abc.tmp").write_text("junk", encoding="utf-8")

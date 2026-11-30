@@ -13,11 +13,17 @@
 """
 
 from __future__ import annotations
+import sys
+from pathlib import Path
 
 import io
 import json
 import unittest
 from contextlib import redirect_stdout
+
+# 测试目录要在路径上：这样按模块名跑（python -m unittest tests.test_x）
+# 也能 import 到 helpers——两种跑法都能跑，才不会有人踩坑。
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from helpers import ROOT, TempAppCase  # noqa: F401
 from tc.orchestrator import PendingFact, _FactLike

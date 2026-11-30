@@ -31,7 +31,32 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import json                              # noqa: E402
+
 from tc.llm.providers.base import MockTarget   # noqa: E402
+
+
+class _ClaimingTarget(MockTarget):
+    """回复里宣布「记下了」的目标——用来逼出口闸门干活。
+
+    为什么需要它：
+        mock 的默认回复里没有「记下了」这类完成态用语，
+        所以关于它的断言在默认目标下**一次都不会触发**。
+    """
+
+    def chat(self, messages, **kw):
+        res = super().chat(messages, **kw)
+        for call in res.get("tool_calls") or []:
+            if call.get("name") != "submit":
+                continue
+            try:
+                args = json.loads(call.get("arguments") or "{}")
+            except Exception:
+                continue
+            if isinstance(args, dict) and "reply" in args:
+                args["reply"] = "记下了，你们约好下周三一起去美术馆。"
+                call["arguments"] = json.dumps(args, ensure_ascii=False)
+        return res
 from tc.plugin import ThirdChair                # noqa: E402
 from tc.plugin.storage import InMemoryStorage   # noqa: E402
 
@@ -67,7 +92,10 @@ class TestNormalTurn(_PipelineCase):
 
     def test_state_is_neutral_by_default(self):
         r = self.chair.chat("我今天挺累的")
-        self.assertIn(r.state, ("neutral", "escalated", "withdrawn"))
+        # 注意：原来这里断言的是「state 属于那三个之一」——
+        # 而那三个就是全部取值，所以这条断言**永远成立**，等于没测。
+        # 用例名说的是「默认中性」，那就直接断中性。
+        self.assertEqual(r.state, "neutral")
 
     def test_the_turn_produces_a_report(self):
         """去向记录：每一句话去了哪里，要查得到。"""
@@ -81,13 +109,37 @@ class TestNormalTurn(_PipelineCase):
         """说记了而实际没存 = 项目认定的最糟失败。
 
         这条从**产物**倒查：回复里若出现「记下了 / 存好了」这类完成态用语，
-        那一轮必须真的写进去过东西。
+        那一轮必须真的**写进去了**（pending 不算——
+        pending 是还在等用户点头，这时候说「记下了」就是在骗他）。
+
+        **原来的写法是空转的**：
+            它把断言包在 if claimed 里，
+            而 mock 的回复里根本没有「记下了」——
+            于是这个分支一次都没进过，用例一直是绿的。
+        现在用**一定会这么说**的目标来逼它。
         """
         r = self.chair.chat("我们约好下周三一起去美术馆")
         claimed = any(p in r.text for p in ("记下了", "存好了", "已经记"))
         if claimed:
-            self.assertTrue(r.wrote or r.pending,
+            self.assertTrue(r.wrote,
                             f"回复说「{r.text}」，但这一轮没写任何记忆")
+
+    def test_a_claiming_model_does_not_get_to_claim(self):
+        """模型宣布「记下了」-> 出口闸门不许把这句话放出去。
+
+        为什么要专门做这条：
+            记忆改成「等你点头才存」之后，
+            pending 状态下的「记下了」是**假话**——
+            用户还没点头，东西还在等他。
+            而之前的用例抓不到它，因为 mock 从来不说这句话。
+        """
+        chair = ThirdChair(target=_ClaimingTarget("mock:remote", is_local=False),
+                           storage=InMemoryStorage(), root=self.tmp)
+        self.addCleanup(chair.close)
+        r = chair.chat("我们约好下周三一起去美术馆")
+        claimed = any(p in r.text for p in ("记下了", "存好了", "已经记"))
+        self.assertFalse(claimed,
+                         f"回复宣布「{r.text}」，但这条记忆还在等用户确认")
 
 
 class TestDegradedTurn(_PipelineCase):

@@ -399,39 +399,59 @@ def inspect(text: str, *, schema: dict | None = None,
 
 
 def record_claim(reply: str, data: dict, schema: dict | None = None) -> Defect | None:
-    """回复宣布了「已经记下」，而这条记忆还在等用户点头。
+    """回复宣布了「已经记下」，而系统这一轮并没有真的记。
 
-    什么时候会这样：
-        记忆有两种落法：
-            自动写（偏好、情绪）-> 说「记下了」是真的；
-            日记卡片（约定、计划、纪念日、事件）-> 还在等用户点头。
-        后者如果说「记下了」，用户会以为已经存好了——
-        而实际上他还没点过头，
-        回头问「你还记得吗」，AI 只能说「你还没确认」——
-        那就是「说记了、其实没记」，这个项目认定的最糟失败。
+    两种说谎的情形（都判不合格）：
+
+        1. **这一轮根本没有要记的东西**——worth_remembering 是 false。
+           用户听到「记下了」，回头问「你还记得吗」，
+           AI 只能说「没记」——那是「说记了、其实没记」，
+           这个项目认定的最糟失败。
+           （worth=true 但 memory_content 是空的，由 memory_contract
+           那道闸管，不在这里重复报。）
+
+        2. **还在等用户点头**——约定 / 计划 / 纪念日 / 事件
+           都要先给用户看一张卡片。
+           用户还没点头，AI 就说「记下了」，那是在骗他。
+
+    只有一种情形是可以说「记下了」的：
+        偏好与情绪——它们在这一轮直接写下去，
+        写完这句话就是真的（前提是写盘没失败，
+        那种情况编排层会另外留痕）。
 
     这是**结构判据**，不是语义判断：
-        查的是几个固定的完成态用语，
-        而且只在「这条记忆还在等确认」时才查。
+        查的是几个固定的完成态用语，加上「这一轮到底有没有东西要记」
+        这两个可算的事实。
     """
     if not reply or not isinstance(data, dict):
         return None
-    if not data.get("worth_remembering"):
-        return None
-    ftype = str(data.get("memory_type") or "").strip()
-    if ftype not in DIARY_TYPES:
-        return None
+    hit = ""
     for ph in RECORD_CLAIM_PHRASES:
         if ph in reply:
-            return Defect(
-                "record_claim",
-                "回复里说「" + ph + "」，但这条记忆还在等用户确认"
-                "——说记下了而用户还没点头，那是在骗他。"
-                "要么把这句去掉，要么改成征询的说法"
-                "（要不要留着？）。",
-                ph, fatal=True)
-    return None
+            hit = ph
+            break
+    if not hit:
+        return None
 
+    if not data.get("worth_remembering"):
+        return Defect(
+            "record_claim",
+            "回复里说「" + hit + "」，但这一轮**根本没有要记的东西**"
+            "（worth_remembering 是 false）"
+            "——用户会以为记住了，其实什么都没存。",
+            hit, fatal=True)
+
+    # 类型空 = 落盘时按「事件」处理 -> 也要等用户点头。
+    ftype = str(data.get("memory_type") or "").strip() or "事件"
+    if ftype in DIARY_TYPES:
+        return Defect(
+            "record_claim",
+            "回复里说「" + hit + "」，但这条记忆还在等用户确认"
+            "——说记下了而用户还没点头，那是在骗他。"
+            "要么把这句去掉，要么改成征询的说法"
+            "（要不要留着？）。",
+            hit, fatal=True)
+    return None
 
 def memory_contract(data: dict, schema: dict | None) -> Defect | None:
     """检查「说记了」和「真的记了」是不是对得上。

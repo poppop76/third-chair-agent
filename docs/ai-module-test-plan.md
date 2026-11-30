@@ -94,7 +94,7 @@ python -m unittest discover -s . -p "test_*.py"
 | 新文件 | 用例数 | 补的是什么 |
 |---|---|---|
 | `test_ai_verifier.py` | 16 | **FormVerifier 此前一条测试都没有**——复核层整层是空白 |
-| `test_ai_client.py` | 27 | Client 作为「唯一出口」的行为：格式提示、解析重试、隐私拦截的传播、��级、流式不降级、目标选择 |
+| `test_ai_client.py` | 27 | Client 作为「唯一出口」的行为：格式提示、解析重试、隐私拦截的传播、降级、流式不降级、目标选择 |
 | `test_ai_budget.py` | 21 | 跨天跨月重置、并发不丢数、两个实例共享同一状态文件 |
 | `test_ai_relay.py` | 17 | **RelayWriter 此前没有直接测试**——四条改写规矩与「留空是安全的选择」 |
 | `test_ai_memory_decider.py` | 26 | 自相矛盾的纠正、subject 归一、话题拆分、schema 契约 |

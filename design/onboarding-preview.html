@@ -1,0 +1,102 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>onboarding</title>
+<style>
+body{margin:0;background:#0E0E14;padding:16px;display:flex;gap:16px;font-family:Inter,"Microsoft YaHei",sans-serif}
+.ph{width:300px;height:652px;background:#121118;border:1px solid #4A4762;border-radius:18px;overflow:hidden;position:relative;display:flex;flex-direction:column}
+.st{height:40px;flex:0 0 40px}
+.bd{flex:1;padding:0 18px;display:flex;flex-direction:column}
+.t{color:#F2F0F7}.m{color:#A9A3BE}.d{color:#8E88A6}
+.btn{background:#E0708F;color:#14121C;border-radius:12px;text-align:center;padding:13px;font-size:13px;font-weight:600}
+.inp{background:#1A1924;border-radius:10px;padding:12px;font-size:12px;color:#F2F0F7}
+.lbl{font-size:10px;color:#8E88A6}
+.row{display:flex;align-items:center;justify-content:space-between}
+.chip{background:#23222F;color:#A9A3BE;border-radius:7px;padding:5px 9px;font-size:10px}
+.chip.on{background:#E0708F;color:#14121C}
+.code{background:#1C2E28;color:#7AD6B4;border-radius:12px;text-align:center;padding:16px;font-size:22px;font-weight:600;letter-spacing:2px}
+.qr{width:104px;height:104px;background:#0F0F16;border-radius:10px;margin:0 auto;position:relative}
+.qr i{position:absolute;width:8px;height:8px;background:#E8E6F0}
+.qr b{position:absolute;width:20px;height:20px;border:4px solid #E8E6F0;border-radius:4px}
+.art{height:220px;background:#17161F;border-radius:18px;display:flex;align-items:center;justify-content:center}
+.dot{width:6px;height:6px;border-radius:3px;background:#3A3846;display:inline-block;margin:0 3px}
+.dot.on{width:16px;background:#E0708F}
+.hd{height:52px;display:flex;align-items:center;gap:8px;padding:0 18px;border-bottom:1px solid #23222F}
+</style></head><body>
+
+<div class="ph"><div class="st"></div><div class="bd" style="gap:0">
+ <div class="row" style="padding-top:8px"><div class="t" style="font-size:13px;font-weight:600">第三把椅子</div><div class="d" style="font-size:11px">跳过</div></div>
+ <div style="height:20px"></div>
+ <div class="art"><svg width="120" height="110" viewBox="0 0 120 110"><g fill="none" stroke="#E0708F" stroke-width="4" stroke-linecap="round"><path d="M28 78 L28 34 L74 34 L74 78 Z"/><path d="M28 50 L74 50"/></g><path d="M86 34 q14 10 8 26 q-4 12 -16 14" fill="none" stroke="#E8A44C" stroke-width="4" stroke-linecap="round"/><circle cx="44" cy="92" r="4" fill="#7AD6B4"/></svg></div>
+ <div style="height:16px"></div>
+ <div class="t" style="font-size:18px;font-weight:600">它只跟你说话</div>
+ <div style="height:8px"></div>
+ <div class="m" style="font-size:12px;line-height:1.6">你跟 AI 说心里话，它记着你们两个人的事，在合适的时候替你想一句对方能接住的话。</div>
+ <div style="height:18px"></div>
+ <div style="text-align:center"><i class="dot on"></i><i class="dot"></i><i class="dot"></i></div>
+ <div style="height:8px"></div>
+ <div class="d" style="font-size:11px;text-align:center">← 左右滑动，看完三件事 →</div>
+ <div style="flex:1"></div>
+ <div class="btn">下一步</div>
+ <div style="height:14px"></div>
+</div></div>
+
+<div class="ph"><div class="st"></div><div class="bd" style="gap:10px;padding-top:30px">
+ <div class="t" style="font-size:18px;font-weight:600">登录 / 注册</div>
+ <div class="d" style="font-size:11px;line-height:1.5">手机号收验证码，验证通过就进来了——不需要账号体系。</div>
+ <div style="height:6px"></div>
+ <div class="lbl">手机号</div><div class="inp">138 0000 0000</div>
+ <div class="lbl">验证码</div>
+ <div class="inp row"><span class="d">6 位验证码</span><span class="chip" style="background:#1C2E28;color:#7AD6B4">获取验证码</span></div>
+ <div class="row" style="align-items:flex-start;gap:8px"><span style="width:14px;height:14px;border-radius:4px;background:#23222F;display:inline-block;flex:0 0 14px;margin-top:1px"></span><span class="d" style="font-size:10px;line-height:1.5">我已阅读并同意《隐私政策》——里面写明了：模型走 API，对话内容会发给模型服务商。</span></div>
+ <div style="flex:1"></div>
+ <div class="btn">继续</div>
+ <div style="height:8px"></div>
+ <div class="d" style="font-size:11px;text-align:center">已有账号？直接登录</div>
+</div></div>
+
+<div class="ph"><div class="st"></div><div class="bd" style="gap:10px;padding-top:26px">
+ <div class="t" style="font-size:18px;font-weight:600">匹配另一半</div>
+ <div class="d" style="font-size:11px;line-height:1.5">你们是一一配对的——不用选谁当 A 谁当 B，配上就行。</div>
+ <div style="display:flex;gap:4px;background:#1A1924;border-radius:10px;padding:4px;width:fit-content">
+   <span class="chip on">用匹配码</span><span class="chip">扫二维码</span></div>
+ <div class="lbl">把你的匹配码念给对方</div>
+ <div class="code">8F2K-91</div>
+ <div class="lbl">或者扫对方的码</div>
+ <div class="qr">
+  <b style="left:4px;top:4px"></b><b style="right:4px;top:4px"></b><b style="left:4px;bottom:4px"></b>
+  <i style="left:6px;top:6px"></i><i style="left:30px;top:6px"></i><i style="left:18px;top:18px"></i><i style="left:42px;top:18px"></i>
+  <i style="left:66px;top:6px"></i><i style="left:84px;top:6px"></i><i style="left:72px;top:18px"></i><i style="left:96px;top:18px"></i>
+  <i style="left:6px;top:36px"></i><i style="left:24px;top:42px"></i><i style="left:48px;top:36px"></i><i style="left:60px;top:48px"></i>
+  <i style="left:78px;top:42px"></i><i style="left:90px;top:54px"></i><i style="left:36px;top:60px"></i><i style="left:54px;top:66px"></i>
+  <i style="left:12px;top:72px"></i><i style="left:30px;top:78px"></i><i style="left:66px;top:72px"></i><i style="left:84px;top:78px"></i>
+  <i style="left:48px;top:90px"></i><i style="left:72px;top:90px"></i>
+ </div>
+ <div class="d" style="font-size:10px;text-align:center">匹配成功后就能聊了。配对之前谁都看不见谁。</div>
+ <div style="flex:1"></div>
+ <div style="background:#1A1924;color:#8E88A6;border-radius:12px;text-align:center;padding:13px;font-size:13px">等待对方扫码…</div>
+</div></div>
+
+<div class="ph"><div class="st"></div>
+ <div class="hd" style="flex-direction:column;align-items:stretch;height:auto;padding:6px 14px;gap:6px">
+  <div class="row"><span style="width:7px;height:7px;border-radius:3px;background:#E8A44C"></span><span style="color:#E8A44C;font-size:11px">排队中 · 那句排在后面，答完接着说</span></div>
+  <div class="row"><div style="display:flex;gap:4px;background:#1A1924;border-radius:8px;padding:3px">
+     <span class="chip">日常</span><span class="chip on">私密</span><span class="chip">调解</span></div>
+   <div class="row" style="gap:5px"><span style="width:20px;height:20px;border-radius:6px;background:#2A2536;display:inline-block"></span><span class="m" style="font-size:11px">温柔体贴</span></div></div>
+ </div>
+ <div style="flex:1;padding:10px 14px;display:flex;flex-direction:column;gap:10px">
+  <div style="color:#8E88A6;font-size:11px;text-align:center">今天 21:38</div>
+  <div style="align-self:flex-end;background:#3A2C3F;border-radius:10px;padding:9px 12px;max-width:230px;font-size:12px">今天加班到十点，回家发现水烧好了，但你不在。</div>
+  <div style="align-self:flex-start;background:#23222F;border-radius:10px;padding:9px 12px;max-width:230px;font-size:12px">嗯，听起来不太顺。愿意多说两句吗？</div>
+  <div style="align-self:flex-start;color:#8E88A6;font-size:9.5px;padding-left:4px">引用了 2 条记忆</div>
+  <div style="align-self:flex-start;background:#1A1924;border-radius:12px;padding:12px;width:100%">
+    <div class="row"><span style="color:#F2F0F7;font-size:11.5px;font-weight:600">有一件事想跟你确认</span><span style="background:#2A2114;color:#E8A44C;border-radius:6px;padding:3px 7px;font-size:9.5px">等你点头</span></div>
+    <div style="height:8px"></div>
+    <div style="display:flex;gap:6px"><span class="chip">约定</span><span style="background:#2A2440;color:#8E80E8;border-radius:6px;padding:5px 8px;font-size:10px">层：双方都知道 ▾</span></div>
+    <div style="height:8px"></div><div style="font-size:12px">想在见面那天穿那件蓝裙子</div>
+    <div style="height:6px"></div><div class="d" style="font-size:10px;line-height:1.5">AI 只是觉得这件事值得记。层由你点——它猜不准你昨天跟她说的安排，她知不知道。</div>
+    <div style="height:10px"></div>
+    <div style="display:flex;gap:8px"><span class="chip" style="padding:8px 14px">改一改</span><span style="background:#E0708F;color:#14121C;border-radius:9px;padding:8px 14px;font-size:11.5px;font-weight:600">点头才记</span></div>
+  </div>
+ </div>
+ <div style="height:40px;border-top:1px solid #23222F;display:flex;align-items:center;gap:8px;padding:0 14px"><span style="background:#1A1924;border-radius:10px;padding:9px 12px;font-size:12px;color:#A9A3BE;flex:1">慢慢说，我在听…</span><span style="color:#E0708F;font-size:16px">+</span></div>
+ <div style="height:48px;background:#1B1B26;display:flex;align-items:center;justify-content:space-around;font-size:10px;color:#8E88A6"><span style="color:#E0708F">对话</span><span>回忆</span><span>行程</span><span>我的</span></div>
+</div>
+</body></html>

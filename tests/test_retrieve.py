@@ -8,8 +8,14 @@
 """
 
 from __future__ import annotations
+import sys
+from pathlib import Path
 
 import unittest
+
+# 测试目录要在路径上：这样按模块名跑（python -m unittest tests.test_x）
+# 也能 import 到 helpers——两种跑法都能跑，才不会有人踩坑。
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from helpers import make_tempdir, remove_tempdir
 from tc.core.protocol import Context
