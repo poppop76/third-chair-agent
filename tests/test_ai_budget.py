@@ -173,6 +173,37 @@ class TestConcurrency(_BudgetCase):
         st = b.snapshot("2026-01-01", "2026-01")
         self.assertEqual(st.daily_calls, n, "并发下计数丢了")
 
+    def test_two_instances_sharing_a_file_do_not_lose_counts(self):
+        """两个 Budget 实例指向同一个状态文件时，计数也不许丢。
+
+        进程内的锁是**每个实例一把**——两个实例彼此不排斥。
+        曾经只靠这把锁，于是终端与插件宿主同时写同一个预算文件时，
+        读-改-写互相覆盖：实测 100 次并发写只记下 5-75 次，
+        而「超预算了却不知道」正是这个模块要防的事。
+        """
+        b1 = self.budget(daily_calls=1000)
+        b2 = self.budget(daily_calls=1000)
+        errors = []
+        lock = threading.Lock()
+
+        def worker(b, n):
+            for _ in range(n):
+                try:
+                    b.allow("2026-01-01", "2026-01")
+                except Exception as e:              # noqa: BLE001
+                    with lock:
+                        errors.append(f"{type(e).__name__}: {e}")
+
+        threads = [threading.Thread(target=worker, args=(b1, 50)),
+                   threading.Thread(target=worker, args=(b2, 50))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [], f"并发写不该抛异常：{errors[:3]}")
+        st = self.budget().snapshot("2026-01-01", "2026-01")
+        self.assertEqual(st.daily_calls, 100, "计数丢了")
+
     def test_concurrent_calls_respect_the_limit(self):
         """并发也不能突破上限——超额的那次必须被拒。"""
         b = self.budget(daily_calls=10)

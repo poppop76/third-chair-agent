@@ -2222,6 +2222,60 @@ def build(b):
 
 
 
+    b.h2("A.9  跨语言宿主契约（sidecar + 本地 HTTP）")
+
+    b.body("**已拍板**：应用层用 Java（或 Kotlin），AI 层仍是 Python，"
+           "两者之间走 **sidecar + 本地 HTTP**——"
+           "AI 层作为**独立进程**跑在同一台机器上，"
+           "应用层用本地 HTTP 调它。")
+
+    b.body("**语言可以换，契约换不动。**"
+           "所以真正该先冻结的是契约，"
+           "机器可读的版本在 "
+           "docs/contract/tc-api-v1.schema.json，"
+           "逐条说明在 docs/plugin-api.md 第 11 节。")
+
+    b.table(
+        ["端点", "做什么", "对应"],
+        [
+            ["POST /v1/chat", "一次陪伴对话", "chair.chat()"],
+            ["POST /v1/chat/stream", "同上，流式（NDJSON）",
+             "chair.chat() + 事件"],
+            ["POST /v1/confirm",
+             "日记卡片：确认 / 拒绝 / 改级别 / 改性质 / 改描述",
+             "chair.confirm()"],
+            ["GET /v1/memory/diary", "我确认过的记录",
+             "chair.memory.diary()"],
+            ["GET /v1/memory/list", "当前可见的记忆",
+             "chair.memory.list()"],
+            ["POST /v1/translate", "冲突翻译",
+             "chair.mediation.translate()"],
+            ["GET /v1/health", "版本握手", "—"],
+        ], [4.6, 6.2, 4.2], size=8.5)
+
+    b.body("**五条硬规矩**（写成契约，不是写成约定）：")
+    b.bullet("**只用能跨语言序列化的类型**：请求与响应都是 JSON；"
+             "不许出现 dataclass、异常对象、Path。")
+    b.bullet("**可见性用字符串枚举**：层 = shared / p_A / p_B；"
+             "级别 = private / shared。")
+    b.bullet("**错误分类跨语言**：degraded / timeout / budget / privacy / "
+             "provider / internal。")
+    b.bullet("**每轮一个 trace_id**：两边日志靠它对上。")
+    b.bullet("**版本握手**：应用侧先问 /v1/health，"
+             "契约版本对不上就拒绝启动并说清楚。")
+
+    b.body("**跨语言之后最容易破的三条红线**：")
+    b.bullet("应用侧不许自己算 scope、不许拼提示词、不许写记忆文件。")
+    b.bullet("**可见性的裁决权只在 AI 侧**——"
+             "那是这个产品的核心承诺，"
+             "一份跨语言实现就多一个能写错的地方。")
+    b.bullet("设备数据只进不出：应用侧采到的东西递给 AI 侧，"
+             "裁剪与共享策略仍由 AI 侧按小权限执行。")
+
+    b.body("**本地 HTTP 是一块新的攻击面**（这个进程握着全部记忆）："
+           "只绑 127.0.0.1；每次请求带随机 token；"
+           "不做跨域；请求里带的路径必须限制在存储根目录内。")
+
     b.h1("附录 B  配置与数据格式")
 
 
@@ -5030,7 +5084,7 @@ def build(b):
 
 
 
-    b.body("以下 21 条技术选择中，20 条已拍板；"
+    b.body("以下 22 条技术选择中，21 条已拍板；"
 
 
 
@@ -5598,6 +5652,18 @@ def build(b):
 
 
 
+            ["22", "应用层用 Java，AI 层是 Python，怎么接？",
+ "决定了整个部署形态、契约冻结的优先级，"
+ "以及跨语言之后哪些红线必须重新写死",
+ "**sidecar + 本地 HTTP**（A.9）："
+ "AI 层作为独立进程跑在同一台机器上，应用层用本地 HTTP 调它。"
+ "契约用 JSON 表达，机器可读的版本在 "
+ "docs/contract/tc-api-v1.schema.json。"
+ "**语言可以换，契约换不动**——所以先冻结契约。"
+ "进程形态四条要求：随机端口、只绑 127.0.0.1、"
+ "每次请求带随机 token、健康检查加明确降级。"
+ "**iOS 还没定**（Python 在 iOS 上没有可用的同进程方案）",
+ "~已决定 / iOS 待定"],
             ["21", "默认用哪种嵌入器？",
 
 
@@ -6030,7 +6096,7 @@ def build(b):
 
 
 
-    b.body("21 条里只有 4 条还带「待填」，且都是需要真实数值而不是需要决策的项："
+    b.body("22 条里只有 4 条还带「待填」，且都是需要真实数值而不是需要决策的项："
 
 
 

@@ -13,6 +13,7 @@ from pathlib import Path
 import threading
 
 from ..infra.atomicio import atomic_write_json
+from ..infra.filelock import FileLock, LockTimeout
 
 
 @dataclass
@@ -41,6 +42,11 @@ class Budget:
         # v4.7 之后每轮会并发发两个模型调用（生成回复 + 提取记忆），
         # 所以这里必须加锁。
         self._lock = threading.Lock()
+        # 进程内的锁只挡**同一个 Budget 对象**的并发。
+        # 两个实例（终端 + 插件宿主，或两个进程）指向同一个状态文件时，
+        # 它们各有一把锁、彼此不排斥——读-改-写照样丢计数。
+        # 所以再加一把**文件锁**：跟记忆库（memory/store.py）用的是同一套。
+        self._lock_path = self.path.with_name(self.path.name + ".lock")
 
     def _load(self, today: str, month: str) -> BudgetState:
         st = BudgetState()
@@ -72,27 +78,24 @@ class Budget:
         v4.7 之后每轮会并发发两个模型调用（生成回复 + 提取记忆），
         不加锁会丢计数，超预算了也不知道。
         """
+        # 顺序永远是「进程内锁 -> 文件锁」，不会死锁：
+        # 文件锁按路径、全局唯一；进程内锁按实例，不参与排序。
         with self._lock:
-            st = self._load(today, month)
-            if st.daily_calls >= self.daily_calls_limit:
-                return False, f"日调用上限 {self.daily_calls_limit} 已达"
-            if st.month_usd >= self.monthly_usd_limit:
-                return False, f"月金额上限 {self.monthly_usd_limit} 美元已达"
-            st.daily_calls += 1
-            st.month_usd += est_usd
-            self._save(st)
-            return True, "ok"
-        with self._lock:
-            st = self._load(today, month)
-
-        if st.daily_calls >= self.daily_calls_limit:
-            return False, f"日调用上限 {self.daily_calls_limit} 已达"
-        if st.month_usd >= self.monthly_usd_limit:
-            return False, f"月金额上限 {self.monthly_usd_limit} 美元已达"
-        st.daily_calls += 1
-        st.month_usd += est_usd
-        self._save(st)
-        return True, "ok"
+            try:
+                with FileLock(self._lock_path, timeout=5.0):
+                    st = self._load(today, month)
+                    if st.daily_calls >= self.daily_calls_limit:
+                        return False, f"日调用上限 {self.daily_calls_limit} 已达"
+                    if st.month_usd >= self.monthly_usd_limit:
+                        return False, f"月金额上限 {self.monthly_usd_limit} 美元已达"
+                    st.daily_calls += 1
+                    st.month_usd += est_usd
+                    self._save(st)
+                    return True, "ok"
+            except LockTimeout:
+                # 拿不到锁就不记——宁可这一次不放行，
+                # 也不能出现「超预算了却不知道」。
+                return False, "预算锁获取超时，本次调用不放行"
 
     def snapshot(self, today: str, month: str) -> BudgetState:
         return self._load(today, month)

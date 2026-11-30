@@ -1,0 +1,625 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://third-chair.local/contract/tc-api-v1.schema.json",
+  "title": "第三把椅子 · 跨语言宿主契约 v1",
+  "description": "sidecar + 本地 HTTP 形态下的接口契约。两边都消费这一份：Python 侧实现，Java/Kotlin 侧调用。\n\n五条硬规矩：\n1. 只用能跨语言序列化的类型——请求与响应都是 JSON，不出现 dataclass / 异常 / Path。\n2. 可见性用字符串枚举：层 = shared | p_A | p_B；级别 = private | shared。\n3. 错误分类用固定枚举，宿主照着分支显示即可。\n4. 每轮一个 trace_id，两边日志靠它对上。\n5. 版本握手：宿主先问 /v1/health，契约版本对不上就拒绝启动。",
+  "type": "object",
+  "$defs": {
+    "ContractVersion": {
+      "type": "string",
+      "const": "v1",
+      "description": "契约版本。不兼容的改动必须换主版本号。"
+    },
+    "Scope": {
+      "type": "string",
+      "enum": [
+        "shared",
+        "p_A",
+        "p_B"
+      ],
+      "description": "记忆层。shared 双方可见，p_A / p_B 各自私密。宿主不允许自由指定可见性——可见性由 AI 侧裁决。"
+    },
+    "VisibilityLevel": {
+      "type": "string",
+      "enum": [
+        "private",
+        "shared"
+      ],
+      "description": "日记卡片的可见级别。private = 只有你看得到；shared = 双方都知道。"
+    },
+    "FactType": {
+      "type": "string",
+      "enum": [
+        "约定",
+        "计划",
+        "纪念日",
+        "偏好",
+        "事件",
+        "情绪"
+      ],
+      "description": "事实的性质。"
+    },
+    "ErrorCode": {
+      "type": "string",
+      "enum": [
+        "degraded",
+        "timeout",
+        "budget",
+        "privacy",
+        "provider",
+        "internal",
+        "protocol",
+        "quality",
+        "truncated",
+        "empty"
+      ],
+      "description": "错误分类。空字符串表示不是技术故障，只是对话状态。"
+    },
+    "TraceId": {
+      "type": "string",
+      "description": "一轮的追踪 id。宿主生成或接收，两边日志靠它对上。"
+    },
+    "MemoryItem": {
+      "type": "object",
+      "description": "一条记忆。",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "fact_type": {
+          "$ref": "#/$defs/FactType"
+        },
+        "content_hash": {
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "file": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "score": {
+          "type": "number"
+        },
+        "owner": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mentions": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "mentioned_at": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "last_updated": {
+          "type": "string"
+        },
+        "topic": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "confirmed": {
+          "type": "boolean",
+          "description": "用户确认过（日记条目）。"
+        },
+        "line_start": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "text",
+        "fact_type",
+        "content_hash",
+        "scope"
+      ]
+    },
+    "PendingMemory": {
+      "type": "object",
+      "description": "一条等着用户点头的记忆（日记卡片）。宿主渲染它，用户选完交给 confirm。",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string",
+          "description": "事件的润色描述（AI 写的，用户可改）。"
+        },
+        "detail": {
+          "type": "string",
+          "description": "事件的经过（可选）。"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "fact_type": {
+          "$ref": "#/$defs/FactType"
+        },
+        "level": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/VisibilityLevel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "可见级别。null = 用户还没选，用卡片上的默认提议。"
+        },
+        "relay_text": {
+          "type": "string",
+          "description": "可送达对方的改写版（用户明确要求转达时才有）。"
+        },
+        "created_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "scope",
+        "fact_type"
+      ]
+    },
+    "ChatRequest": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "user": {
+          "type": "string",
+          "enum": [
+            "A",
+            "B"
+          ]
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "chat",
+            "private",
+            "mediation"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "history": {
+          "type": "array",
+          "description": "会话历史。宿主可传；不传就用存储里的当前会话。",
+          "items": {
+            "type": "object",
+            "properties": {
+              "role": {
+                "type": "string",
+                "enum": [
+                  "user",
+                  "assistant"
+                ]
+              },
+              "content": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "role",
+              "content"
+            ]
+          }
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        }
+      },
+      "required": [
+        "message"
+      ]
+    },
+    "ChatReply": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "给用户看的话。degraded=true 时是兜底文案。"
+        },
+        "addressed": {
+          "type": "boolean"
+        },
+        "mention_name": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "neutral",
+            "escalated",
+            "withdrawn"
+          ]
+        },
+        "wants_continue": {
+          "type": "boolean"
+        },
+        "addressing_partner": {
+          "type": "boolean"
+        },
+        "tools_used": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "wrote": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MemoryItem"
+          }
+        },
+        "pending": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PendingMemory"
+          }
+        },
+        "degraded": {
+          "type": "boolean",
+          "description": "这条是降级兜底文案（模型这一轮没给出能用的话）。"
+        },
+        "guarded": {
+          "type": "boolean",
+          "description": "这条被安全闸门改写过（不是模型原话）。"
+        },
+        "guard_reason": {
+          "type": "string"
+        },
+        "error_code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "error_detail": {
+          "type": "string"
+        },
+        "cancelled": {
+          "type": "boolean"
+        },
+        "crisis": {
+          "type": "boolean"
+        },
+        "crisis_kind": {
+          "type": "string"
+        },
+        "elapsed_ms": {
+          "type": "number"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        }
+      },
+      "required": [
+        "text",
+        "degraded",
+        "pending"
+      ]
+    },
+    "ConfirmRequest": {
+      "type": "object",
+      "description": "日记卡片的回执。",
+      "properties": {
+        "confirmed": {
+          "type": "boolean",
+          "description": "用户点了头。"
+        },
+        "level": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/VisibilityLevel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "用户选的级别；null = 用卡片上的默认提议。"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "用户改写后的事件描述。"
+        },
+        "fact_type": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FactType"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "user": {
+          "type": "string",
+          "enum": [
+            "A",
+            "B"
+          ]
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "chat",
+            "private",
+            "mediation"
+          ]
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        }
+      },
+      "required": [
+        "confirmed"
+      ]
+    },
+    "ConfirmReply": {
+      "type": "object",
+      "properties": {
+        "written": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MemoryItem"
+          }
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        }
+      },
+      "required": [
+        "written"
+      ]
+    },
+    "DiaryReply": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MemoryItem"
+          }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        }
+      },
+      "required": [
+        "items"
+      ]
+    },
+    "StreamEvent": {
+      "type": "object",
+      "description": "流式事件。NDJSON：每行一个。",
+      "properties": {
+        "event": {
+          "type": "string",
+          "enum": [
+            "phase",
+            "tool",
+            "delta",
+            "final",
+            "error"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "description": "phase / tool 的名字。"
+        },
+        "text": {
+          "type": "string",
+          "description": "delta 的增量正文。"
+        },
+        "data": {
+          "type": "object",
+          "description": "final 事件的 ChatReply。"
+        },
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        }
+      },
+      "required": [
+        "event"
+      ]
+    },
+    "HealthReply": {
+      "type": "object",
+      "description": "版本握手。宿主先问这个，契约版本对不上就拒绝启动。",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "contract_version": {
+          "$ref": "#/$defs/ContractVersion"
+        },
+        "engine_version": {
+          "type": "string"
+        },
+        "python": {
+          "type": "string"
+        },
+        "storage_root": {
+          "type": "string"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "ok",
+        "contract_version"
+      ]
+    }
+  },
+  "paths": {
+    "/v1/chat": {
+      "post": {
+        "summary": "一次陪伴对话",
+        "requestBody": {
+          "$ref": "#/$defs/ChatRequest"
+        },
+        "responses": {
+          "200": {
+            "description": "对话结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/ChatReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/chat/stream": {
+      "post": {
+        "summary": "同上，流式",
+        "description": "NDJSON：每行一个事件对象，末行是 event=final。",
+        "requestBody": {
+          "$ref": "#/$defs/ChatRequest"
+        },
+        "responses": {
+          "200": {
+            "description": "事件流",
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "$ref": "#/$defs/StreamEvent"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/confirm": {
+      "post": {
+        "summary": "日记卡片：确认 / 拒绝 / 改级别 / 改性质 / 改描述",
+        "requestBody": {
+          "$ref": "#/$defs/ConfirmRequest"
+        },
+        "responses": {
+          "200": {
+            "description": "落盘结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/ConfirmReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/memory/diary": {
+      "get": {
+        "summary": "我确认过的记录",
+        "responses": {
+          "200": {
+            "description": "日记视图",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/DiaryReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/memory/list": {
+      "get": {
+        "summary": "当前可见的记忆",
+        "responses": {
+          "200": {
+            "description": "记忆列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/DiaryReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/translate": {
+      "post": {
+        "summary": "冲突翻译",
+        "requestBody": {
+          "type": "object",
+          "properties": {
+            "session_id": {
+              "type": "string"
+            },
+            "user": {
+              "type": "string",
+              "enum": [
+                "A",
+                "B"
+              ]
+            },
+            "trace_id": {
+              "$ref": "#/$defs/TraceId"
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "翻译结果"
+          }
+        }
+      }
+    },
+    "/v1/health": {
+      "get": {
+        "summary": "版本握手",
+        "responses": {
+          "200": {
+            "description": "健康与版本",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/HealthReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
