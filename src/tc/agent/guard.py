@@ -50,16 +50,105 @@ _ARROW_RE = re.compile(r"->|=>|→|⟶")
 # 括号补充：「具体一点(什么时候提醒、提前几天)」。
 _ASIDE_RE = re.compile(r"[（(【\[][^）)】\]]{10,}[）)】\]]")
 
-_SENT_SPLIT_RE = re.compile(r"[。！？!?…\n]+")
+# 句号、问号、叹号、省略号才算一句；**换行不算**。
+# 两段话不是两句——把 \n 算进去，多段独白会被误判成超句数。
+_SENT_SPLIT_RE = re.compile(r"[。！？!?…]+")
 
-# 句数预算写在 schema 的字段描述里（「最多 N 句」），这里按描述读。
+# 长度预算写在 schema 的字段描述里（「最多 N 句」「最多 M 字」）。
 _MAX_SENT_RE = re.compile(r"最多\s*(\d+)\s*句")
+_MAX_CHARS_RE = re.compile(r"最多\s*(\d+)\s*字")
 
-# 没有 schema 时的默认句数预算。
-DEFAULT_MAX_SENTENCES = 3
+# 没有 schema 时的默认预算。
+DEFAULT_MAX_SENTENCES = 6
+DEFAULT_MAX_CHARS = 500
 
-# 一句最多几个字——用来判「明显超出句数预算」。
+# 兼容旧代码：仍有人引用 CHARS_PER_SENTENCE。
 CHARS_PER_SENTENCE = 50
+
+# 「我这边没有记录」「我手里只有」——数据库/工单语域。
+# 用户这一轮自己说了「记录/数据/查到」时不拦（那是在回答她的问题）。
+_SYSTEM_VOICE_RE = re.compile(
+    r"(我这边"
+    r"|我这儿"
+    r"|我只能看到"
+    r"|我看到的(?:是|还是|只有)"
+    r"|(?:TA\s*)?那边能看到的是"
+    r"|我手里\s*(?:只有|还?留着)"
+    r"|具体(?:在哪儿|位置)[^。！？\n]{0,24}(?:看不到|不知道|说不上来|不清楚)"
+    r"|记录(?:里|中)\s*(?:没有|查不到)"
+    r"|没有(?:找到|查到)[^。！？\n]{0,10}(?:记录|记忆))")
+
+
+# 心理咨询式的「诠释」——把对方没说的话替她说出来。
+# 这不是共情，是诊断；日常聊天里会让人有被看穿的不适。
+_INTERPRETATION_RE = re.compile(
+    r"(你(?:怕|担心)的?不是[^。！？\n]{1,24}[，,]\s*是"
+    r"|你(?:其实|真正)"
+    r"|说明你"
+    r"|你心里(?:已经|其实)?(?:有数|明白|清楚))")
+
+
+# 具体日期（「11月24号」「上个月二十四号」）。
+# 只有用户这一轮自己说了日期，才允许出现；否则模型是在替她换算。
+_DATE_LITERAL_RE = re.compile(
+    r"(?:\d{1,2}\s*月\s*\d{1,2}\s*[日号]"
+    r"|(?:上|这|下)\s*个?\s*月\s*[一二三四五六七八九十]{1,3}\s*[日号]"
+    r"|[一二三四五六七八九十]{1,3}\s*月\s*[一二三四五六七八九十]{1,3}\s*[日号])")
+
+
+# 「我记得」「你上次说」这类记忆提示语。
+# 一次是自然；两次以上就是把旧事串成证据链。
+_MEMORY_TELL_RE = re.compile(r"我记得|你上次说|你说过|那天你")
+
+
+# 「先别急着说」「哪一块最压着你」「今天是怎么了」——
+# 咨询式追问，或者让她闭嘴。她情绪重的时候，先接住，不要审问。
+_THERAPY_TELL_RE = re.compile(
+    r"(先别急着(?:说|往下说|说下去)"
+    r"|哪(?:一)?(?:块|件)(?:事)?[^。！？\n]{0,12}(?:最压|压得最重|压着)"
+    r"|想(?:说说|说|聊)[^。！？\n]{0,20}还是"
+    r"|是(?:这几天|最近|一直)[^。！？\n]{0,12}还是"
+    r"|今天是怎么了)")
+
+
+# 「我接住了」「我看见了」——把「接住」这个动作说出口，
+# 反而暴露了「我正在执行共情」。
+_PERFORMATIVE_RE = re.compile(
+    r"(我接住了|我接住你|我懂你|我看见了|我听到了|我听见了|我记着这件事|我记着这事)")
+
+# 「刚才你说话还绕着」「刚才你还绷着」——她这一轮没给过的“来之前”状态，
+# 模型却拿来当对比。道谢场景最容易犯：为了显得看见变化，先编一个之前。
+_ASSUMED_BEFORE_RE = re.compile(
+    r"(刚才你"
+    r"|刚进来时|刚进来的时候|你进来的时候|一开始你|你刚来的时候)")
+
+# 「你手机扣在桌上那会儿，我就在旁边看着」——她没说过你在场，
+# 模型却编出自己看见、待在旁边的画面。你只能从她说的话和记忆里知道。
+_FALSE_PRESENCE_RE = re.compile(
+    r"(我(?:就)?在(?:你)?旁边(?:看着|坐着|待着)"
+    r"|我看着你(?:把|的|在)?"
+    r"|我坐在你旁边)")
+
+# 编自己的“人的经历”：做饭、通勤、下班。你是椅子，不是人；
+# 有血肉不等于假装有另一份生活。
+_FAKE_SELF_RE = re.compile(
+    r"(我头一回做|我第一次做(?:的)?(?:时候|饭|菜)"
+    r"|我也刚从公司出来|我刚下班"
+    r"|我\s*\d{1,2}\s*[:：]\s*\d{2}\s*从公司"
+    r"|我[一二三四五六七八九十]{1,3}点[^。！？\n]{0,8}从公司)")
+
+
+# 拿她刚说的词做文字游戏（「说不上来就先不说上来」）。
+# 这不是接话，是把她的词嚼一遍再吐回去。
+_WORD_GAME_RE = re.compile(
+    r"(说不上来就先不说上来|说不上来就先说不上来|"
+    r"难受就先难受着|不想说就先不说)")
+
+
+# 「别让我瞎编」「我不能编」——把「不编」这件事解释给用户听，
+# 等于把系统内部的诚实策略端到桌面上。记不清就只说记不清。
+_META_HONESTY_RE = re.compile(
+    r"(别让我(?:瞎)?编|我不能编|我不会编|不想编|瞎编一个|编一个出来)")
 
 
 # 系统内部的专有名词——出现在回复里就是在描述内部结构，
@@ -213,6 +302,22 @@ def max_sentences(schema: dict | None,
     return default
 
 
+def max_chars(schema: dict | None, default: int = DEFAULT_MAX_CHARS) -> int:
+    """字数预算从 schema 的字段描述里读（「最多 M 字」）。"""
+    if not schema:
+        return default
+    props = schema.get("properties") or {}
+    reply = props.get("reply") if isinstance(props, dict) else None
+    desc = str(reply.get("description") or "") if isinstance(reply, dict) else ""
+    m = _MAX_CHARS_RE.search(desc)
+    if m:
+        try:
+            return max(1, int(m.group(1)))
+        except ValueError:
+            pass
+    return default
+
+
 def _squash(s: str) -> str:
     """去掉所有空白——比较模板行时，模型写不写空格都一样。"""
     return re.sub(r"\s+", "", s)
@@ -311,6 +416,8 @@ def inspect(text: str, *, schema: dict | None = None,
     raw = str(text or "")
     defects: list[Defect] = []
     clean = strip_think(raw)
+    # 道谢场景只判断「有没有编前情」，不套「文字游戏」这类为情绪倾诉设的规则。
+    _thanks = ("谢谢" in user_text) or ("好多了" in user_text)
 
     # 1 思维链残留
     if _THINK_TAG_RE.search(raw):
@@ -371,19 +478,120 @@ def inspect(text: str, *, schema: dict | None = None,
                 _snippet_around(clean, term), fatal=True))
             break
 
+    # 3.5 数据库/工单语域：把「我这边没有记录」直接说给用户听。
+    if _SYSTEM_VOICE_RE.search(clean):
+        asked_about_records = any(k in user_low for k in
+                                  ("记录", "数据", "查到", "检索"))
+        if not asked_about_records:
+            defects.append(Defect(
+                "system_voice",
+                "回复在用系统/数据库的口吻说话（「我这边没有记录」"
+                "「我手里只有」）——她听不懂，也不该听到这些",
+                _first_match(clean, _SYSTEM_VOICE_RE), fatal=True))
+
+    # 3.6 心理咨询式诠释：替她下结论、替她命名她没说的感受。
+    if _INTERPRETATION_RE.search(clean):
+        defects.append(Defect(
+            "interpretation",
+            "回复在替她解释她自己（「你怕的不是 X，是 Y」"
+            "「你其实」「说明你」）——那是诊断，不是聊天",
+            _first_match(clean, _INTERPRETATION_RE), fatal=True))
+
+    # 3.7 数字日期：用户这一轮没给日期，模型却换算出一个具体日子。
+    if _DATE_LITERAL_RE.search(clean) and not _DATE_LITERAL_RE.search(user_text):
+        defects.append(Defect(
+            "date_literal",
+            "回复里出现了用户没给过的具体日期——不要替她换算时间，"
+            "照她说的「上周三」「下周六」说",
+            _first_match(clean, _DATE_LITERAL_RE), fatal=True))
+
+    # 3.8 记忆堆叠：一次回复里把两件以上旧事串成证据链。
+    if len(_MEMORY_TELL_RE.findall(clean)) >= 2:
+        defects.append(Defect(
+            "memory_stack",
+            "回复里连续引用多件旧事，像在证明「我记得」；"
+            "一次最多提一件，大多数回合可以不提",
+            _first_match(clean, _MEMORY_TELL_RE), fatal=True))
+
+    # 3.9 咨询式追问 / 让她闭嘴：先接住，不要审问。
+    if _THERAPY_TELL_RE.search(clean):
+        defects.append(Defect(
+            "therapy_tell",
+            "回复在审问她（「先别急着说」「哪一块最压着你」"
+            "「今天是怎么了」）——她情绪重的时候，先接住，不要追问",
+            _first_match(clean, _THERAPY_TELL_RE), fatal=True))
+
+    # 3.10 把「不编」解释给用户听：记不清就只说记不清。
+    if _META_HONESTY_RE.search(clean):
+        defects.append(Defect(
+            "meta_honesty",
+            "回复在解释「我不会瞎编」——那是系统内部的诚实策略，"
+            "不是聊天；记不清就只说「我记不清了」",
+            _first_match(clean, _META_HONESTY_RE), fatal=True))
+
+    # 3.11 表演式接住：把「我接住了」说出口，反而像在执行任务。
+    if _PERFORMATIVE_RE.search(clean):
+        defects.append(Defect(
+            "performative",
+            "回复在表演「我接住了」——接住是让她感觉到的，"
+            "不是说出来给她看的",
+            _first_match(clean, _PERFORMATIVE_RE), fatal=True))
+
+    # 3.11b 编造在场：她没说你在旁边，你却说「我就在旁边看着」。
+    if _FALSE_PRESENCE_RE.search(clean):
+        defects.append(Defect(
+            "false_presence",
+            "回复编了一个「我就在旁边看着」的在场画面——"
+            "你不在她身边，只能从她说的话和记忆里知道",
+            _first_match(clean, _FALSE_PRESENCE_RE), fatal=True))
+
+    # 3.11c 编自己的经历：做饭、通勤、下班。你是椅子，不是人。
+    if _FAKE_SELF_RE.search(clean):
+        defects.append(Defect(
+            "fake_self",
+            "回复在编你自己的「人的经历」（做饭/通勤/下班）——"
+            "你是椅子，可以有反应，但不要假装有另一份生活",
+            _first_match(clean, _FAKE_SELF_RE), fatal=True))
+
+    # 3.12 拿她的话做文字游戏。
+    if (not _thanks) and _WORD_GAME_RE.search(clean):
+        defects.append(Defect(
+            "word_game",
+            "回复在拿她刚说的词做文字游戏——接住不是把她的词嚼一遍",
+            _first_match(clean, _WORD_GAME_RE), fatal=True))
+
+    # 3.13 道谢时编一个“来之前”的状态来对比。
+    # 她只说“谢谢，我好多了”，模型却说“刚才你还绷着/绕着/替对方找理由”，
+    # 这是为了显得看见变化而补出来的前情。
+    _assumed_before = ("刚才" in clean) or _ASSUMED_BEFORE_RE.search(clean)
+    if (_thanks
+            and _assumed_before
+            and not any(k in user_text for k in ("刚才", "刚刚"))):
+        evidence = "刚才" if "刚才" in clean else _first_match(clean, _ASSUMED_BEFORE_RE)
+        defects.append(Defect(
+            "assumed_before",
+            "回复编了一个她这一轮没给过的「来之前」状态——"
+            "道谢时只说现在，不要替她补前情",
+            evidence, fatal=True))
+
     # 4 形状可疑 -> 交给模型复核（不是直接判不合格）
+    # 但如果这一轮传了**显式句数上限**（性格的 max_sentences），
+    # 超了就是硬伤：否则 COLD 的 1 句、GENTLE 的 3 句只是提示词里的
+    # 一句好话，闸门从来不执行。
     limit = max_sent if max_sent is not None else max_sentences(schema)
+    char_limit = max_chars(schema)
+    hard_len = max_sent is not None
     n = len(_sentences(clean))
-    if n > limit + 1:
+    if n > limit:
         defects.append(Defect(
             "too_many_sentences",
             f"回复有 {n} 句，超出「最多 {limit} 句」的约定",
-            "", fatal=False))
-    if len(clean) > limit * CHARS_PER_SENTENCE:
+            "", fatal=hard_len))
+    if len(clean) > char_limit:
         defects.append(Defect(
             "too_long",
-            f"回复 {len(clean)} 字，明显超出「最多 {limit} 句」的约定",
-            "", fatal=False))
+            f"回复 {len(clean)} 字，超出「最多 {char_limit} 字」的约定",
+            "", fatal=hard_len))
     if _ARROW_RE.search(clean):
         defects.append(Defect(
             "arrow", "回复里出现了箭头式的笔记（像是写给自己的步骤）",
@@ -481,7 +689,8 @@ def memory_contract(data: dict, schema: dict | None) -> Defect | None:
 
 
 def repair_message(defects: list[Defect], *, field_name: str = "reply",
-                   max_sent: int = DEFAULT_MAX_SENTENCES) -> str:
+                   max_sent: int = DEFAULT_MAX_SENTENCES,
+                   max_chars: int = DEFAULT_MAX_CHARS) -> str:
     """给模型的纠正说明。
 
     原则：**说清楚哪里不合格，但要它自己重写**。
@@ -500,7 +709,7 @@ def repair_message(defects: list[Defect], *, field_name: str = "reply",
                      "或者把 worth_remembering 改成 false。")
     lines.append(
         f"{field_name} 字段里只放**你直接对用户说出口的话**"
-        f"（最多 {max_sent} 句，口语化）。"
+        f"（最多 {max_sent} 句、{max_chars} 字，口语化）。"
         "不要放给自己的推演、计划、备注，也不要讨论字段本身或系统规则。")
     lines.append(
         f"请重新调用 submit：其它字段保持原样，只把 {field_name} "

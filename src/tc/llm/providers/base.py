@@ -221,10 +221,15 @@ class OpenAICompatibleTarget(BaseTarget):
         只流正文的话，用户看到的仍然是空的。
         """
         import time
+        import random
         t0 = time.perf_counter()
         payload = self._payload(messages, schema, temperature, max_tokens,
                                 tools, tool_choice)
         payload["stream"] = True
+        # 同一句话连续问三次，模型很容易给出逐字相同的回复；
+        # 每次给一个随机 seed，至少让「同输入复现」不再必然发生。
+        # 只加在流式回复上；工具/判定调用仍保持确定性。
+        payload["seed"] = random.randrange(1, 2**31 - 1)
         chunks: list[str] = []
         tool_calls: list[dict[str, Any]] = []
         names: dict[int, str] = {}

@@ -31,6 +31,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -93,20 +94,48 @@ def keyring_path(root: Path) -> Path:
     return Path(root) / "state" / "keyring.bin"
 
 
+def _read_store(root: Path) -> dict[str, str]:
+    """读出全部密钥。兼容旧的「单条 service\\nsecret」格式。"""
+    p = keyring_path(root)
+    if not p.exists() or not IS_WINDOWS:
+        return {}
+    try:
+        raw = _dpapi_unprotect(p.read_bytes()).decode("utf-8")
+    except Exception:
+        return {}
+    try:
+        d = json.loads(raw)
+        if isinstance(d, dict) and isinstance(d.get("keys"), dict):
+            return {str(k): str(v) for k, v in d["keys"].items() if v}
+    except Exception:
+        pass
+    name, _, secret = raw.partition("\n")
+    name = name.strip()
+    return {name: secret.strip()} if name and secret.strip() else {}
+
+
 def store_key(root: Path, service: str, secret: str, *, quiet: bool = False) -> Path:
     """把密钥存进保管库（加密）。
 
-    同一个 service 重复存会覆盖旧的。
+    同一个 service 重复存会覆盖旧的；其它 service 保留。
+    传空 secret 等价于删除这个 service，这样 --remove 不会再
+    用「覆盖整个文件」的方式误伤别的密钥。
     """
     if not IS_WINDOWS:
         raise RuntimeError(
             "当前系统没有 DPAPI，无法提供加密保管。"
             "请改用环境变量：set %s=... （或 export %s=...）"
             % (service, service))
+    service = (service or "").strip()
+    if not service:
+        raise ValueError("service 为空")
+    keys = _read_store(root)
     secret = (secret or "").strip()
-    if not secret:
-        raise ValueError("密钥为空")
-    payload = f"{service}\n{secret}".encode("utf-8")
+    if secret:
+        keys[service] = secret
+    else:
+        keys.pop(service, None)
+    payload = json.dumps({"v": 2, "keys": keys}, ensure_ascii=False).encode("utf-8")
     blob = _dpapi_protect(payload)
     p = keyring_path(root)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -118,17 +147,21 @@ def store_key(root: Path, service: str, secret: str, *, quiet: bool = False) -> 
 
 def load_key(root: Path, service: str) -> str | None:
     """按优先级取密钥：保管库 -> 环境变量 -> .env。"""
-    p = keyring_path(root)
-    if p.exists() and IS_WINDOWS:
-        try:
-            raw = _dpapi_unprotect(p.read_bytes()).decode("utf-8")
-            name, _, secret = raw.partition("\n")
-            if name.strip() == service:
-                return secret.strip() or None
-        except Exception:
-            # 解密失败（换了用户、文件损坏）——不算致命，继续往下找。
-            pass
-    return None
+    return _read_store(root).get((service or "").strip()) or None
+
+
+def list_services(root: Path) -> list[str]:
+    """保管库里已配置的 service 名。"""
+    return sorted(_read_store(root))
+
+
+def delete_key(root: Path, service: str) -> bool:
+    """删除一个 service；不存在返回 False。"""
+    keys = _read_store(root)
+    if (service or "").strip() not in keys:
+        return False
+    store_key(root, service, "", quiet=True)
+    return True
 
 
 def _restrict_acl(path: Path) -> bool:

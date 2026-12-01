@@ -42,6 +42,7 @@ from .guard import (
     Defect,
     Verdict,
     inspect,
+    max_chars,
     max_sentences,
     memory_contract,
     record_claim,
@@ -258,6 +259,7 @@ class AgentLoop:
             on_event=None,
             verifier=None,
             max_repairs: int = 1,
+            max_sent: int | None = None,
             should_stop=None) -> AgentResult:
         """跑一个 agent 回合。
 
@@ -289,6 +291,11 @@ class AgentLoop:
         t0 = time.perf_counter()
         target = target or self.client.target_for(purpose, ctx)
         schema = submit_schema or {}
+        # 性格的句数上限是**这一轮的硬参数**，不再靠 schema 文本猜。
+        # 默认性格 6 句；COLD 1 句；GENTLE/ENERGETIC 3 句。
+        # 不传则仍从 schema 的「最多 N 句」读，保持旧调用兼容。
+        sent_cap = (max_sent if max_sent is not None
+                    else max_sentences(schema))
         # 流式：只有远端且目标支持时才走。
         # 本地 Ollama 的流式语义不一样，这里不接。
         _streaming = (on_event is not None
@@ -453,7 +460,8 @@ class AgentLoop:
                         "content": (
                             "刚才那版回复不能给用户看：" + aborted.reason + "。"
                             "请重新调用 submit：reply 字段里只放你直接对用户说出口的话"
-                            "（最多 " + str(max_sentences(schema)) + " 句，口语化），"
+                            "（最多 " + str(sent_cap) + " 句、"
+                            + str(max_chars(schema)) + " 字，口语化），"
                             "不要放给自己的推演、计划，也不要讨论字段本身。"),
                     })
                     continue
@@ -485,7 +493,7 @@ class AgentLoop:
             if submit_data is not None:
                 verdict = self._gate(submit_data, schema, text_field,
                                       verifier, instructions, user_text,
-                                      status_texts)
+                                      status_texts, max_sent=sent_cap)
                 if verdict.ok:
                     result.data = submit_data
                     result.content = content
@@ -517,7 +525,8 @@ class AgentLoop:
                         "content": repair_message(
                             verdict.defects,
                             field_name=text_field or "reply",
-                            max_sent=max_sentences(schema)),
+                            max_sent=sent_cap,
+                            max_chars=max_chars(schema)),
                     })
                     continue
                 # 重写过了还是不合格：宁可给兜底文案，也不给推演。
@@ -590,7 +599,8 @@ class AgentLoop:
                                 "content": repair_message(
                                     verdict.defects,
                                     field_name=text_field,
-                                    max_sent=max_sentences(schema)),
+                                    max_sent=sent_cap,
+                                    max_chars=max_chars(schema)),
                             })
                             continue
                         result.data = data
@@ -736,7 +746,8 @@ class AgentLoop:
     # ---------- 形态闸门 ----------
     def _gate(self, data: dict, schema: dict, text_field: str | None,
               verifier, instructions: str = "", user_text: str = "",
-              status_texts: list[str] | None = None) -> Verdict:
+              status_texts: list[str] | None = None,
+              max_sent: int | None = None) -> Verdict:
         """给一次提交把关。
 
         三道：
@@ -752,7 +763,8 @@ class AgentLoop:
         if text_field:
             reply = str(data.get(text_field) or "")
             defects.extend(inspect(
-                reply, schema=schema, instructions=instructions,
+                reply, schema=schema, max_sent=max_sent,
+                instructions=instructions,
                 field_name=text_field, user_text=user_text,
                 status_texts=status_texts).defects)
         d = memory_contract(data, schema)

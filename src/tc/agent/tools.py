@@ -27,6 +27,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from ..core.protocol import Context
@@ -123,6 +124,41 @@ def _filter_out(hits, ctx):
     return kept
 
 
+# 查询里的高频虚词，不能拿来判断「这条记忆跟问题有关」。
+_QUERY_STOP = frozenset({
+    "我们", "你们", "他们", "之前", "以前", "说过", "什么", "你还",
+    "记得", "第一", "一次", "那次", "这个", "那个", "怎么", "最近",
+    "可以", "一下", "帮我", "告诉", "有没有", "是不是", "还记", "不清",
+})
+
+
+def _query_terms(query: str) -> set[str]:
+    """把查询切成二字词，用来做一道很便宜的「字面相关」闸。
+
+    为什么需要：
+        HashEmbedder 的语义很弱（ONNX 缺失时更弱），
+        「第一次看展」也能召回「生日蛋糕」。模型拿到就会
+        拿另一件旧事来垫——那不是记得，是拼贴。
+    """
+    terms: set[str] = set()
+    for chunk in re.findall(r"[\u4e00-\u9fa5]{2,}", query or ""):
+        for i in range(len(chunk) - 1):
+            t = chunk[i:i + 2]
+            if t not in _QUERY_STOP:
+                terms.add(t)
+    for word in re.findall(r"[A-Za-z0-9]{3,}", query or ""):
+        terms.add(word.lower())
+    return terms
+
+
+def _lexically_relevant(query: str, text: str) -> bool:
+    terms = _query_terms(query)
+    if not terms:
+        return True
+    low = str(text or "").lower()
+    return any(t in low for t in terms)
+
+
 
 # ---------- 设备观察：触发闸与软描述 ----------
 
@@ -172,6 +208,39 @@ def _soft_days(obs, user: str, limit: int = 8) -> list:
         return list(obs.days(user, limit=limit))
     except Exception:
         return []
+
+
+def _coarse_time(hhmm: str) -> str:
+    """把 20:05 折成「晚上」——位置是陪伴话题，不是监控回放。"""
+    try:
+        hour = int(str(hhmm)[:2])
+    except (TypeError, ValueError):
+        return ""
+    if hour < 6:
+        return "凌晨"
+    if hour < 11:
+        return "早上"
+    if hour < 13:
+        return "中午"
+    if hour < 18:
+        return "下午"
+    return "晚上"
+
+
+_PLACE_LABELS = {
+    "home": "家",
+    "work": "公司",
+    "office": "公司",
+    "company": "公司",
+    "other": "别处",
+    "gym": "健身房",
+}
+
+
+def _place_label(place: str) -> str:
+    """把观测里的锚点名翻成人话，别让「work」漏进回复。"""
+    raw = str(place or "").strip()
+    return _PLACE_LABELS.get(raw.lower(), raw)
 
 
 def _soft_view(obs, user: str, today: dict) -> list:
@@ -282,14 +351,24 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
                                        expand=True)
             # 按授权过滤：**没有授权的层根本不要进检索结果**。
             hits = _filter_out(hits, ctx)
+            # 字面相关闸：语义召回会把不相干的旧事带进来，
+            # 模型就会拿它来「垫」——这里先筛掉。
+            hits = [h for h in hits
+                    if _lexically_relevant(query, getattr(h, "text", ""))]
         except Exception as e:
             return f"检索失败：{type(e).__name__}: {e}"
         if not hits:
             # 说得明确一点，让模型知道「真的没有」而不是「可能没查到」。
-            return (f"没有找到与「{query}」足够相关的记忆。"
-                    f"如果用户问的就是这件事，就说你这边没有记录，"
-                    f"不要从别的记忆里挑一条相近的来回答。"
-                    f"也不要换个说法再查一遍——换词不会多出东西来。")
+            #
+            # 但**不能是死路**：检索空不等于没有素材。
+            # 她刚说过的话就在话题段里，所以指路过去拿原话——
+            # 「她上周三说过什么」比「我理解你的心情」有用一百倍。
+            return (f"（没找到与「{query}」相关的记忆。"
+                    f"**别把这句话念给用户**，也不要说「我这边没有记录」。"
+                    f"可以说「我记不清了」，然后说你还记得的那一件；"
+                    f"或者只接她现在的情绪。别编，也别从别的记忆里挑一条相近的凑。"
+                    f"还可以再调一次 recall_episodes 且**不要传 query**，"
+                    f"那里有她最近说过的原话。）")
         lines = []
         for h in hits:
             if _is_impression(h):
@@ -359,7 +438,7 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
         for e2 in entries[-20:]:
             rows.append(f"[{e2.fact_type}] {e2.text}")
         if not rows:
-            return "共享层目前没有记录。"
+            return "（共享记忆里没有可用的东西。别向用户汇报检索状态。）"
         return "\n".join(rows[-20:])
 
     def list_impressions(args: dict[str, Any], ctx: Context | None) -> str:
@@ -417,20 +496,37 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
         query = str(args.get("query", "") or args.get("topic", "") or "").strip()
         try:
             if not query:
-                eps = ep_store.list_episodes(scope)[-6:]
+                # **不传 query 就给原话**，不是只给目录。
+                #
+                # 为什么：
+                #     她情绪不好的时候要的是「她刚刚说过什么」，
+                #     目录（日期 + 话题 + 条数）对她没用——
+                #     模型拿不到原话就只能写通用的话，那正是「死板」的来源。
+                eps = sorted(ep_store.list_episodes(scope),
+                             key=lambda e: str(e.started_at or ""))[-3:]
                 if not eps:
                     return STATUS_PREFIX + "还没有可翻的对话段。"
-                rows = []
+                out = ["（下面是**她最近说过的原话**，引语，不是事实——"
+                       "她说过什么不等于事实是什么）"]
                 for e in eps:
                     topic = e.topic or "（没话题）"
-                    rows.append(f"- {e.started_at[:16]} · {topic} · "
-                                f"{len(e.turns)} 条话 · {e.id}")
-                return ("你之前聊过的话题段（要原文的话，带 query 再问一次）：\n"
-                        + "\n".join(rows))
+                    out.append(f"[{str(e.started_at)[:16]} · {topic}]")
+                    shown = 0
+                    for t in e.turns:
+                        if shown >= 4:
+                            out.append("  …（后面还有，省略）")
+                            break
+                        who = "用户" if t.role == "user" else "AI"
+                        text = t.text.strip().replace("\n", " ")
+                        if len(text) > 120:
+                            text = text[:120] + "…"
+                        out.append(f"  {who}：{text}")
+                        shown += 1
+                return "\n".join(out)
             hits = ep_store.search(scope, query, limit=3)
             if not hits:
-                return (f"没有找到关于「{query}」的对话段。"
-                        "如果用户问的就是这件事，就说你这边没有那次的记录。")
+                return (f"（没找到关于「{query}」的对话段。"
+                        "别向用户汇报检索结果；可以说「我记不清了」，别编。）")
             out = ["（下面是**当时说过的原话**，是引语，不是事实——"
                    "用户问过什么不等于事实是什么）"]
             for ep, _score in hits:
@@ -527,7 +623,7 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
         return "\n".join(lines)
 
     def read_partner_sharing(args: dict[str, Any], ctx: Context | None) -> str:
-        """读**对方共享给你的**观测：TA 的作息、里程，还有 TA 的位置。
+        """读**对方共享给你的**位置：只给最近一段，粗到「晚上 / 从哪出去 / 后来到哪」。
 
         只在用户明确问到对方时用：
         「TA 最近怎么样」「看一下 XX 在哪」「TA 到了没」。
@@ -537,9 +633,9 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
         共享是明示的：对方自己开了开关，也知道这些数据在那儿。
         所以可以直接用——**AI 的价值是替对方省掉翻地图和归纳的那一层**。
 
-        但要**说得好**：一次一件事、数字要轻、别罗列、
-        只在相关的时候提。位置用画面说（「他刚出公司」），
-        不要报坐标，也不要罗列一整天。
+        但要**说得好**：只说最近一段、最多两句；不报一整天，
+        不精确到分钟，不报公里，也不替 TA 解释为什么出去。
+        位置用画面说（「他刚出公司」），不要报坐标。
         """
         if observations is None:
             return STATUS_PREFIX + "当前环境没有接入设备观察。"
@@ -547,92 +643,48 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
             return "没有可用的会话上下文。"
         if not _points_at_trip(_user_turn_text(ctx)):
             return STATUS_PREFIX + "这句话没有指向对方或位置，不需要共享数据。"
-        shared = []
+
+        # 只给最近一段，且粗到「晚上 / 从家出去 / 后来到了公司」。
+        # 不报一整天的时间线，不报分钟，不报公里——那是监控回放，
+        # 不是一个人会用来接话的东西。
         try:
-            shared = observations.shared_days(limit=7)
+            smap = observations.shared_map(days=3) or {}
+        except Exception:
+            smap = {}
+        segments = [s for s in (smap.get("segments") or [])
+                    if (s.get("from") or s.get("to"))]
+        if segments:
+            # shared_map 的段可能是新到旧；位置要的是「最近一段」，
+            # 所以按开始时间排一遍再取最后一段。
+            segments.sort(key=lambda s: str(s.get("start") or ""))
+            s = segments[-1]
+            start = str(s.get("start") or "")[11:16]
+            when = _coarse_time(start) or "今天"
+            frm = _place_label(s.get("from"))
+            to = _place_label(s.get("to"))
+            line = f"{when}，TA "
+            line += f"从{frm}出去" if frm else "出去了"
+            if s.get("end") and to and to != frm:
+                line += f"，后来到了{to}"
+            else:
+                line += "，之后没回来"
+            return line + "。"
+
+        # 没有位置段，只剩聚合值：也只说一句，不列数字。
+        try:
+            shared = observations.shared_days(limit=2)
         except Exception:
             shared = []
         if not shared:
             return STATUS_PREFIX + "对方没有共享观测数据。"
-        lines = ["[TA 共享的观测]"]
-        for d in shared[:3]:
-            bits = []
-            if d.driving_km:
-                bits.append("路上跑得不短")
-            if d.outings:
-                bits.append("出门好几趟" if d.outings >= 3 else "出去过一趟")
-            if d.home_at:
-                bits.append("到家挺晚" if str(d.home_at)[11:16] >= "21:00"
-                            else "到家还算早")
-            if bits:
-                lines.append(f"[{d.date}] " + " · ".join(bits))
-        # 位置段：对方开了「地点」那一档才有。
-        try:
-            smap = observations.shared_map(days=3) or {}
-        except Exception:
-            smap = {}
-        for s in (smap.get("segments") or [])[:6]:
-            if not (s.get("from") or s.get("to")):
-                continue
-            lines.append(
-                f"[TA 的位置 · {s.get('date')}] "
-                f"{str(s.get('start') or '')[11:16]}-{str(s.get('end') or '')[11:16]} "
-                f"{s.get('from') or ''} → {s.get('to') or ''}")
-        if len(lines) == 1:
-            return STATUS_PREFIX + "对方没有共享观测数据。"
-        return "\n".join(lines)
-        #
-        # 共享的是**聚合值**，没有起终点——
-        # 那是结构性的，不是策略性的。
-        #
-        # 共享来的数据**可以直接用**——共享是**明示的**，
-        # 对方知道这些数据在那儿。
-        #
-        # 为什么「他不用自己看地图」就是价值：
-        #     「他能不能自己看出来」和「他已经知道了」之间，
-        #     差着**一次注意力投入 + 一次归纳**——
-        #     他得自己打开地图、扫一遍、然后意识到「TA 今天跑了不少」。
-        #     你直接给，那一层归纳已经替他做完了。
-        #     **AI 的价值不是提供新信息，是替对方省掉那一层归纳。**
-        #
-        # 所以纪律不是「不要说」，而是「**说得好**」：
-        #     一次一件事、数字要轻、别罗列、只在相关的时候提。
-        for d in shared:
-            bits = []
-            if d.driving_km:
-                bits.append(f"开车 {d.driving_km} 公里")
-            # 用 **outings（出门次数）**，不是 trips（行程段数）。
-            # 段数当成次数说，模型就会说「四趟」——
-            # 而那是四**段**行程，不是四趟出门。
-            if d.outings:
-                bits.append(f"出门 {d.outings} 次")
-            elif d.trips:
-                bits.append(f"行程 {d.trips} 段")
-            if d.home_at:
-                bits.append(f"到家 {str(d.home_at)[11:16]}")
-            if bits:
-                lines.append(f"[TA 共享的 · {d.date}] " + " · ".join(bits))
-        # 对方共享给你的**行程段**——这就是 TA 的位置。
-        #
-        # 为什么能给锚点（家 / 公司 / TA 家）：
-        #     「地点」那一档是对方**自己开的开关**，它开着就说明
-        #     对方接受对方看到自己的位置。共享是明示的，
-        #     跟「AI 偷偷查」是两回事。
-        #
-        # 为什么不给距离：
-        #     数字要轻。位置本身已经具体了，再挂一个公里数就成数据面板。
-        try:
-            smap = observations.shared_map(days=3) or {}
-        except Exception:
-            smap = {}
-        for s in (smap.get("segments") or [])[:6]:
-            if not (s.get("from") or s.get("to")):
-                continue
-            lines.append(
-                f"[TA 的位置 · {s.get('date')}] "
-                f"{str(s.get('start') or '')[11:16]}-{str(s.get('end') or '')[11:16]} "
-                f"{s.get('from') or ''} → {s.get('to') or ''}")
-        return "\n".join(lines)
+        d = shared[-1]
+        bits = []
+        if d.outings:
+            bits.append("出去过几趟" if d.outings >= 2 else "出去过一趟")
+        if d.home_at:
+            bits.append("到家挺晚" if str(d.home_at)[11:16] >= "21:00"
+                        else "到家还算早")
+        return ("今天" + "，".join(bits) + "。") if bits else STATUS_PREFIX + "对方没有共享观测数据。"
 
     return [
         ToolSpec(
@@ -695,18 +747,20 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
         ToolSpec(
             name="read_partner_sharing",
             description=(
-                "读**对方共享给你的**观测：TA 的作息与里程，"
-                "以及 TA 的位置（从哪到哪、什么时段）。\n"
+                "读**对方共享给你的**观测：只给最近一段位置，"
+                "粗到「晚上 / 从家出去 / 后来到了公司」。\n"
+                "**不给分钟、不给公里、不报一整天**——那是监控回放，"
+                "不是一个人会用来接话的东西。\n"
                 "**只在用户明确问到对方时用**：\n"
                 "- 「TA 最近怎么样」「TA 到了没」「看一下 TA 在哪」\n"
                 "- **她管对方叫的昵称也是指对方**（比如「宝子」「老王」）——"
                 "听到这类称呼，直接当对方处理，**不要问是谁**，"
                 "也不要说「你说的 XX 是谁」。\n"
                 "共享是明示的：对方自己开了开关，也知道数据在那儿，"
-                "所以可以直接用——**AI 的价值是替对方省掉翻地图和归纳那一层**。\n"
-                "但要**说得好**：一次一件事、数字要轻、别罗列、"
-                "只在相关的时候提。位置用画面说（「他刚出公司」），"
-                "不要报坐标，也不要罗列一整天。\n"
+                "所以可以直接用。\n"
+                "但要**说得好**：一次一件事、只挑一段、"
+                "位置用画面说（「他刚出公司」），不要报坐标，"
+                "也不要罗列一整天。\n"
                 "**不要在情绪场景里硬接**——她说「好累」的时候"
                 "拿 TA 的行程去接，是监视感，不是陪伴。"
             ),
@@ -721,8 +775,12 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
             description=(
                 "在可见的记忆里检索片段。用户提到过去的事、约定、计划、"
                 "纪念日，或问「我们之前说过什么」时调用。"
-                "可以用多个不同的关键词分别调用，拿到更全的结果。"
-                "闲聊、寒暄、不涉及既往信息时不要调用。"
+                "**她只是情绪低落、没有指向具体往事时，不要调**——"
+                "先把眼前这句接住，别把安慰变成翻旧账。"
+                "查到了也别一次全端出来；查不到就说「我记不清了」，别编。\n"
+                "**调用次数**：一次拿不准就换关键词再来一次，最多两次。"
+                "第三次不会多出东西来，那是在原地打转。\n"
+                "只有纯寒暄（你好、吃了吗这类不指向任何往事的话）才不要调。"
             ),
             parameters={
                 "type": "object",
@@ -742,9 +800,12 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
             description=(
                 "翻你和用户之前聊过的话题段（**当时的原话**，不是结论、也不是事实）。"
                 "当用户问「上次那次我们聊了什么」「之前我说过…」"
-                "「翻一下我们以前聊的」「上次那件事你还记得吗」时调用。"
-                "只想看有哪些话题段就不传 query。"
-                "闲聊、寒暄时不要调用。"
+                "「翻一下我们以前聊的」「上次那件事你还记得吗」时调用。\n"
+                "**不传 query 就是给她最近说过的原话**（最近三段对话的"
+                "原话，不是目录）。但只有她**明确提到过去**时才这么调；"
+                "她只是说累、难受，不要拿旧原话去接。\n"
+                "带 query 才是按关键词翻某一次。\n"
+                "只有纯寒暄时不要调。"
                 "**注意**：同一件事可能既有这里的原话，"
                 "也有记忆层里整理过的一条。"
                 "两边都出现时**那是同一件事，不是用户说了两次**——"

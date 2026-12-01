@@ -40,8 +40,8 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 from tc.infra.keyring import (  # noqa: E402
-    IS_WINDOWS, keyring_path, load_key, resolve_key, scrub_plaintext,
-    store_key,
+    IS_WINDOWS, delete_key, keyring_path, list_services, load_key,
+    resolve_key, scrub_plaintext, store_key,
 )
 
 
@@ -73,10 +73,9 @@ def main(argv=None) -> int:
 
     if args.list:
         print(f"保管库：{keyring_path(root)}")
+        names = sorted(set(KNOWN) | set(list_services(root)))
         found = False
-        for name in sorted(set(KNOWN) | {"<其它>"}):
-            if name == "<其它>":
-                continue
+        for name in names:
             if load_key(root, name):
                 print(f"  {name:<10} 已配置（{env_name(name)}）")
                 found = True
@@ -85,10 +84,7 @@ def main(argv=None) -> int:
         return 0
 
     if args.remove:
-        # 移除 = 用一个空值覆盖（DPAPI 文件里没有删除单条的能力，
-        # 重新存储另一个服务会覆盖它）
-        if load_key(root, args.remove):
-            store_key(root, args.remove, "")
+        if delete_key(root, args.remove):
             print(f"已移除 {args.remove}")
         else:
             print(f"{args.remove} 不在保管库里")

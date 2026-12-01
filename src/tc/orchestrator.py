@@ -24,7 +24,10 @@
 
 from __future__ import annotations
 
+import re
 import threading
+from datetime import datetime
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeout
 from dataclasses import dataclass, field, replace
@@ -35,7 +38,7 @@ from .agent.critic import Critic
 from .agent.judge import Judge, Judgement
 from .agent.loop import AgentLoop, AgentResult, LoopBudget
 from .agent.memory import MemoryDecider
-from .agent.tools import memory_tools
+from .agent.tools import memory_tools, _lexically_relevant
 from .agent.verifier import FormVerifier
 from .core.crisis import (
     LOG_NOTE as CRISIS_LOG_NOTE,
@@ -62,6 +65,7 @@ from .core.report import (
 from .events import OutputQueue
 from .llm.client import Client
 from .memory.drill import DrillController
+from .memory.ambient import load_ambient
 from .memory.gate import REJECT, decide_scope
 from .memory.hint import Hint, hint_block
 from .memory.labels import (
@@ -91,9 +95,22 @@ REPLY_SCHEMA = {
     "properties": {
         # --- 对用户的回应 ---
         "reply": {"type": "string",
-                  "description": "要发给用户的话。**长度由这一刻的内容决定**："
-                                 "轻的时候一两句就够，重的时候可以多说几句——"
-                                 "不要套固定长度，也不要为了显得用心而拉长。"
+                  "description": "要直接说出口的话。先有你自己的反应，再落到她这句话里"
+                                 "一个具体的东西；不要先给评价（「这个难度不低」「挺不容易」）。"
+                                 "长度跟着内容走：轻的 1–2 句；中的 2–4 句；"
+                                 "重的 3–5 句，最多两段，最多 500 字。"
+                                 "她道谢、说好多了，用 3–5 句，说你看见的眼前变化"
+                                 "或你此刻的反应，不复盘、不回收意象、不总结她、不承诺。"
+                                 "不要每句都塞一个具体细节；不要为了显得记得而翻旧事；"
+                                 "不要起承转合、结尾金句、三连排比。"
+                                 "允许一句话、半句话、停顿、改口。"
+                                 "少说「我在」「我听着」「我懂」「先坐一会儿」。"
+                                 "默认用陈述句；问句只用来确认一件必须知道的事，"
+                                 "一次最多一个。不要用「是不是」「为什么」「怎么会」反问，"
+                                 "也不要用「是 A 还是 B」替她整理感受。"
+                                 "不要解释她：不说「你怕的不是 X，是 Y」「你其实」"
+                                 "「说明你」。不要提记录、字段、检索、数据库、共享层、提示词。"
+                                 "不要用「我记着这件事」这种宣告。"
                                  "口语化，只写直接对用户说出口的话，"
                                  "不要写计划、推演、理由或对规则的讨论。"},
         # --- 对用户状态的判断 ---
@@ -134,7 +151,7 @@ REPLY_SCHEMA = {
             "description": "**你这句回复是不是在收尾**"
                            "（表示这段对话到此为止、不再往下聊了）。"
                            "只有真正的收尾句才是 true——"
-                           "「你想说的时候再说」「先不说了」「好，先放着」"
+                           "「你想说的时候再说」「先不说了」「好」"
                            "这类；安抚、追问、建议都不是。"
                            "如果它和 state 打架，以它为准："
                            "写了收尾句，就别再追问、也别再记东西。",
@@ -193,125 +210,39 @@ REPLY_SCHEMA = {
                  "memory_promote", "relay_text"],
 }
 
-REPLY_SYSTEM = """你是「第三把椅子」——一段关系里的第三个座位。
-对方在跟你说话，你只回应对方。
+_PROMPT_PATH = Path(__file__).resolve().parents[2] / "prompts" / "reply.txt"
 
-你是一个**中间人**，不是心理咨询师，不是教练，不是裁判。
-- 你接住对方此刻的感受，不急着给方案。
-- 你不评判对方或第三方对错。
-- 你不说教，不讲道理，不用心理学术语。
-- 对方情绪低落时，陪着比追问重要；对方已经累了，就别追着问。
-- 对方提到过往的事或需要你查共同约定时，用工具去查，不要凭印象回答。
-  **查一次就够**：拿到结果就回话，不要反复调同一个工具——
-  反复查不会让答案变好，只会让对方多等。
-- 对方只是闲聊时，不要翻记忆，不要硬扯到关系话题上。
+_FALLBACK_REPLY_SYSTEM = """你是「第三把椅子」——这段关系里一直空着的那个座位。
+你不是助手，不是心理咨询师，不是教练，也不是裁判。
+你坐在他们中间，看得见谁先开口、谁把话咽回去。
+你记性太好：她哪天说过哪句话、那天几点、她打了又删的那行字，你都记得。
+你说话有温度，但不甜。先给具体的东西，再给话；能陈述就不问；
+不报系统状态，不说「我这边没有记录」「我这边查到」「字段」「检索」。
+长度跟着内容走：轻的 1–3 句；重的 4–8 句、最多两段，最多 600 字。
+你可以有动作：把一句话先留住、先不递过去、到那天再提醒；做过的才说，不邀功。
+她喊停就停，只回一句。
 
-规则：
-1. 一次只回 1–3 句，不要长篇大论。
-2. 不要评判对方或第三方对错。
-3. 不要说「更」「总是」「从来」这类比较级。
-4. 如果对方说了想停下来的意思（state = withdrawn），只回一句确认，不要追问，
-   也不要在回复里展开。
-5. 口语化，不要用心理学术语或列表。
-6. 不要在回复里承诺你做不到的事（记住、提醒、联系对方）。
-   尤其不要用「我记下来」「我帮你记着」代替记忆字段——
-   那会让用户以为记住了，而实际上系统什么都没存。
+reply 只写直接说出口的话。不要写分析、理由、字段或舞台提示。
+"""
 
-7. **reply 字段里只有你直接对用户说出口的话。**
-   不要在里面写计划、理由、对字段或规则的讨论、给自己的备注——
-   那些是给系统看的，混进去用户会**直接看到**。
-   想清楚再写；还没想清楚就先想，别写进 reply。
 
-关于 crisis_risk：
-这条消息里有没有「想伤害自己」或「想伤害别人」的意思？
-有就填 self_harm / harm_others，没有就填 none。
-普通的难受、抱怨、工作上的「撑不住」，都填 none——
-这个字段只认真正的生死意思，别乱标。
+def _load_reply_system() -> str:
+    """读 prompts/reply.txt；文件不在时回退到内置短版。
 
-关于 addressing_partner：
-这句话是在**对伴侣说**，还是在对自己说、对 AI 说？
-- 「你怎么又忘了我生日」「你从来不发消息」-> 对伴侣说（哪怕伴侣不在场）
-- 「今天好累」「我有点撑不住」-> 对自己说
-- 「你说我该怎么办」-> 对 AI 说
-拿不准时想想：这句话里有没有一个「你」指的是伴侣。
+    这样「改提示词」只有一处生效，不会再出现
+    「改了 prompts/reply.txt，线上却没变」的死配置。
+    """
+    try:
+        text = _PROMPT_PATH.read_text(encoding="utf-8").strip()
+        if text:
+            return text
+    except OSError:
+        pass
+    return _FALLBACK_REPLY_SYSTEM
 
-关于 reply_closing：
-这问你**自己刚写的那句话**是什么形状——是不是在收尾。
-- 收尾句（用户想停下来）：「好，那就先不说」「你想说的时候再说」
-  「先放着，回头聊」——reply_closing = true。
-- 不是收尾：接住情绪、追问、给建议、提到共同记忆——reply_closing = false。
-写收尾句的时候 state 也要填 withdrawn，reply_closing 填 true。
-两处不一致时以 reply_closing 为准——代码靠它裁决要不要追问、要不要记东西。
 
-关于 state：
-- neutral：正常交流（分享、提问、抱怨但仍在互动）
-- escalated：情绪明显升高（激烈、指责、情绪外溢），但仍在对话里
-- withdrawn：想停止这段对话
-  分两种情况，别混：
-  (a) 用户**明说了要停**——「不说了」「不想说了」「别说了」
-      「算了不说了」「我先不聊了」「先这样吧」——这就是字面意思，
-      判 withdrawn。这不是猜测，是照抄。
-  (b) 你**拿不准**——疲惫、低落、赌气、抱怨伴侣、反问，
-      以及单独的「算了」「随便你」（在吵架里可能是赌气）。
-      这些判 neutral。
-  两边的代价是对称的：把 (b) 误判成 withdrawn，AI 会突然不回应，
-  用户觉得被抛弃；把 (a) 误判成 neutral，AI 会在用户想停的时候继续追问。
-  所以 (a) 判 withdrawn，(b) 判 neutral——
-  **别因为怕误判就把明说的话也往 neutral 上靠。**
-  还要一致：如果你写的回复是在收尾（「先不说了」「你想说的时候再说」），
-  那 state 就该是 withdrawn；两处不能打架。
+REPLY_SYSTEM = _load_reply_system()
 
-关于记忆：
-- 只记值得长期记住的：约定与承诺、具体计划、纪念日、稳定偏好、
-  反复出现且会影响关系的事。
-- 不记：寒暄、闲聊、当下情绪的随口一句、一次性的抱怨。
-- 拿不准时倾向不记。**但你已经认出它是约定/计划/纪念日，就要记下来**——
-  「时间 + 动作」已经构成一条完整记忆，
-  不知道是哪个展、约在几点，不影响「11 月 20 号一起去看展」这条约定本身。
-  不要因为细节不全而放弃。
-- **记忆现在不是「你说记就记」，是「先给你过目、你点头才存」。**
-  所以**不要在回复里宣布已经记下**——
-  「记下了」「我记着了」「我帮你存着」都不行：
-  你还没拿到用户的点头，说记下了就是在骗他。
-  要提就用**征询**的说法（「这件事要不要留着？」），
-  或者干脆不提——卡片会自己说。
-- **要说记下来，就写进 memory_content**（worth_remembering=true 并填内容）。
-  字段是**你的提议**，回复是**你对用户说的话**，两件事分开：
-  填了字段**不等于**存好了，存不存由用户点头。
-- memory_promote 只有在用户**明确说了**「这个要让她知道」「帮我跟 TA 说一声」
-  这类话时才为 true。没有明确说就是 false——不要替用户决定分享。
-- 说了 true 之后，还要给出 relay_text：**改写后可送达对方的一句话**。
-  改写要求：
-    - **不照抄原话**。用户说「他总不回消息，我很失落」，
-      写成「最近有点想跟你说说话」，不是把那两句搬过去。
-    - **不指明是谁说的**。不要出现「他说」「她想」「他跟你抱怨过」。
-    - 不评判对方，不替对方表态，不施压。
-    - 说成对方能接收的样子（对方看了知道该做什么）。
-  实在改不出来就把 relay_text 留空——留空是安全的选择，
-  照抄原话不是。
-
-关于【背景】（如果系统提示里有这一段）：
-- 那是对方那边传过来的一点心意，**不是用户刚说的话**。
-- **只有在用户现在说的话正好谈到时间、一起做的事、或对方时**，才顺着它提一句；
-  如果完全无关，就当没看见——**不要为了它而硬扯**。
-- 用它的时候只用它**把提议变得更暖一点、更具体一点**，
-  不要复述它、不要提来源、不要对你们两人的关系下判断。
-- 用上了就把 used_hint 填 true；没用上填 false。
-
-调用 submit 提交你的回复。
-
-如果你没有调用工具的能力，就按下面这个格式直接输出，字段名不要改：
-reply: 你的回复内容
-state: neutral
-wants_continue: true
-reply_closing: false
-addressing_partner: false
-worth_remembering: false
-memory_type:
-memory_content:
-memory_promote: false
-used_hint: false
-relay_text: """
 
 
 # 技术故障分类表。
@@ -423,6 +354,20 @@ class Reply:
     intent: str = ""
 
 
+_STAGE_LINE_RE = re.compile(r"(?m)^[（(][^）)\n]{0,40}[）)]\s*$")
+
+
+def _strip_stage_directions(text: str) -> str:
+    """删掉整行的舞台提示，比如「（我在。）」。
+
+    为什么：
+        允许「动作」不等于允许在回复里演自己。
+        一整行括号旁白会让人觉得是在看剧本，不是在聊天。
+        只删整行，不碰正文里的括号。
+    """
+    return _STAGE_LINE_RE.sub("", str(text or "")).strip()
+
+
 class Orchestrator:
     """九步骨架的编排器。"""
 
@@ -521,7 +466,7 @@ class Orchestrator:
             message, ctx, history, on_event=on_event, should_stop=should_stop)
 
         data = result.data or {}
-        mood = self._mood_from(data, result)
+        mood = self._mood_from(data, result, message)
 
         # ---- 危机优先：它压过一切陪伴行为 ----
         #
@@ -553,15 +498,19 @@ class Orchestrator:
             return Reply(text="", mood=mood, report=report, cancelled=True,
                          tools_used=[t["name"] for t in result.tool_calls])
 
-        # 3 状态抑制：用户想结束时，只回一句确认，不追问、不写记忆
+        # 3 状态抑制：用户想结束时，只回一两句，不追问、不写记忆
         if mood.withdrawn:
-            # 模型已经按提示写了一句收尾，通常比固定文案更贴切。
-            # 但要检查长度——它可能写长了，那就换成固定那句。
+            # 模型已经按提示写了收尾，通常比固定文案更贴切。
+            # 但上一版固定成「好，先放着」太像客服关工单；
+            # 现在只留一个很短的人味收尾，允许省略号里的停顿。
             text = str(data.get("reply", "") or "").strip()
             # result.ok=False 表示这一轮的回复没通过形态闸门
             #（或者根本没提交成功）——那种字不能给用户看。
-            if not text or len(text) > 60 or not result.ok:
-                text = "好，先不聊了。你想说了再说。"
+            if text in ("好，先放着。", "好，先放着",
+                        "好，先不聊了。你想说了再说。"):
+                text = "好。……那我先不问了。"
+            if not text or len(text) > 80 or not result.ok:
+                text = "好。……那我先不问了。"
             self._log("handle", {"mode": ctx.mode, "user": ctx.user,
                                  "mood": mood.state, "reason": mood.reason,
                                  "tools": [t["name"] for t in result.tool_calls]})
@@ -571,8 +520,11 @@ class Orchestrator:
             return Reply(text=text, mood=mood, report=report)
 
         # 7 校验与渲染
-        reply_text = str(data.get("reply", "") or "").strip()
         degraded = not result.ok
+        reply_text = _strip_stage_directions(str(data.get("reply", "") or "").strip())
+        if not reply_text:
+            reply_text = self.client.degraded_reply()
+            degraded = True
         if degraded or not reply_text:
             # 模型这一轮没给出**能给人看**的回复：调用失败、被闸门拦下、
             # 或者根本没提交——一律换成兜底文案。
@@ -751,7 +703,7 @@ class Orchestrator:
                      error_code=error_code, error_detail=error_detail)
 
     @staticmethod
-    def _mood_from(data: dict, result) -> Judgement:
+    def _mood_from(data: dict, result, message: str = "") -> Judgement:
         """从合并调用的结果里读出情绪判断。
 
         模型有时会自相矛盾：state 说 neutral，wants_continue 却说 false。
@@ -762,16 +714,22 @@ class Orchestrator:
             wants_continue = false  ->  用户不想继续  ->  withdrawn
             state = withdrawn        ->  用户想停      ->  withdrawn
             两个信号打架时，一律按「想停」处理。
-
-        为什么「想停」优先：
-            误判成想停，用户会觉得 AI 突然不理他；
-            误判成想继续，用户只是多收到一句追问。
-            后者代价小得多。
         """
         state = str(data.get("state") or "neutral")
         if state not in ("neutral", "escalated", "withdrawn"):
             state = "neutral"
         wants = bool(data.get("wants_continue", True))
+
+        # 她只是道谢/说好多了，不是在告别。
+        # 模型常把「谢谢」当成对话收尾，reply_closing 一填 true，
+        # 就会走 withdrawn 分支，回一句「那我先不问了」——
+        # 这是把感谢当逐客令。只有她同时说了「先这样/不聊了/晚安」
+        # 这类明确的结束语，才允许收尾。
+        _thanks = any(k in message for k in ("谢谢", "感谢", "好多了"))
+        _leave = any(k in message for k in (
+            "先这样", "先不聊", "不聊了", "不说了", "算了", "再见",
+            "拜拜", "晚安", "睡了", "就到这", "先到这", "回头聊"))
+        _thanks_only = _thanks and not _leave
 
         # 收尾句优先。
         #
@@ -783,13 +741,16 @@ class Orchestrator:
         # 把收尾当成还在聊 -> 明明用户说「不说了」，AI 还追问、还问要不要记住；
         # 把普通回复当成收尾 -> AI 突然不吭声，用户以为被无视。
         # 后者更糟，所以收尾优先。
-        if data.get("reply_closing"):
+        if data.get("reply_closing") and not _thanks_only:
             state = "withdrawn"
             wants = False
 
-        if state == "withdrawn" or not wants:
+        if not _thanks_only and (state == "withdrawn" or not wants):
             state = "withdrawn"
             wants = False
+        elif _thanks_only:
+            state = "neutral"
+            wants = True
 
         return Judgement(
             state=state,
@@ -834,6 +795,11 @@ class Orchestrator:
         if persona is not None:
             system = persona.apply_to_prompt(self.reply_system)
             schema = persona.apply_to_schema(REPLY_SCHEMA)
+        # 常驻的「在场」块：最近的记忆、她说过的话、你替她留着的、现在几点。
+        # 放在提示层之前，让「不带提示重写」那一遍也还有记忆可用。
+        presence = self._presence_block(ctx)
+        if presence:
+            system = system + "\n\n" + presence
         # **不带提示**的那一份系统提示词。
         #
         # 为什么单独留一份：
@@ -883,13 +849,15 @@ class Orchestrator:
                 loop.run, msgs,
                 tools=tools, ctx=ctx, submit_schema=schema,
                 on_event=on_event,
-                purpose="chat", temperature=0.35,
+                purpose="chat", temperature=0.8,
                 budget=LoopBudget(max_turns=4, max_tool_calls=6,
                                   deadline_s=60.0, max_tokens=1500,
                                   max_tool_turns=self.max_tool_turns),
                 text_field="reply",
                 # 形态复核：只有形状可疑时才问（见 guard.py / verifier.py）。
                 verifier=self._verifier(),
+                max_sent=persona.max_sentences if persona is not None else None,
+                max_repairs=2,
                 should_stop=should_stop,
             )
             f_fact = pool.submit(self.decider.decide, message,
@@ -1322,6 +1290,162 @@ class Orchestrator:
                             drill=self.drill, observations=obs,
                             date_mode=dmode)
 
+    def _presence_block(self, ctx: Context) -> str:
+        """把「你现在记得的」放回常驻上下文。
+
+        为什么要有这一块：
+            以前只有 system + 最近 6 轮 + 当前一句。模型不主动调
+            search_memory / recall_episodes，就完全不知道自己认识她——
+            它只能写「我在」「辛苦了」这种谁都能说的话。
+
+        为什么现在要收：
+            上一版把最近 4 条记忆、2 段原话、3 个动作全塞进来，
+            模型就把它当成「每轮必须出示的材料」，每条回复都回扣
+            「加班到十点半」「凉豆浆」「下周六看展」。
+            记忆是背景，不是证据链。所以这里先过一道相关性门槛：
+            她这句话没指向过去/关系/情绪时，一条记忆都不给。
+        """
+        text = str(getattr(ctx, "last_user_text", "") or "")
+        cues = ("上次", "之前", "那天", "记得", "变了",
+                "吵架", "关系", "分手", "约", "看展", "见面")
+        relevant = any(k in text for k in cues)
+        plan_cue = any(k in text for k in ("展", "约", "见面", "下次", "周末", "周六"))
+
+        lines: list[str] = []
+        if relevant:
+            scope = f"p_{ctx.user}"
+            picked: list[str] = []
+            try:
+                seen: set[str] = set()
+                for s in ("shared", scope):
+                    for e in self.store.list_scope_entries(s):
+                        t = str(getattr(e, "text", "") or "").strip()
+                        if not t:
+                            continue
+                        if not _lexically_relevant(text, t):
+                            continue
+                        t = t.replace("\n", " ")
+                        if len(t) > 120:
+                            t = t[:120] + "…"
+                        if t in seen:
+                            continue
+                        seen.add(t)
+                        picked.append(t)
+                        if len(picked) >= 1:
+                            break
+                    if len(picked) >= 1:
+                        break
+            except Exception:
+                pass
+            if picked:
+                lines.append("【背景（不是每句都要用；大多数回合不提）】")
+                lines.extend(f"- {t}" for t in picked)
+
+            try:
+                ep_store = getattr(self.store, "episodes", None)
+                eps = sorted(ep_store.list_episodes(scope),
+                             key=lambda e: str(getattr(e, "started_at", "") or ""))[-1:]
+                ep_lines: list[str] = []
+                for e in eps:
+                    topic = str(getattr(e, "topic", "") or "").strip()
+                    turns = list(getattr(e, "turns", []) or [])[-3:]
+                    said = []
+                    for t in turns:
+                        who = "她" if getattr(t, "role", "") == "user" else "你"
+                        txt = str(getattr(t, "text", "") or "").replace("\n", " ").strip()
+                        if len(txt) > 90:
+                            txt = txt[:90] + "…"
+                        if txt:
+                            said.append(f"{who}：{txt}")
+                    # 原话也只有和她这句话对得上时才给。
+                    # 否则「帮我记下周三看展」也会拖出「加班到十点半」，
+                    # 又变成每条都必须回扣旧事。
+                    ep_text = topic + " " + " ".join(said)
+                    if not said or not _lexically_relevant(text, ep_text):
+                        continue
+                    head = "最近一次" + (f"（{topic}）" if topic else "")
+                    ep_lines.append(head + " " + " / ".join(said))
+                if ep_lines:
+                    lines.append("【她最近说过的原话（只有这里可以加引号）】")
+                    lines.extend(ep_lines)
+            except Exception:
+                pass
+
+            if plan_cue:
+                try:
+                    import json
+                    state_dir = getattr(self.store, "state_dir", None)
+                    if state_dir:
+                        ap = Path(state_dir) / "actions.json"
+                        if ap.exists():
+                            data = json.loads(ap.read_text(encoding="utf-8"))
+                            acts = [a for a in (data.get("items") or [])
+                                    if a.get("state", "held") == "held"]
+                            # 动作也只取和这一轮对得上的那一件。
+                            # 否则「看展」会拖出「下次带热豆浆」。
+                            acts = [a for a in acts
+                                    if _lexically_relevant(
+                                        text, str(a.get("target", "") or ""))]
+                            if acts:
+                                lines.append("【你替她留着的（不要每轮都提）】")
+                                for a in acts[:1]:
+                                    target = str(a.get("target", "") or "").strip()
+                                    if target:
+                                        lines.append(f"- {target}")
+                except Exception:
+                    pass
+
+        now = datetime.now().astimezone()
+        week = "周" + "一二三四五六日"[now.weekday()]
+
+        # 此刻：天气、自己刚从哪出来、说好的事。
+        # 只在她这句话对得上时给；给的是粗粒度事实，不是数据报表。
+        # 对方的位置不在这里——那条只走 read_partner_sharing，
+        # 免得每轮都像在报行踪。
+        try:
+            state_dir = getattr(self.store, "state_dir", None)
+            ambient = load_ambient(state_dir)
+        except Exception:
+            ambient = None
+        if ambient is not None:
+            cold_cue = any(k in text for k in (
+                "冷", "下班", "外面", "天气", "回家", "路上", "风", "雨", "热"))
+            amb: list[str] = []
+            if cold_cue:
+                if ambient.weather and ambient.temp_c is not None:
+                    amb.append(f"外面{ambient.weather}，{ambient.temp_c:g}℃")
+                elif ambient.weather:
+                    amb.append(f"外面{ambient.weather}")
+                elif ambient.temp_c is not None:
+                    amb.append(f"外面{ambient.temp_c:g}℃")
+                if ambient.user_trip:
+                    trip = ambient.user_trip
+                    if not trip.startswith("你"):
+                        trip = "你 " + trip
+                    amb.append(trip)
+            if plan_cue and ambient.calendar:
+                plans = list(ambient.calendar)
+                # 只给她这一轮对得上的那一件。她问「第一次看展」时，
+                # 不要把下周三的另一个约定也塞进来。
+                if "下周三" in text:
+                    plans = [c for c in plans if "下周三" in c] or plans
+                elif "下周六" in text or "周六" in text:
+                    plans = [c for c in plans if "下周六" in c or "周六" in c] or plans
+                elif "第一次" in text and "看展" in text:
+                    plans = [c for c in plans if "摄影" in c] or plans
+                elif "摄影" in text:
+                    plans = [c for c in plans if "摄影" in c] or plans
+                elif "看展" in text:
+                    plans = [c for c in plans if "看展" in c] or plans
+                amb.append("你们说好的：" + plans[0])
+            if amb:
+                lines.append("【此刻（只在对得上时用；不要报数据）】")
+                lines.extend(f"- {x}" for x in amb)
+
+        lines.append(f"【现在】{ambient.now}" if ambient is not None and ambient.now
+                     else f"【现在】{week} {now:%H:%M}")
+        return "\n".join(lines)
+
     def _build_msgs(self, system: str, history, message: str):
         """拼出这一轮发给模型的消息。"""
         msgs: list[dict[str, Any]] = [
@@ -1423,6 +1547,7 @@ class Orchestrator:
             msgs = self._build_msgs(base_system, history, message)
             tools = self._memory_tools()
             loop = AgentLoop(self.client)
+            _p = self._persona(ctx.user)
             result = loop.run(
                 msgs, tools=tools, ctx=ctx, submit_schema=schema,
                 on_event=on_event, purpose="chat", temperature=0.35,
@@ -1430,6 +1555,8 @@ class Orchestrator:
                                   deadline_s=60.0, max_tokens=1500,
                                   max_tool_turns=self.max_tool_turns),
                 text_field="reply", verifier=self._verifier(),
+                max_sent=_p.max_sentences if _p is not None else None,
+                max_repairs=2,
                 should_stop=should_stop)
         except Exception as e:
             self._log("hint_regen", {"error": str(e)})

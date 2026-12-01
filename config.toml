@@ -16,16 +16,14 @@ keep_alive = "10m"
 [llm_remote]
 enabled = true
 provider = "openai_compatible"
-base_url = "https://api.minimaxi.com/v1"
-model = "MiniMax-M2.7-highspeed"    # 评测结论：三个 MiniMax 变体里延迟最优、
-                                    # 质量全绿。详见立项书 4.4.9.10
-api_key_env = "TC_REMOTE_API_KEY"   # 密钥来源（优先级：DPAPI 保管库 > 环境变量 > .env）
-keyring_service = "minimax"         # 存在 tools/set_key.py 设进加密保管库
-timeout_s = 90                        # 实测 MiniMax 推理模型整轮最长 ~16s，
-                                       # 30s 会在长请求上超时并退化成保守措辞
-max_output_tokens = 2000            # 推理模型的思维链也占这个额度
-zero_retention = false              # 待向 MiniMax 确认其留存策略
-supports_json_schema = false        # 实测：不支持 response_format，走行式协议
+base_url = "https://api.deepseek.com/v1"
+model = "deepseek-chat"             # DeepSeek 官方 API
+api_key_env = "TC_DEEPSEEK_API_KEY" # 密钥来源（优先级：DPAPI 保管库 > 环境变量 > .env）
+keyring_service = "deepseek"        # 存在 tools/set_key.py 设进加密保管库
+timeout_s = 120                     # 长回复（多段独白）留足时间
+max_output_tokens = 2000
+zero_retention = false
+supports_json_schema = false        # 官方 response_format 只稳 json_object，走行式协议
 
 [embedder]
 kind = "onnx"            # onnx（bge-small-zh-v1.5，语义可用） | hash（零依赖、语义弱）
