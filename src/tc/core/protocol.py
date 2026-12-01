@@ -114,7 +114,12 @@ class Context:
     隐私闸门据此判断这次请求能不能发往远端。
     它不是一个可以由调用方随意填写的字段。
 
-    release 是**明确授权外发**的层：
+    release 是**产品开关**：AI 能不能用「你私下说过的事」来回应你。
+    关掉它 = 这一轮只能用共享层的记忆；打开 = 你私密层里的话它也能翻。
+    它由 cloud_private 开关派生（见 plugin/facade.py::release_scopes）。
+
+    它**不**管内容能不能发给模型服务商——那一侧是既成事实，
+    私密保护的对象是**对方**，那一侧由 allowed_scopes 硬保证。
     只有「转达 / 提示」这类**用户点了头**的通道才会带上它。
     为空 = 没有任何私密内容被授权离开本机。
     """
@@ -124,7 +129,14 @@ class Context:
     allowed_scopes: frozenset[str]  # 当前形态允许读取的层集合
     extra_material: tuple[str, ...] = ()   # 调解时双方本次提交的陈述
     injection: InjectionLog = field(default_factory=InjectionLog)
-    release: frozenset[str] = frozenset()   # 明确授权外发的层
+    release: frozenset[str] = frozenset()   # 产品开关：AI 能不能用你私下说过的话
+    # 这一轮用户说的话。
+    #
+    # 为什么上下文里要带这句话：
+    #     工具层要靠它判断「这一轮有没有指向行程/位置」。
+    #     情绪场景里模型会顺手把行程拉出来接情绪——那是监视感，
+    #     所以那道闸必须由代码来关，模型说了不算。
+    last_user_text: str = ""
 
     @property
     def injected_scopes(self) -> frozenset[str]:

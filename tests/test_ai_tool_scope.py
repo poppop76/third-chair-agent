@@ -46,6 +46,11 @@ class TestMayLeave(unittest.TestCase):
         self.assertTrue(_may_leave(SHARED, ctx))
 
     def test_private_needs_release(self):
+        """私密层要进上下文，得产品开关打开（release）。
+
+        release 是**产品开关**（AI 能不能用你私下说过的事），
+        不是安全开关——安全由 allowed_scopes 挡。
+        """
         ctx = make_context("chat", "A")
         self.assertFalse(_may_leave("p_A", ctx))
 

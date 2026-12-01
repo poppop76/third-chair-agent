@@ -536,10 +536,25 @@ class TestReadObservationsTool(unittest.TestCase):
                             mode=MODE_CAR, mode_confidence=0.95))
         tools = memory_tools(None, store=None, observations=store)
         t = next(t for t in tools if t.name == "read_observations")
+        # 这一轮的话要指向行程——工具层有一道触发闸，
+        # 没指向行程就不给数据（情绪场景里硬接行程是监视感）。
         ctx = Context(mode="chat", user="A",
-                      allowed_scopes=frozenset({"shared", "p_A"}))
+                      allowed_scopes=frozenset({"shared", "p_A"}),
+                      last_user_text="我今天开车到公司了")
         out = str(t.handler({}, ctx))
-        self.assertIn("29.4", out)
+        # 数字要轻：绝对值不进模型，模型只能拿到软描述。
+        self.assertNotIn("29.4", out,
+                         "绝对里程不该给模型——数字要轻")
+        self.assertTrue(any(w in out for w in ("路上", "出门", "跑了好几趟",
+                                               "出去过一趟", "到家")),
+                        f"应该给的是软描述：{out}")
+        # 没指向行程的时候不给数据。
+        ctx2 = Context(mode="chat", user="A",
+                       allowed_scopes=frozenset({"shared", "p_A"}),
+                       last_user_text="最近有点撑不住了")
+        out2 = str(t.handler({}, ctx2))
+        self.assertTrue(out2.startswith("@@status@@"),
+                        f"情绪场景不该给观测数据：{out2}")
 
 
 class TestDailyDefaults(unittest.TestCase):

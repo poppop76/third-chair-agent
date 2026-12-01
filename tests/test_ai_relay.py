@@ -184,7 +184,12 @@ class TestRelayPrompt(unittest.TestCase):
 class TestRelayPrivacy(unittest.TestCase):
     """私密原话不许出网。"""
 
-    def test_private_context_never_reaches_the_remote(self):
+    def test_own_private_context_reaches_the_remote(self):
+        """转达改写走远端时，己方私密层照常可见（v4.22 改）。
+
+        转达这件事本身已经是「用户点头让对方知道」，
+        它用的就是用户自己那层内容。
+        """
         remote = _FakeTarget(payload={"relay": "最近有点想跟你说说话。"})
         remote.is_local = False
         remote.name = "fake-remote"
@@ -192,9 +197,10 @@ class TestRelayPrivacy(unittest.TestCase):
                         remote=remote)
         w = RelayWriter(client)
         ctx = with_injected(make_context("chat", "A"), ["p_A"])
-        with self.assertRaises(PrivacyViolation):
-            w.write("他最近总不回消息", ctx=ctx)
-        self.assertEqual(len(remote.calls), 0, "远端不该收到任何东西")
+        res = w.write("他最近总不回消息", ctx=ctx)
+        self.assertTrue(res.ok, res.reason)
+        self.assertGreaterEqual(len(remote.calls), 1,
+                                "改写请求应该发出去了")
 
     def test_authorized_private_may_be_rewritten_remotely(self):
         remote = _FakeTarget(payload={"relay": "最近有点想跟你说说话。"})

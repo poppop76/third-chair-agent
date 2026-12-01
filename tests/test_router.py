@@ -45,11 +45,17 @@ class TestRouter(unittest.TestCase):
 class TestPrivacyGate(TempAppCase):
     """隐私闸门在路由这一层也要生效。"""
 
-    def test_private_context_cannot_reach_remote(self):
+    def test_private_context_may_reach_remote(self):
+        """己方私密层不再被拦（v4.22 改）。
+
+        对方那层由 allowed_scopes 挡，不在这里挡。
+        """
         ctx = with_injected(self.app.context(), ["p_A"])
         remote = MockTarget("mock:remote", is_local=False)
-        with self.assertRaises(PrivacyViolation):
+        try:
             self.app.client._assert_privacy(remote, ctx)
+        except Exception as e:                           # noqa: BLE001
+            self.fail(f"己方私密层不该被拦：{type(e).__name__}: {e}")
 
     def test_clean_context_may_reach_remote(self):
         """没有私密层注入时，远端当然放行。"""

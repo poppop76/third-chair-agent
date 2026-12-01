@@ -91,10 +91,27 @@ REPLY_SCHEMA = {
     "properties": {
         # --- 对用户的回应 ---
         "reply": {"type": "string",
-                  "description": "要发给用户的话。1–3 句，口语化。"
-                                 "只写直接对用户说出口的话，"
+                  "description": "要发给用户的话。**长度由这一刻的内容决定**："
+                                 "轻的时候一两句就够，重的时候可以多说几句——"
+                                 "不要套固定长度，也不要为了显得用心而拉长。"
+                                 "口语化，只写直接对用户说出口的话，"
                                  "不要写计划、推演、理由或对规则的讨论。"},
         # --- 对用户状态的判断 ---
+        # 这一轮她要的是什么。
+        #
+        # 为什么放在同一次回合里（而不是单独调一次）：
+        #     意图判断要用模型做语义判断，而一次远端往返 3–7 秒。
+        #     单独调 = 每轮多一次往返 = 延迟预算直接翻倍。
+        #     它跟状态判定本来就是同一件事的两面：同一个模型、同一批输入，
+        #     在同一次思考里一起答，不比分两次差。
+        "intent": {
+            "type": "string",
+            "enum": ["tool", "chat", "vent"],
+            "description": "tool=要你做事（记东西、查东西、算数）；"
+                           "chat=日常闲聊；vent=有情绪要说。"
+                           "判断错了不致命，但别把闲聊当需求办、"
+                           "也别把倾诉当工具需求敷衍过去。",
+        },
         "state": {
             "type": "string",
             "enum": ["neutral", "escalated", "withdrawn"],
@@ -397,6 +414,13 @@ class Reply:
     # 宿主可以据此显示「获取帮助」之类的入口。
     crisis: bool = False
     crisis_kind: str = ""
+    # 这一轮的意图分类（tool / chat / vent）。
+    #
+    # 为什么单独暴露：宿主要按它决定**这一轮该多暖**——
+    # 工具需求只给结果，日常闲聊点到为止，倾诉才调专属记忆。
+    # 它跟 mood 不是一回事：mood 说「她什么情绪」，
+    # intent 说「她要什么」。
+    intent: str = ""
 
 
 class Orchestrator:
@@ -479,6 +503,10 @@ class Orchestrator:
                on_event=None,
                should_stop=None) -> Reply:
         # 1 形态与状态判定（由调用方解析 ctx）
+        # 这一轮的原话要跟着上下文走：工具层靠它判断
+        # 「这一轮有没有指向行程/位置」——
+        # 情绪场景里模型会顺手把行程拉出来接情绪，那是监视感。
+        ctx = replace(ctx, last_user_text=str(message or ""))
         # 2+4+5+6 一次 agent 回合完成：
         #     判定用户状态、决定要不要查记忆、生成回复、判断要不要记。
         #     拆成多次调用会让每轮对话付 3 次远端往返（实测 9–21 秒），
@@ -715,6 +743,7 @@ class Orchestrator:
                              "degraded": degraded})
         self._write_report(report)
         return Reply(text=reply_text, mood=mood,
+                     intent=str(data.get("intent") or ""),
                      tools_used=[t["name"] for t in result.tool_calls],
                      wrote=wrote, pending=pending, degraded=degraded,
                      guarded=guarded, guard_reason=guard_reason,

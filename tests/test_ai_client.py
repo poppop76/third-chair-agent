@@ -170,12 +170,17 @@ class TestPrivacyGate(unittest.TestCase):
         self.local = MockTarget("mock:local", is_local=True)
         self.client = Client(local=self.local, remote=self.remote)
 
-    def test_private_injection_never_reaches_the_remote(self):
+    def test_own_private_reaches_the_remote(self):
+        """己方私密层**允许**发给远端（v4.22 改）。
+
+        改的理由：模型看不到私下说的话，就接不住情绪——
+        过滤掉它等于把产品最核心的能力删掉。
+        保护的对象一直是**对方**，那一侧由检索层与工具层挡。
+        """
         ctx = with_injected(make_context("chat", "A"), ["p_A"])
-        with self.assertRaises(PrivacyViolation):
-            self.client.chat([{"role": "user", "content": "hi"}], ctx=ctx)
-        self.assertEqual(len(self.remote.calls), 0,
-                         "远端一个字节都不该收到")
+        self.client.chat([{"role": "user", "content": "hi"}], ctx=ctx)
+        self.assertEqual(len(self.remote.calls), 1,
+                         "己方私密层应该照常发给远端")
 
     def test_authorized_private_may_reach_the_remote(self):
         ctx = make_context("chat", "A", release=frozenset({"p_A"}))
@@ -195,16 +200,17 @@ class TestPrivacyGate(unittest.TestCase):
         local_only.chat([{"role": "user", "content": "hi"}], ctx=ctx)
         self.assertEqual(len(self.local.calls), 1)
 
-    def test_privacy_violation_is_not_downgraded(self):
-        """隐私拦截**不降级**——降级是换个地方重发，不是解决问题。
+    def test_own_private_is_not_silently_redirected(self):
+        """己方私密层走远端就**走远端**——不许悄悄改投本地。
 
-        私密内容被拦下就该抛出去，让上层知道「这一轮不能出网」。
+        偷偷改投会让「这一轮用的哪个模型」变得不可知，
+        而调教、温度、上下文预算都绑在模型上。
         """
         ctx = with_injected(make_context("chat", "A"), ["p_A"])
-        with self.assertRaises(PrivacyViolation):
-            self.client.chat([{"role": "user", "content": "hi"}], ctx=ctx)
+        self.client.chat([{"role": "user", "content": "hi"}], ctx=ctx)
+        self.assertEqual(len(self.remote.calls), 1)
         self.assertEqual(len(self.local.calls), 0,
-                         "私密内容不该被悄悄改投本地")
+                         "不该被悄悄改投本地")
 
 
 class TestDegradation(unittest.TestCase):
@@ -273,13 +279,13 @@ class TestStreaming(unittest.TestCase):
         with self.assertRaises(TargetError):
             client.chat_streaming([{"role": "user", "content": "hi"}])
 
-    def test_streaming_still_applies_the_privacy_gate(self):
+    def test_streaming_allows_own_private(self):
+        """流式路径跟非流式一个口径：己方私密层照常走远端。"""
         remote = _StreamingTarget()
         client = Client(local=MockTarget("mock:local"), remote=remote)
         ctx = with_injected(make_context("chat", "A"), ["p_A"])
-        with self.assertRaises(PrivacyViolation):
-            client.chat_streaming([{"role": "user", "content": "hi"}], ctx=ctx)
-        self.assertEqual(remote.stream_calls, 0)
+        client.chat_streaming([{"role": "user", "content": "hi"}], ctx=ctx)
+        self.assertEqual(remote.stream_calls, 1)
 
 
 class TestTargetSelection(unittest.TestCase):

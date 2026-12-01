@@ -82,10 +82,17 @@ class TestGateUnit(unittest.TestCase):
         self.client = Client(
             local=MockTarget("mock:local", is_local=True), remote=self.remote)
 
-    def test_unauthorized_private_is_blocked(self):
+    def test_own_private_is_not_blocked(self):
+        """己方私密层**不再**被拦（v4.22 改）。
+
+        保护的对象一直是对方，不是模型服务商。
+        模型看不到私下说的话，就接不住情绪。
+        """
         ctx = with_injected(make_context("chat", "A"), ["p_A"])
-        with self.assertRaises(PrivacyViolation):
+        try:
             self.client._assert_privacy(self.remote, ctx)
+        except Exception as e:                           # noqa: BLE001
+            self.fail(f"己方私密层不该被拦：{type(e).__name__}: {e}")
 
     def test_authorized_private_passes(self):
         """**明确授权**之后，私密层可以随对话进模型（不该被拦）。
@@ -140,13 +147,18 @@ class TestToolLevelFilter(unittest.TestCase):
         return fs, root
 
     def test_private_not_included_without_release(self):
+        """产品开关关着的时候，己方私密层也不进上下文。
+
+        这是**产品选择**（AI 能不能用你私下说过的事），
+        不是安全闸——安全由 allowed_scopes 保证。
+        """
         fs, root = self._fs()
         try:
             tools = self._tools(fs)
             out = tools["search_memory"].handler(
                 {"query": "工作变动 看展"},
                 make_context("chat", "A"))
-            self.assertNotIn(self.SECRET_TAIL, out, "未授权的私密层不该给模型")
+            self.assertNotIn(self.SECRET_TAIL, out, "开关关着不该给模型")
             self.assertIn("看展", out, "共享层照常")
         finally:
             shutil.rmtree(root, ignore_errors=True)
@@ -222,9 +234,14 @@ class TestNoLeakEndToEnd(unittest.TestCase):
         return spy
 
     def test_no_release_means_nothing_leaks(self):
+        """开关关着 = 私密原文不出现在远端收到的任何消息里。
+
+        v4.22 的边界反转改的是「己方可见时能不能给模型」，
+        这一条测的是「开关关着时能不能翻出你私下说过的话」——没松过。
+        """
         spy = self._run(release=False)
         self.assertEqual(spy.leaked(self.TAIL), 0,
-                         "未授权时私密原文不该出现在远端收到的任何消息里")
+                         "开关关着时私密原文不该出现在远端收到的任何消息里")
 
     def test_release_means_it_can_appear(self):
         """授权之后它**会**出现——这说明闸门是真的在起作用，

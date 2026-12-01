@@ -230,19 +230,26 @@ class TestPersonalityUnit(unittest.TestCase):
         self.assertIn("【性格：", out)
 
     def test_apply_to_schema_rewrites_sentence_cap(self):
-        """句数上限写进 schema 的字段描述。
+        """性格写进 schema 的是**语气取向**，不是字数规范。
 
         为什么放 schema：description 是模型填这个字段时**直接看**的说明，
         比系统提示里的约束更贴近生成那一刻。
+
+        v4.22 为什么不再写「最多 N 句」：
+            长度该由这一刻的内容决定。写死句数，重的不、该一句带过的
+            全被压成同一个形状——模板味就是这么来的。
+            失控兜底（跑飞时截断）挪到出口闸门，不在生成提示里管。
         """
         base = {"type": "object",
                 "properties": {"reply": {"type": "string",
                                           "description": "要发给用户的话。1–3 句，口语化。"}}}
-        out = get("cold").apply_to_schema(base)
-        desc = out["properties"]["reply"]["description"]
-        self.assertIn("最多 1 句", desc)
-        self.assertIn("最多 3 句",
-                      get("gentle").apply_to_schema(base)["properties"]["reply"]["description"])
+        desc = get("cold").apply_to_schema(base)["properties"]["reply"]["description"]
+        self.assertIn("一句话说完", desc)
+        self.assertIn("长度由这一刻的内容决定", desc)
+        self.assertNotIn("最多 1 句", desc,
+                         "字数规范不该出现在生成提示里")
+        d2 = get("gentle").apply_to_schema(base)["properties"]["reply"]["description"]
+        self.assertNotEqual(desc, d2, "不同性格的语气取向必须不一样")
 
     def test_apply_to_schema_does_not_mutate_base(self):
         """不能就地改 base——base 是模块级常量，被改了就是全局事故。"""
@@ -385,14 +392,14 @@ class TestPersonaInjection(unittest.TestCase):
                         f"边界没进到系统提示：{prompts}")
 
     def test_sentence_cap_reaches_the_submit_schema(self):
-        """句数上限要出现在 submit 工具的 schema 里。"""
+        """性格的语气取向要出现在 submit 工具的 schema 里。"""
         self._reply("cold")
         schemas = self.target.submit_tools()
         self.assertTrue(schemas, "没找到 submit 工具")
         descs = [s.get("properties", {}).get("reply", {}).get("description", "")
                  for s in schemas]
-        self.assertTrue(any("最多 1 句" in d for d in descs),
-                        f"句数上限没进到 schema：{descs}")
+        self.assertTrue(any("一句话说完" in d for d in descs),
+                        f"性格语气没进到 schema：{descs}")
 
     def _reply_schema(self) -> dict:
         """找出**回复那一次**的 submit schema。

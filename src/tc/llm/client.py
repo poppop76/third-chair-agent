@@ -94,26 +94,26 @@ class Client:
         return getattr(self, "local_available", True)
 
     def _assert_privacy(self, target: Target, ctx: Context | None) -> None:
-        """私密内容不许发给远端——除非**用户明确授权过**。
+        """私密层内容**允许**发给远端模型（v4.22 改）。
 
-        为什么现在才真的会拦（v4.9 查出来的）：
-            这条规则一直在，但它判断的依据
-            「注入了哪些层」**从来没被设置过**，
-            所以它从来没触发过。而检索结果是通过工具消息回灌的，
-            事后也拦不住已经拼进 messages 的内容。
-            现在两处都补上了：
-                工具层按授权过滤（不放行的内容不进检索结果）
-                这里再查一遍（防止有人绕过工具层直接调模型）
+        改的是什么：
+            以前这条规则是「私密内容不许发给远端，除非用户明确授权」。
+            它守的是**模型服务商**这条边界——但那条边界守不住，
+            也不该守：内容要交给模型做上下文处理才谈得上「接住情绪」，
+            过滤掉它等于把产品最核心的能力删掉。
+
+        现在守的是**对方**那条边界，而它守在更靠里的地方：
+            - 检索层：allowed_scopes 白名单，对方那侧的私密层根本不召回；
+            - 工具层：_may_leave 按「谁的层」判断，己方放行、对方不放行；
+            - 提示通道：H-1 到 H-4 四道门槛；
+            - 转达通道：用户明确说「跟 TA 说一声」才放行；
+            - 同步通道：只同步共享层。
+
+        所以这个函数现在**不再抛异常**，只留一个位置：
+            将来若要加「哪些内容不许出网」的可配置策略，
+            落在这里，而不是散在各处。
         """
-        if ctx is None or target.is_local:
-            return
-        release = set(getattr(ctx, "release", frozenset()) or frozenset())
-        leaked = (set(ctx.injected_scopes) & PRIVATE_SCOPES) - release
-        if leaked:
-            raise PrivacyViolation(
-                f"私密上下文禁止发往远端 {target.name}；"
-                f"注入的层 = {sorted(leaked)}；"
-                f"已授权外发的层 = {sorted(release)}")
+        return
 
     # ---------- 闸门 ----------
     def _guard(self, target: Target, ctx: Context | None) -> None:

@@ -289,8 +289,8 @@ class TestErrorClassification(unittest.TestCase):
 class TestPrivacyGate(unittest.TestCase):
     """隐私闸门：没授权的私密层不许出网，授权了就放行。"""
 
-    def test_private_injection_blocks_the_remote_call(self):
-        """私密层被注入了、又没有授权外发 -> 不许发往远端。"""
+    def test_own_private_injection_may_reach_the_remote(self):
+        """己方私密层被注入时，回合照常走远端（v4.22 改）。"""
         tgt = _FakeTarget([_reply()])
         client = Client(local=None, remote=tgt)
         loop = AgentLoop(client)
@@ -299,8 +299,8 @@ class TestPrivacyGate(unittest.TestCase):
         res = loop.run([{"role": "user", "content": "我有点累"}],
                        ctx=ctx, submit_schema=REPLY_SCHEMA, text_field="reply",
                        budget=LoopBudget(max_turns=2, deadline_s=20))
-        self.assertFalse(res.ok)
-        self.assertEqual(tgt.calls, 0, "越权内容不该打出去")
+        self.assertTrue(res.ok, res.stopped_because)
+        self.assertEqual(tgt.calls, 1)
 
     def test_authorized_private_injection_is_allowed(self):
         tgt = _FakeTarget([_reply()])

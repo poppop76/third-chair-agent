@@ -31,6 +31,10 @@ _TOOL_PHASE = {
     "list_impressions": "impression",
     "read_date_mode": "date",
     "read_observations": "observe",
+    # 对方的观测：跟自己的观测分开一张脸——
+    # 它查的是「TA 那边」，相位不一样，用户一眼能看出
+    # 这一步是在看对方而不是在看自己。
+    "read_partner_sharing": "partner",
 }
 
 
