@@ -20,7 +20,9 @@
     2. **只收不说**：收件方看不到提示本身，只由它的 AI 在合适时机用。
     3. **一次一件事**：一条提示只讲一件事，不夹带别的。
 
-存放：memories/hints/<scope>/<id>.json
+存放：memories/hints/<收件方>/<YYYY-MM>/<id>.json
+    按月分目录，时间维度一眼可见；id 本身是内容哈希、不随时间变，
+    所以「这条提示是从哪来的」这类引用不会因为改名而断。
 """
 
 from __future__ import annotations
@@ -114,14 +116,32 @@ def _parse(ts: str):
     return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
 
 
+def _user_name(value: object) -> str:
+    """把旧式的 scope 拼法（"p_A"）还原成人名（"A"）。
+
+    旧的提示文件里 to_scope / from_scope 存的是 "p_A" / "p_B"。
+    读旧文件时用得上；写出来的一律是新人名。
+    """
+    s = str(value or "").strip()
+    if s.startswith("p_") and len(s) == 3:
+        return s[2]
+    return s
+
+
 @dataclass
 class Hint:
     """一条提示。"""
 
     id: str = ""
     text: str = ""              # 已审稿的一句话
-    to_scope: str = "p_B"       # 收件方
-    from_scope: str = "p_A"     # 发件方
+    # 收发方是**人**（A / B），不是「层」。
+    #
+    # 为什么不用 scope 拼法：
+    #     「层」只有 shared 和 private 两个（见 core/protocol.py）。
+    #     提示是**发给对方**的，它不属于任何一方的私密层——
+    #     放进 private/ 会让人误以为「这台机器上还有对方的东西」。
+    to_user: str = "B"          # 收件方
+    from_user: str = "A"        # 发件方
     created_at: str = ""
     status: str = STATUS_READY
     used_count: int = 0
@@ -164,7 +184,7 @@ class Hint:
     def to_json(self) -> dict:
         return {
             "id": self.id, "text": self.text,
-            "to_scope": self.to_scope, "from_scope": self.from_scope,
+            "to_user": self.to_user, "from_user": self.from_user,
             "created_at": self.created_at, "status": self.status,
             "used_count": self.used_count, "last_used_at": self.last_used_at,
             "note": self.note, "basis": self.basis, "label": self.label,
@@ -214,8 +234,10 @@ class Hint:
         return Hint(
             id=str(d.get("id", "")),
             text=str(d.get("text", "")),
-            to_scope=str(d.get("to_scope", "")),
-            from_scope=str(d.get("from_scope", "")),
+            # 兼容旧文件：以前这两个字段叫 to_scope / from_scope，
+            # 值是 "p_A" / "p_B"。读的时候一并认掉，写的时候只写新的。
+            to_user=_user_name(d.get("to_user") or d.get("to_scope")),
+            from_user=_user_name(d.get("from_user") or d.get("from_scope")),
             created_at=str(d.get("created_at", "")),
             status=str(d.get("status", STATUS_READY)),
             used_count=int(d.get("used_count", 0) or 0),
@@ -258,9 +280,30 @@ class HintPool:
         if self.root is not None:
             self.root.mkdir(parents=True, exist_ok=True)
 
-    def _dir(self, scope: str) -> Path:
+    def _dir(self, to_user: str) -> Path:
+        """按**收件方**分目录：hints/<收件方>/。
+
+        为什么提示池不在 private/ 下面：
+            提示是「我写给对方的话」，它的台账属于**发件方**，
+            但内容是给对方的——放进私密层会让人误读成
+            「这台机器上还有对方的东西」。
+            私密层只有一个（private/），装的是**本机用户自己的**私密内容。
+        """
         assert self.root is not None
-        return self.root / scope
+        return self.root / to_user
+
+    def _month_dir(self, to_user: str, created_at: str) -> Path:
+        """按月分目录。
+
+        为什么按月而不是按收件方再按类型：
+            提示的**时间**是它最重要的元信息之一（要过期、要冷却），
+            按月分目录之后，「清掉三个月前的提示」是一次目录删除，
+            不用逐个文件看时间。
+        """
+        m = (created_at or "")[:7]
+        if len(m) != 7 or not m[4] == "-":
+            m = "unknown"
+        return self._dir(to_user) / m
 
     def add(self, hint: Hint) -> Hint:
         if not hint.id:
@@ -277,21 +320,25 @@ class HintPool:
                 # 只是相关性退回字面判断。
                 hint.vec = []
         if self.root is None:
-            self._mem.setdefault(hint.to_scope, {})[hint.id] = hint
+            self._mem.setdefault(hint.to_user, {})[hint.id] = hint
             return hint
-        d = self._dir(hint.to_scope)
+        d = self._month_dir(hint.to_user, hint.created_at)
         d.mkdir(parents=True, exist_ok=True)
         atomic_write_json(d / f"{hint.id}.json", hint.to_json())
         return hint
 
-    def list(self, scope: str, *, status: str | None = None) -> list[Hint]:
+    def list(self, to_user: str, *, status: str | None = None) -> list[Hint]:
         if self.root is None:
-            items = list(self._mem.get(scope, {}).values())
+            items = list(self._mem.get(to_user, {}).values())
         else:
-            d = self._dir(scope)
+            d = self._dir(to_user)
             items = []
             if d.exists():
-                for f in sorted(d.glob("*.json")):
+                # 兼容旧布局：文件可能直接在收件方目录下（没有月份层）。
+                files = sorted(d.glob("*.json"))
+                for sub in sorted(p for p in d.iterdir() if p.is_dir()):
+                    files.extend(sorted(sub.glob("*.json")))
+                for f in files:
                     try:
                         items.append(Hint.from_json(
                             json.loads(f.read_text(encoding="utf-8"))))
@@ -302,10 +349,10 @@ class HintPool:
         items.sort(key=lambda h: h.created_at)
         return items
 
-    def has(self, scope: str, hint_id: str) -> bool:
-        return any(h.id == hint_id for h in self.list(scope))
+    def has(self, to_user: str, hint_id: str) -> bool:
+        return any(h.id == hint_id for h in self.list(to_user))
 
-    def pick(self, scope: str, query: str, *, limit: int = MAX_PER_TURN,
+    def pick(self, to_user: str, query: str, *, limit: int = MAX_PER_TURN,
              cooldown_minutes: int = COOLDOWN_MINUTES,
              max_age_days: int = MAX_AGE_DAYS,
              floor: float | None = None) -> list[Hint]:
@@ -325,7 +372,7 @@ class HintPool:
                      else RELEVANCE_FLOOR)
         now = datetime.now(timezone.utc)
         scored: list[tuple[float, Hint]] = []
-        for h in self.list(scope, status=STATUS_READY):
+        for h in self.list(to_user, status=STATUS_READY):
             age = now - (_parse(h.created_at) or now)
             if age > timedelta(days=max_age_days):
                 continue
@@ -385,24 +432,24 @@ class HintPool:
         ga = char_bigrams(h.text)
         return len(ga & gb) / len(gb)
 
-    def mark_shown(self, scope: str, hint_id: str) -> None:
+    def mark_shown(self, to_user: str, hint_id: str) -> None:
         """记一笔「出示过了，但模型没用上」。
 
         这条提示**不退役**——只是进入冷却，
         等下一个合适的时机再拿出来。
         """
-        for h in self.list(scope):
+        for h in self.list(to_user):
             if h.id != hint_id:
                 continue
             h.last_shown_at = _now()
             if self.root is None:
-                self._mem.setdefault(scope, {})[h.id] = h
+                self._mem.setdefault(to_user, {})[h.id] = h
                 return
-            atomic_write_json(self._dir(scope) / f"{h.id}.json", h.to_json())
+            atomic_write_json(self._dir(to_user) / f"{h.id}.json", h.to_json())
             return
 
-    def mark_used(self, scope: str, hint_id: str) -> None:
-        for h in self.list(scope):
+    def mark_used(self, to_user: str, hint_id: str) -> None:
+        for h in self.list(to_user):
             if h.id != hint_id:
                 continue
             h.used_count += 1
@@ -410,16 +457,16 @@ class HintPool:
             h.last_shown_at = h.last_used_at
             h.status = STATUS_USED if h.used_count >= 1 else STATUS_READY
             if self.root is None:
-                self._mem.setdefault(scope, {})[h.id] = h
+                self._mem.setdefault(to_user, {})[h.id] = h
                 return
-            d = self._dir(scope)
+            d = self._dir(to_user)
             atomic_write_json(d / f"{h.id}.json", h.to_json())
             return
 
-    def delete(self, scope: str, hint_id: str) -> bool:
+    def delete(self, to_user: str, hint_id: str) -> bool:
         if self.root is None:
-            return self._mem.get(scope, {}).pop(hint_id, None) is not None
-        f = self._dir(scope) / f"{hint_id}.json"
+            return self._mem.get(to_user, {}).pop(hint_id, None) is not None
+        f = self._dir(to_user) / f"{hint_id}.json"
         if not f.exists():
             return False
         try:
@@ -428,10 +475,10 @@ class HintPool:
             return False
         return True
 
-    def clear(self, scope: str) -> int:
+    def clear(self, to_user: str) -> int:
         n = 0
-        for h in self.list(scope):
-            if self.delete(scope, h.id):
+        for h in self.list(to_user):
+            if self.delete(to_user, h.id):
                 n += 1
         return n
 
@@ -492,7 +539,8 @@ def hint_block(hints: list[Hint]) -> str:
             "**如果用户这一轮在问「TA 说过什么 / TA 那边怎么了 / 你怎么知道的」"
             "这类问题，下面一条都不要用**，"
             "也不要暗示自己知道点什么——"
-            "直接说你这边没有这类信息就完了。）")
+            "只说「我记不清了」这类她能听懂的话就完了，"
+            "不要说「我这边没有这类信息」——那是系统口吻。）")
     lines = []
     for h in hints:
         name = label_name(h.label) or "（未分类）"

@@ -12,7 +12,7 @@
 
 三个硬约束：
     1. **按观察者分，不按被观察者分**。
-       「B 不喜欢被追问」是 **A 的观察** → 放 p_A。
+       「TA 不喜欢被追问」是**本机用户的观察** → 放私密层。
        B 不该看到 A 对自己的评价——那是监视感，不是陪伴。
        所以印象层**没有 shared**。
     2. **置信度是纯计算**，模型不参与打分。
@@ -20,7 +20,7 @@
     3. **只有 active 的印象才传给模型**，而且只作线索，不作命令。
 
 目录：
-    memories/impressions/p_A/<主题词>/
+    memories/impressions/private/A/<主题词>/
         meta.json      当前版本
         history.json   历史版本（被推翻的留档，不删）
 
@@ -249,7 +249,7 @@ def _slug(key: str) -> str:
 class Evidence:
     """支撑一条印象的一条证据。"""
 
-    ref: str                    # "p_A/2026-03-01-事件-ab12cd.md#L12"
+    ref: str                    # "private/2026-03-01-事件-ab12cd.md#L12"
     observed_at: str = ""       # YYYY-MM-DD
     weight: float = 0.6         # 基础权重
     mentions: int = 1           # 这条记忆被提起过几次
@@ -597,8 +597,8 @@ class ImpressionStore(BaseImpressionStore):
     """文件版印象存储（MD 真相源思路的 JSON 版本）。
 
     目录：
-        memories/impressions/p_A/<slug>/meta.json
-        memories/impressions/p_A/<slug>/history.json
+        memories/impressions/private/A/<slug>/meta.json
+        memories/impressions/private/A/<slug>/history.json
     """
 
     def __init__(self, root: Path | str) -> None:
@@ -608,9 +608,14 @@ class ImpressionStore(BaseImpressionStore):
 
     # ---- 路径 ----
     def _scope_dir(self, observer: str) -> Path:
-        if observer not in ("A", "B"):
-            raise ValueError(f"未知观察者: {observer!r}")
-        return self.root / f"p_{observer}"
+        # observer 是**成员标识**（member id），不是「A 方 / B 方」。
+        # 两个伴侣靠邀请码或二维码匹配绑定（见 core/relation.py）。
+        if not str(observer or "").strip():
+            raise ValueError("观察者不能为空")
+        # 私密层只有一个：private/。
+        # observer（谁做的观察）记在 meta.json 里，不进目录名——
+        # 本机只有一个人的观察，目录再分一级只会让人误以为有别人的。
+        return self.root / "private"
 
     def _dir(self, observer: str, key: str) -> Path:
         return self._scope_dir(observer) / _slug(key)
@@ -667,9 +672,22 @@ class ImpressionStore(BaseImpressionStore):
         return out
 
     def _observers(self) -> list[str]:
-        out = []
-        for obs in ("A", "B"):
-            if self._scope_dir(obs).exists():
+        """列出所有观察者。
+
+        观察者不再分目录（私密层只有一层），它记在每条印象的
+        ``meta.json`` 的 ``observer`` 字段里——所以要扫一遍读回来。
+        """
+        out: list[str] = []
+        base = self._scope_dir("x")        # 私有层只有一个目录
+        if not base.exists():
+            return out
+        for meta_path in sorted(base.glob("*/meta.json")):
+            try:
+                data = json.loads(meta_path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            obs = str(data.get("observer", "") or "")
+            if obs and obs not in out:
                 out.append(obs)
         return out
 

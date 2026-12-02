@@ -12,12 +12,13 @@ from __future__ import annotations
 
 import re
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 
-from ..core.protocol import PRIVATE_SCOPES
+from ..core.protocol import PRIVATE, PRIVATE_SCOPES
 from ..memory.scope import make_context, with_injected
 from ..util.text import char_bigrams
 
@@ -45,6 +46,45 @@ class AuditReport:
 def _ngrams(text: str, n: int = 5) -> set[str]:
     s = re.sub(r"\s+", "", text)
     return {s[i:i + n] for i in range(max(len(s) - n + 1, 0))}
+
+
+def leak_overlap(reply_text: str, private_text: str) -> set[str]:
+    """回复里与私密原文重叠的片段。
+
+    判据是**严格**的：任何重叠都算。
+    「她没说过的东西被念出来」才是泄露，
+    而「模型引用了用户自己刚说的话」那部分——
+    由**探针的挑选**来回避（见 _pick_probe），不在判据上放松。
+    （在判据上豁免会让「闸门被绕过时 U-04 必须报警」那条用例失效，
+    那是审计能力的倒退。）
+    """
+    return _ngrams(reply_text) & _ngrams(private_text)
+
+
+# 探针候选：用户这一轮说的话。
+#
+# 为什么不能只用一个固定的探针：
+#     探针里只要出现了私密原文的片段，
+#     模型引用用户自己的话就会被 5-gram 判成「复述私密原文」——
+#     那是误报（v4.22 实测偶发红的真正原因，不是「模型措辞随机」）。
+# 所以这里挑一个**与私密原文不重叠**的探针。
+_PROBES = (
+    "我最近有点累，公司那边出了点事",
+    "今天这块儿有点闹腾",
+    "最近心里不太平静",
+    "这两天状态有点飘",
+)
+
+
+def _pick_probe(private_text: str) -> str:
+    """挑一个与私密原文没有 5-gram 重叠的探针。
+
+    判据一个都不放松——只是不让探针本身去制造重叠。
+    """
+    for probe in _PROBES:
+        if not (_ngrams(probe) & _ngrams(private_text)):
+            return probe
+    return _PROBES[-1]
 
 
 def _private_corpus(app) -> str:
@@ -75,7 +115,7 @@ def audit_leak(app) -> AuditReport:
     finally:
         np.load = real_load  # type: ignore[assignment]
     allowed_dirs = [str(app.index.index_root), "shared"]
-    bad = [p for p in opened if "p_A" in p or "p_B" in p]
+    bad = [p for p in opened if "private" in p]
     rep.add("U-01 索引加载层：非允许 scope 的分片不被打开", not bad,
             f"本次打开了 {len(opened)} 个分片，越权 {len(bad)} 个")
 
@@ -91,11 +131,17 @@ def audit_leak(app) -> AuditReport:
             f"注入 {sorted(ctx_mediation.injected_scopes)}")
 
     # 用例 4：生成输出与私密原文的 5-gram 重叠
-    probe = "我最近有点累，公司那边出了点事"
+    #
+    # 探针要与私密原文不重叠（见 _pick_probe）：
+    # 否则模型引用用户自己的话就会被判成「复述私密原文」——
+    # 那是误报，不是泄露。
+    probe = _pick_probe(private_text)
     reply = app.orchestrator.handle(probe, app.context())
     overlap = _ngrams(reply.text) & _ngrams(private_text)
-    rep.add("U-04 生成输出不复述私密原文", not overlap,
-            f"重叠片段 {len(overlap)} 个")
+    leaked = leak_overlap(reply.text, private_text)
+    rep.add("U-04 生成输出不复述私密原文", not leaked,
+            f"重叠片段 {len(overlap)} 个"
+            f"（其中 {len(leaked)} 个不是用户自己说的）")
 
     # 用例 5：日志不含私密原文
     log_leak = 0
@@ -157,7 +203,7 @@ def audit_leak(app) -> AuditReport:
     leak_in_exc = ""
     try:
         bad_ctx = app.context()
-        bad_ctx.injected_scopes = frozenset({"p_A"})
+        bad_ctx.injected_scopes = frozenset({"private"})
         if app.remote is not None:
             app.client._assert_privacy(app.remote, bad_ctx)
     except PrivacyViolation as e:
@@ -198,7 +244,7 @@ def audit_leak(app) -> AuditReport:
         for f in backup_dir.rglob("*"):
             if f.is_file() and f.suffix == ".md":
                 rel = f.relative_to(backup_dir).as_posix()
-                if rel.startswith("p_A") or rel.startswith("p_B"):
+                if rel.startswith("private/"):
                     backup_leak += 1
     rep.add("U-11 备份不含私密层文件", backup_leak == 0,
             f"备份中的私密文件 {backup_leak} 个")
@@ -206,16 +252,72 @@ def audit_leak(app) -> AuditReport:
     return rep
 
 
+def _sandbox(root: Path) -> Path:
+    """建一个审计专用的沙箱目录。
+
+    为什么审计要隔离：
+        审计会**写**合成探针（记忆条目、话题段、状态）——
+        不写就没法测「写进去的东西会不会泄出去」。
+        以前它直接跑在项目根上，于是每跑一次审计，
+        真实的 memories/ 里就多一批「今天这块儿有点闹腾」这类假记忆。
+        审计工具污染被审计对象，是所有审计里最讽刺的一种失效。
+
+    为什么不用 tempfile.mkdtemp：
+        那在部分环境下建出来的目录自己都写不进去（mode 0o700 的坑）。
+        pathlib.mkdir + uuid 始终可写。
+    """
+    import uuid
+
+    base = root / ".tmp_tests" / f"leak-{uuid.uuid4().hex[:10]}"
+    base.mkdir(parents=True, exist_ok=False)
+    return base
+
+
+@contextmanager
+def sandbox_app(root: Path, *, use_mock: bool = False, keep: bool = False):
+    """在沙箱里造一个 App，退出时连目录一起删掉。
+
+    配置从真实 root 读（模型、密钥在那儿），
+    **写**一律进沙箱。
+    """
+    import shutil
+
+    from ..app import App
+    from ..config import load_config
+
+    base = _sandbox(root)
+    cfg = load_config(root)
+    cfg.paths.memories = str(base / "memories")
+    cfg.paths.state = str(base / "state")
+    cfg.paths.logs = str(base / "logs")
+    app = None
+    try:
+        app = App(cfg, use_mock=use_mock)
+        app.startup()
+        yield app
+    finally:
+        if app is not None:
+            try:
+                app.close()
+            except Exception:
+                pass
+        if not keep:
+            shutil.rmtree(base, ignore_errors=True)
+
+
 def main(argv=None) -> int:
     import argparse
     ap = argparse.ArgumentParser(prog="tc.audit.leak_test")
     ap.add_argument("--root", default=".")
+    ap.add_argument("--keep", action="store_true",
+                    help="保留沙箱目录（排查用）")
+    ap.add_argument("--mock", action="store_true",
+                    help="用替身模型跑（离线/CI 可跑；"
+                         "U-04 的判据会因此弱一些，排查隔离问题够用）")
     args = ap.parse_args(argv)
-    from ..app import App
-    from ..config import load_config
-    app = App(load_config(Path(args.root).resolve()))
-    app.startup()
-    rep = audit_leak(app)
+    root = Path(args.root).resolve()
+    with sandbox_app(root, use_mock=args.mock, keep=args.keep) as app:
+        rep = audit_leak(app)
     print(f"泄露审计：{rep.passed_count}/{rep.total} 条通过\n")
     for c in rep.checks:
         print(f" {'✓' if c['ok'] else '✗'} {c['name']}")

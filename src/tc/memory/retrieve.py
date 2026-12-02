@@ -18,7 +18,7 @@ import numpy as np
 from ..core.protocol import Context, Document
 from ..util.text import char_bigrams, has_number_or_date, overlap_ratio
 from .index import VectorIndex
-from .scope import SHARED, scope_dir
+from .scope import PRIVATE, SHARED, scope_dir
 from .store import MemoryStore
 
 W_VECTOR = 0.60
@@ -59,6 +59,9 @@ class Hit:
     confidence: float = 0.0
     # 这条命中代表多少条**独立证据**（L1 事实 = 1，L2 印象 = 它自己的证据数）
     evidence_count: int = 1
+    # 这条是谁的（私密层里用它隔人）。
+    # 私密层只有一个，隔离靠**行级归属**，不靠目录层级。
+    owner: str = ""
 
     def to_document(self) -> Document:
         return Document(page_content=self.text, metadata={
@@ -155,43 +158,59 @@ class Retriever:
 
     # ---------- 向量 + 关键词 ----------
     def _vector_hits(self, ctx: Context, qvec: np.ndarray, top_k: int) -> list[Hit]:
+        """向量召回。
+
+        一次取回每个 scope 的全部块与向量（SQLite 载体）：
+        一次 SQL + 一次矩阵乘，而不是旧载体那样每个文件一次小矩阵乘。
+
+        召回口径：**每个文件最多 top_k 条，跨文件按分数统一排序**。
+        「每文件各取 top_k」是旧口径，候选池大小按它保持不变；
+        但旧代码拼接完是**按文件顺序**排的——0.268 分的会排在
+        0.342 分的前面，后面再取全局 top_k 就可能取错。
+        这里跨文件按分数排，顺序才对。
+        """
         hits: list[Hit] = []
         for scope in sorted(ctx.allowed_scopes):
-            for f in self.store.files(scope):
-                meta = self.index.load_meta(f)
-                vecs = self.index.load_vecs(f)
-                if meta is None or vecs is None or len(meta.chunks) == 0:
+            # 私密层只有一个 -> 隔离靠**行级归属**：
+            #     只取 owner 是「我」的那些条目。
+            owner = ctx.user if scope == PRIVATE else None
+            rows, mat = self.index.load_scope(scope, owner=owner)
+            if not rows or len(mat) == 0:
+                continue
+            sims = np.asarray(mat) @ qvec          # 已归一化 -> 点积即余弦
+            # **稳定的 top-k 选择**（v4.7）。
+            #
+            # 为什么不用 argpartition：它对**同分**条目没有确定的次序，
+            # 于是同一个查询每次召回的顺序可能不同——
+            # 实测这会让 hit@1 在 87.7% - 96.5% 之间飘。
+            # 召回的确定性是基本要求：同一份记忆库、同一个问题，
+            # 每次都应该给出同一个顺序。
+            #
+            # 做法：lexsort 主键 -sims（降序），次键全局序号（升序）。
+            # 全局序号按「文件 -> 块」累加，取数时已 ORDER BY file, chunk_index，
+            # 所以次序完全确定。
+            order = np.lexsort((np.arange(len(sims)), -sims))
+            per_file: dict[str, int] = {}
+            for idx in order:
+                i = int(idx)
+                r = rows[i]
+                f = r["file"]
+                c = per_file.get(f, 0)
+                if c >= top_k:
                     continue
-                sims = np.asarray(vecs) @ qvec          # 已归一化 -> 点积即余弦
-                k = min(top_k, len(sims))
-                # **稳定的 top-k 选择**（v4.7）。
-                #
-                # 为什么不用 argpartition：它对**同分**条目没有确定的次序，
-                # 于是同一个查询每次召回的顺序可能不同——
-                # 实测这会让 hit@1 在 87.7% – 96.5% 之间飘。
-                # 召回的确定性是基本要求：同一份记忆库、同一个问题，
-                # 每次都应该给出同一个顺序。
-                #
-                # 做法：lexsort 主键 -sims（降序），次键全局序号（升序）。
-                # 全局序号按「层 -> 文件 -> 行」累加，文件列表是 sorted 的，
-                # 所以次序完全确定。
-                order = np.lexsort((np.arange(len(sims)), -sims))[:k]
-                for i in order:
-                    i = int(i)
-                    if i >= len(meta.chunks):
-                        continue
-                    c = meta.chunks[i]
-                    hits.append(Hit(
-                        scope=scope,
-                        file=meta.file,
-                        line_start=c.line_start,
-                        text=c.text,
-                        content_hash=c.content_hash,
-                        fact_type=c.fact_type,
-                        cosine=float(sims[i]),
-                        keyword=0.0,
-                        score=0.0,
-                    ))
+                per_file[f] = c + 1
+                hits.append(Hit(
+                    scope=scope,
+                    file=f,
+                    line_start=int(r["line_start"]),
+                    text=r["text"],
+                    content_hash=r["content_hash"],
+                    fact_type=r["fact_type"] or "",
+                    cosine=float(sims[i]),
+                    keyword=0.0,
+                    score=0.0,
+                    owner=str(r["owner"] or "") if "owner" in r.keys() else "",
+                ))
         return hits
 
     def _keyword_score(self, text: str, query: str,
@@ -239,20 +258,33 @@ class Retriever:
 
     def search(self, query: str, ctx: Context, top_k: int | None = None,
                floor: float | None = None, expand: bool = False,
-               neighbor_days: int = 3, neighbor_limit: int = 3) -> list[Hit]:
-        """检索（对外入口）：L1 事实 + L2 印象。
+               neighbor_days: int = 3, neighbor_limit: int = 3,
+               layers: tuple[str, ...] = ("L1",)) -> list[Hit]:
+        """检索（对外入口）。
 
-        这是**既有行为**，保持不变。
-        分级下钻要用的是拆开的两层（search_facts / search_impressions）——
-        因为「先查事实、不够再查印象」和「一次把两层都查出来」
-        在**下钻策略**上是两回事：
-        前者会在事实已经够用时**停**，省下后面的开销，
-        也避免把印象混进事实里排在一起。
+        **层由参数决定，不由这个入口替所有人决定。**
+        以前这里是「L1 事实 + L2 印象」一把梭——
+        于是所有走这个入口的调用方（插件 API、审计、工具回退）
+        都会一次拿到两层，模型看到的是**混在一起排的**事实和印象，
+        而「这是事实还是印象」这件事本来就该由**问法**决定：
+            问「我们之前说过什么」 -> L1 事实
+            问「他是个什么样的人」 -> L2 印象
+            问「上次那次我们聊了什么」 -> L3 情景（原话，另有工具）
+        所以层现在是显式参数：默认只查 L1，
+        要 L2 就写清楚（`layers=("L1", "L2")`）。
+
+        分级下钻（drill）仍然是另一条路：
+        它是「先 L1、不够再 L2」的**策略**，不是「两层一起查」。
         """
-        facts = self.search_facts(query, ctx, top_k=top_k, floor=floor,
-                                  expand=expand, neighbor_days=neighbor_days,
-                                  neighbor_limit=neighbor_limit)
-        return facts + self.search_impressions(query, ctx)
+        out: list[Hit] = []
+        want = {str(x).upper() for x in (layers or ("L1",))}
+        if "L1" in want:
+            out.extend(self.search_facts(
+                query, ctx, top_k=top_k, floor=floor, expand=expand,
+                neighbor_days=neighbor_days, neighbor_limit=neighbor_limit))
+        if "L2" in want:
+            out.extend(self.search_impressions(query, ctx))
+        return out
 
     def search_impressions(self, query: str, ctx: Context,
                            top_k: int = 3) -> list[Hit]:
@@ -348,7 +380,7 @@ class Retriever:
         #     而这条路径只是「没有印象层」，不该炸。
         if getattr(self, "impressions", None) is None:
             return []
-        scope = f"p_{ctx.user}"
+        scope = PRIVATE
         if scope not in ctx.allowed_scopes:
             return []
         try:

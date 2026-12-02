@@ -42,6 +42,7 @@ import json
 from pathlib import Path
 
 from ..infra.atomicio import atomic_write_json
+from ..core.protocol import PRIVATE
 from .hint import Hint, HintPool
 
 
@@ -57,7 +58,7 @@ class HintChannel:
         self.root = Path(root) if root is not None else None
         self.me = me
         self.pool = pool
-        # 内存邮箱：{收件方 scope: {提示 id: Hint}}。
+        # 内存邮箱：{收件方: {提示 id: Hint}}。
         # 按**收件方**分格——跟目录版一个道理：
         # 谁发出来的，格子名就是收件人，方向天然不会乱。
         self.mailbox = mailbox if mailbox is not None else (
@@ -87,9 +88,15 @@ class HintChannel:
         返回投递位置（文件路径），内存模式下返回 None。
         """
         if self.root is None:
-            self.mailbox.setdefault(hint.to_scope, {})[hint.id] = hint
+            self.mailbox.setdefault(hint.to_user, {})[hint.id] = hint
             return None
         d = self.out_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        # 与提示池同布局：按月分目录，时间维度一致。
+        m = (hint.created_at or "")[:7]
+        if len(m) != 7 or not m[4] == "-":
+            m = "unknown"
+        d = d / m
         d.mkdir(parents=True, exist_ok=True)
         f = d / f"{hint.id}.json"
         # 发出去的是**减过料**的那一份（见 Hint.to_wire_json）：
@@ -138,7 +145,9 @@ class HintChannel:
         # me 可以显式指定：编排层按**这一次请求的身份**收，
         # 而不是按通道自己的默认身份——两者不一致时以请求为准。
         who = me or self.me
-        scope = f"p_{who}"
+        # 收件方是**人名**（A / B），不是层名——
+        # 提示池按收件方分目录：memories/hints/<收件方>/。
+        scope = who
         got: list[Hint] = []
         if self.root is None:
             for h in list((self.mailbox.get(scope) or {}).values()):
@@ -156,7 +165,7 @@ class HintChannel:
                     json.loads(f.read_text(encoding="utf-8")))
             except Exception:
                 continue
-            if not h.id or h.to_scope != scope:
+            if not h.id or h.to_user != scope:
                 continue
             if target.has(scope, h.id):
                 continue

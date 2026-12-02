@@ -28,9 +28,10 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any
 
-from ..core.protocol import Context
+from ..core.protocol import PRIVATE, SHARED, Context
 from .loop import STATUS_PREFIX, ToolSpec
 
 
@@ -85,6 +86,30 @@ def _stamp(h) -> str:
     if getattr(h, "is_neighbor", False):
         bits.append("邻近")
     return (" · " + " · ".join(bits)) if bits else ""
+
+def _may_read(scope: str, ctx) -> bool:
+    """这一层**能不能被读到**（安全闸门）。
+
+    与 _may_leave（产品开关）是两件不同的事，缺一不可：
+
+        - allowed_scopes：**安全**闸门。
+          形态决定这一轮能不能打开这一层——
+          调解形态的 allowed_scopes 只有 shared，
+          私密层**根本不该被打开**。
+        - release：**产品**开关。
+          「AI 能不能用你私下说过的事来回应你」。
+
+    为什么以前漏了 allowed_scopes：
+        话题段与印象是**直接读目录**的，没走检索器，
+        于是只被产品开关拦了一次。
+        结果：调解形态 + 隐私开关打开 = 私密层照样被读出来——
+        而调解是**双方都在场**的场合。
+    """
+    if ctx is None:
+        return scope == SHARED
+    allowed = getattr(ctx, "allowed_scopes", frozenset())
+    return scope in allowed
+
 
 def _may_leave(scope: str, ctx) -> bool:
     """这一层的内容**能不能进这一轮的上下文**。
@@ -284,268 +309,33 @@ def _soft_view(obs, user: str, today: dict) -> list:
     return bits
 
 
-def memory_tools(retriever, *, store=None, top_k: int = 6,
-                 drill=None, observations=None, date_mode=None) -> list[ToolSpec]:
-    """构造记忆检索工具。
 
-    retriever.search(query, ctx, top_k) 已经把 allowed_scopes 的过滤
-    写死在实现里，所以这里不需要（也不能）再做一层过滤。
 
-    drill：分级下钻的控制器（可选）。
-        给了就走「L1 事实 -> L2 印象 -> L3 情景」的策略，
-        由**可算的停止条件**决定停在哪一层；
-        没给就退回一次性检索（旧的行为）。
+@dataclass
+class _Deps:
+    """检索工具依赖的集合。
+
+    为什么要有这么一个小东西：
+        以前七个工具函数全是 memory_tools 里的闭包，
+        一个函数 573 行，谁也读不动。
+        拆成模块级函数之后，它们共同需要的东西
+        （检索器、存储、下钻控制器、观察数据、日期模式）
+        在这里**显式传**，而不是靠闭包隐式捕获——
+        隐式捕获看不出一个工具到底依赖了什么。
     """
 
-    def _levels():
-        """按优先级排出各检索层。
-
-        顺序是定死的（立项书 14.3）：结论 -> 关于人的判断 -> 过程原文。
-        """
-        from ..memory.drill import DrillLevel
-        levels = []
-        floor = getattr(retriever, "strong_floor", None)
-        levels.append(DrillLevel(
-            "L1 事实",
-            lambda q, ctx: retriever.search_facts(
-                q, ctx, top_k=top_k, floor=floor, expand=True),
-            top_k=top_k))
-        if hasattr(retriever, "search_impressions"):
-            levels.append(DrillLevel(
-                "L2 印象",
-                lambda q, ctx: retriever.search_impressions(q, ctx),
-                top_k=3))
-        eps = getattr(store, "episodes", None)
-        if eps is not None:
-            from ..memory.episode import episode_hits
-
-            def _ep(q, ctx):
-                scope = f"p_{ctx.user}"
-                hits = eps.search(scope, q, limit=3)
-                return episode_hits([ep for ep, _s in hits], limit=3)
-
-            levels.append(DrillLevel("L3 情景", _ep, top_k=3))
-        return levels
-
-    def search(args: dict[str, Any], ctx: Context | None) -> str:
-        query = str(args.get("query", "")).strip()
-        if not query:
-            return "检索词为空，请给出具体的关键字或短语。"
-        if ctx is None:
-            return "没有可用的会话上下文。"
-        try:
-            # 用**强相关线**：不够相关的记忆根本不给模型看。
-            #
-            # 理由（实测）：宽松线下，问一个记忆里没有答案的问题，
-            # 模型也会从召回结果里抓一条不相干的来回答——
-            # 噪声的相似度中位 0.467、最高 0.514，宽松线拦不住。
-            # 强相关线 0.52 是量出来的分界点（负样本误召 0/4）。
-            if drill is not None:
-                # 分级下钻：先查结论，不够再查印象、再查原文；
-                # 停在哪一层由**可算的停止条件**决定。
-                result = drill.run(query, ctx, _levels())
-                hits = list(result.items)
-            else:
-                floor = getattr(retriever, "strong_floor", None)
-                hits = retriever.search(query, ctx, top_k=top_k, floor=floor,
-                                       expand=True)
-            # 按授权过滤：**没有授权的层根本不要进检索结果**。
-            hits = _filter_out(hits, ctx)
-            # 字面相关闸：语义召回会把不相干的旧事带进来，
-            # 模型就会拿它来「垫」——这里先筛掉。
-            hits = [h for h in hits
-                    if _lexically_relevant(query, getattr(h, "text", ""))]
-        except Exception as e:
-            return f"检索失败：{type(e).__name__}: {e}"
-        if not hits:
-            # 说得明确一点，让模型知道「真的没有」而不是「可能没查到」。
-            #
-            # 但**不能是死路**：检索空不等于没有素材。
-            # 她刚说过的话就在话题段里，所以指路过去拿原话——
-            # 「她上周三说过什么」比「我理解你的心情」有用一百倍。
-            return (f"（没找到与「{query}」相关的记忆。"
-                    f"**别把这句话念给用户**，也不要说「我这边没有记录」。"
-                    f"可以说「我记不清了」，然后说你还记得的那一件；"
-                    f"或者只接她现在的情绪。别编，也别从别的记忆里挑一条相近的凑。"
-                    f"还可以再调一次 recall_episodes 且**不要传 query**，"
-                    f"那里有她最近说过的原话。）")
-        lines = []
-        for h in hits:
-            if _is_impression(h):
-                # 印象必须**看起来就不像事实**：
-                # 它是模型归纳出来的软判断，会变淡、会被推翻、用户能否认。
-                # 混在事实里印出来，模型就会拿它当结论用——
-                # 那正是「自我实现的偏见回路」的起点。
-                lines.append(f"[印象·软判断·置信{_confidence(h):.2f}·仅自己可见]"
-                             f" {h.text}")
-                continue
-            if getattr(h, "is_episode", False):
-                # 情景层是**原话**，不是事实——
-                # 必须标出来，否则模型会把「当时说了什么」当成「事实是什么」。
-                lines.append(f"[原话·当时说的·{_stamp(h)}] {h.text}")
-                continue
-            scope_label = "共享" if h.scope == "shared" else "仅自己可见"
-            # 下面这句是给「同一件事被整理过」的情况兜底：
-            #     原始对话在 L3、整理过的那条在 L1，
-            #     两边都命中时**不是用户说了两次**。
-            # 「已确认」= 用户自己点头记下来的。
-            #
-            # 为什么标出来、但**不加权重**：
-            #     标出来，模型就知道这条更可信（用户自己认过的）。
-            #     不加权重，是因为加权会带来一个反效果——
-            #     模型可能因为「用户确认过」就更愿意拿它
-            #     去回答一个其实没有答案的问题，那反而是幻觉。
-            #     召回顺序仍然由相关性决定。
-            mark = "·已确认" if getattr(h, "confirmed", False) else ""
-            lines.append(f"[{scope_label}{mark}{_stamp(h)}] {h.text}")
-        return "\n".join(lines)
+    retriever: Any
+    store: Any = None
+    top_k: int = 6
+    drill: Any = None
+    observations: Any = None
+    date_mode: Any = None
 
 
-    def list_shared(args: dict[str, Any], ctx: Context | None) -> str:
-        """列出共享层的事实（双方都知道的那些）。
-
-        可选地传 query：**传了就按相关性过滤**（强相关线），
-        不传才是「概览」语义（最近 20 条）。
-
-        为什么要有这个区分：之前它不看问题，直接返回最近 20 条——
-        模型拿到的可能全是与问题无关的记录，然后把它们当答案列出来
-        （实测：「我们下个月有什么安排」-> 列了一堆不相干的）。
-        """
-        if ctx is None or store is None:
-            return "没有可用的会话上下文。"
-        if "shared" not in ctx.allowed_scopes:
-            return "当前情境不允许读取共享层。"
-
-        query = str(args.get("query", "") or "").strip()
-        if query and retriever is not None:
-            try:
-                floor = getattr(retriever, "strong_floor", None)
-                hits = retriever.search(query, ctx, top_k=top_k, floor=floor)
-            except Exception:
-                hits = []
-            if not hits:
-                return f"共享层里没有与「{query}」足够相关的记录。"
-            return "\n".join(
-                f"[{h.fact_type}"
-                + ("·已确认" if getattr(h, "confirmed", False) else "")
-                + f"] {h.text}" for h in hits)
-
-        try:
-            entries = store.list_scope_entries("shared")
-        except Exception:
-            return "读取共享记忆失败。"
-        rows = []
-        for e2 in entries[-20:]:
-            rows.append(f"[{e2.fact_type}] {e2.text}")
-        if not rows:
-            return "（共享记忆里没有可用的东西。别向用户汇报检索状态。）"
-        return "\n".join(rows[-20:])
-
-    def list_impressions(args: dict[str, Any], ctx: Context | None) -> str:
-        """列出「我观察到的关于对方的稳定印象」。
-
-        印象是**可变**的软判断：要有反复出现的证据才成立，
-        会随时间变淡，用户也可以否认。
-
-        为什么单独给一个工具：
-            检索是「按问题找事实」；印象是「这个人整体上是什么样」。
-            后者没法靠关键词检索命中，只能显式地问。
-            而且它必须**按需取用**——每轮都塞给模型，
-            模型就会照着印象说话，那正是这个产品要防的失败。
-        """
-        if ctx is None:
-            return "没有可用的会话上下文。"
-        imp_store = getattr(store, "impressions", None)
-        if imp_store is None:
-            return "当前环境没有启用印象层。"
-        scope = f"p_{ctx.user}"
-        if not _may_leave(scope, ctx):
-            return (STATUS_PREFIX + "这一层的印象没有授权外发，所以不展示。")
-        try:
-            imps = [i for i in imp_store.list(ctx.user) if i.status == "active"]
-        except Exception as e:
-            return STATUS_PREFIX + f"读取印象失败：{type(e).__name__}: {e}"
-        if not imps:
-            return (STATUS_PREFIX + "目前还没有形成稳定的印象。"
-                    "印象需要反复出现的证据才成立，一次性的情绪不算。")
-        lines = [f"- {i.statement}（置信 {i.confidence:.2f}，{len(i.evidence)} 条证据）"
-                 for i in imps[:8]]
-        return ("你观察到的印象（软判断，不是事实）：\n" + "\n".join(lines) +
-                "\n注意：这些会随时间变淡、也可能被推翻，用户还明确否认过就不算。"
-                "可以用来理解对方、调整语气，"
-                "但不要当成「对方就是这样的人」下结论，也不要当成用户说过的话引用。")
-
-    def recall_episodes(args: dict[str, Any], ctx: Context | None) -> str:
-        """翻自己过去聊过的话题段（**原文**）。
-
-        和 search_memory 的区别：
-            search_memory 找的是**结论**（记下来的事实、印象）。
-            recall_episodes 找的是**过程**（当时到底怎么说的）。
-
-        什么时候用：用户问「上次那次我们聊了什么」「之前我说过…」
-        「翻一下我们以前聊的」「上次那个…」，要的是**原话**而不是结论。
-        """
-        if ctx is None:
-            return "没有可用的会话上下文。"
-        ep_store = getattr(store, "episodes", None)
-        if ep_store is None:
-            return "当前环境没有启用情景层。"
-        scope = f"p_{ctx.user}"
-        if not _may_leave(scope, ctx):
-            return (STATUS_PREFIX + "这一层的对话没有授权外发，所以不展示。")
-        query = str(args.get("query", "") or args.get("topic", "") or "").strip()
-        try:
-            if not query:
-                # **不传 query 就给原话**，不是只给目录。
-                #
-                # 为什么：
-                #     她情绪不好的时候要的是「她刚刚说过什么」，
-                #     目录（日期 + 话题 + 条数）对她没用——
-                #     模型拿不到原话就只能写通用的话，那正是「死板」的来源。
-                eps = sorted(ep_store.list_episodes(scope),
-                             key=lambda e: str(e.started_at or ""))[-3:]
-                if not eps:
-                    return STATUS_PREFIX + "还没有可翻的对话段。"
-                out = ["（下面是**她最近说过的原话**，引语，不是事实——"
-                       "她说过什么不等于事实是什么）"]
-                for e in eps:
-                    topic = e.topic or "（没话题）"
-                    out.append(f"[{str(e.started_at)[:16]} · {topic}]")
-                    shown = 0
-                    for t in e.turns:
-                        if shown >= 4:
-                            out.append("  …（后面还有，省略）")
-                            break
-                        who = "用户" if t.role == "user" else "AI"
-                        text = t.text.strip().replace("\n", " ")
-                        if len(text) > 120:
-                            text = text[:120] + "…"
-                        out.append(f"  {who}：{text}")
-                        shown += 1
-                return "\n".join(out)
-            hits = ep_store.search(scope, query, limit=3)
-            if not hits:
-                return (f"（没找到关于「{query}」的对话段。"
-                        "别向用户汇报检索结果；可以说「我记不清了」，别编。）")
-            out = ["（下面是**当时说过的原话**，是引语，不是事实——"
-                   "用户问过什么不等于事实是什么）"]
-            for ep, _score in hits:
-                topic = ep.topic or "（没话题）"
-                out.append(f"[{ep.started_at[:16]} · {topic} · {len(ep.turns)} 条话]")
-                shown = 0
-                for t in ep.turns:
-                    if shown >= 8:
-                        out.append("  …（后面还有，省略）")
-                        break
-                    who = "用户" if t.role == "user" else "AI"
-                    text = t.text.strip().replace("\n", " ")
-                    if len(text) > 120:
-                        text = text[:120] + "…"
-                    out.append(f"  {who}：{text}")
-                    shown += 1
-            return "\n".join(out)
-        except Exception as e:
-            return f"读取对话段失败：{type(e).__name__}: {e}"
+def _observation_tools(d: _Deps) -> list[ToolSpec]:
+    """构造观测类工具：约会模式、设备观察、对方共享。"""
+    date_mode = d.date_mode
+    observations = d.observations
 
     def read_date_mode(args: dict[str, Any], ctx: Context | None) -> str:
         """读约会模式的状态。
@@ -699,7 +489,8 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
                 "properties": {},
             },
             handler=read_date_mode,
-        ),
+        )
+,
         ToolSpec(
             name="read_observations",
             description=(
@@ -743,7 +534,8 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
                 "properties": {},
             },
             handler=read_observations,
-        ),
+        )
+,
         ToolSpec(
             name="read_partner_sharing",
             description=(
@@ -769,7 +561,123 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
                 "properties": {},
             },
             handler=read_partner_sharing,
-        ),
+        )
+,
+    ]
+
+def _search_tools(d: _Deps) -> list[ToolSpec]:
+    """构造检索类工具：按问题找结论（事实层 + 分级下钻）。"""
+    drill = d.drill
+    retriever = d.retriever
+    top_k = d.top_k
+    store = d.store
+
+    def _levels():
+        """按优先级排出各检索层。
+
+        顺序是定死的（立项书 14.3）：结论 -> 关于人的判断 -> 过程原文。
+        """
+        from ..memory.drill import DrillLevel
+        levels = []
+        floor = getattr(retriever, "strong_floor", None)
+        levels.append(DrillLevel(
+            "L1 事实",
+            lambda q, ctx: retriever.search_facts(
+                q, ctx, top_k=top_k, floor=floor, expand=True),
+            top_k=top_k))
+        if hasattr(retriever, "search_impressions"):
+            levels.append(DrillLevel(
+                "L2 印象",
+                lambda q, ctx: retriever.search_impressions(q, ctx),
+                top_k=3))
+        eps = getattr(store, "episodes", None)
+        if eps is not None:
+            from ..memory.episode import episode_hits
+
+            def _ep(q, ctx):
+                scope = PRIVATE
+                if not _may_read(scope, ctx):
+                    return []
+                hits = eps.search(scope, q, limit=3)
+                return episode_hits([ep for ep, _s in hits], limit=3)
+
+            levels.append(DrillLevel("L3 情景", _ep, top_k=3))
+        return levels
+
+    def search(args: dict[str, Any], ctx: Context | None) -> str:
+        query = str(args.get("query", "")).strip()
+        if not query:
+            return "检索词为空，请给出具体的关键字或短语。"
+        if ctx is None:
+            return "没有可用的会话上下文。"
+        try:
+            # 用**强相关线**：不够相关的记忆根本不给模型看。
+            #
+            # 理由（实测）：宽松线下，问一个记忆里没有答案的问题，
+            # 模型也会从召回结果里抓一条不相干的来回答——
+            # 噪声的相似度中位 0.467、最高 0.514，宽松线拦不住。
+            # 强相关线 0.52 是量出来的分界点（负样本误召 0/4）。
+            if drill is not None:
+                # 分级下钻：先查结论，不够再查印象、再查原文；
+                # 停在哪一层由**可算的停止条件**决定。
+                result = drill.run(query, ctx, _levels())
+                hits = list(result.items)
+            else:
+                floor = getattr(retriever, "strong_floor", None)
+                hits = retriever.search(query, ctx, top_k=top_k, floor=floor,
+                                       expand=True)
+            # 按授权过滤：**没有授权的层根本不要进检索结果**。
+            hits = _filter_out(hits, ctx)
+            # 字面相关闸：语义召回会把不相干的旧事带进来，
+            # 模型就会拿它来「垫」——这里先筛掉。
+            hits = [h for h in hits
+                    if _lexically_relevant(query, getattr(h, "text", ""))]
+        except Exception as e:
+            return f"检索失败：{type(e).__name__}: {e}"
+        if not hits:
+            # 说得明确一点，让模型知道「真的没有」而不是「可能没查到」。
+            #
+            # 但**不能是死路**：检索空不等于没有素材。
+            # 她刚说过的话就在话题段里，所以指路过去拿原话——
+            # 「她上周三说过什么」比「我理解你的心情」有用一百倍。
+            return (f"（没找到与「{query}」相关的记忆。"
+                    f"**别把这句话念给用户**，也不要说「我这边没有记录」。"
+                    f"可以说「我记不清了」，然后说你还记得的那一件；"
+                    f"或者只接她现在的情绪。别编，也别从别的记忆里挑一条相近的凑。"
+                    f"还可以再调一次 recall_episodes 且**不要传 query**，"
+                    f"那里有她最近说过的原话。）")
+        lines = []
+        for h in hits:
+            if _is_impression(h):
+                # 印象必须**看起来就不像事实**：
+                # 它是模型归纳出来的软判断，会变淡、会被推翻、用户能否认。
+                # 混在事实里印出来，模型就会拿它当结论用——
+                # 那正是「自我实现的偏见回路」的起点。
+                lines.append(f"[印象·软判断·置信{_confidence(h):.2f}·仅自己可见]"
+                             f" {h.text}")
+                continue
+            if getattr(h, "is_episode", False):
+                # 情景层是**原话**，不是事实——
+                # 必须标出来，否则模型会把「当时说了什么」当成「事实是什么」。
+                lines.append(f"[原话·当时说的·{_stamp(h)}] {h.text}")
+                continue
+            scope_label = "共享" if h.scope == "shared" else "仅自己可见"
+            # 下面这句是给「同一件事被整理过」的情况兜底：
+            #     原始对话在 L3、整理过的那条在 L1，
+            #     两边都命中时**不是用户说了两次**。
+            # 「已确认」= 用户自己点头记下来的。
+            #
+            # 为什么标出来、但**不加权重**：
+            #     标出来，模型就知道这条更可信（用户自己认过的）。
+            #     不加权重，是因为加权会带来一个反效果——
+            #     模型可能因为「用户确认过」就更愿意拿它
+            #     去回答一个其实没有答案的问题，那反而是幻觉。
+            #     召回顺序仍然由相关性决定。
+            mark = "·已确认" if getattr(h, "confirmed", False) else ""
+            lines.append(f"[{scope_label}{mark}{_stamp(h)}] {h.text}")
+        return "\n".join(lines)
+
+    return [
         ToolSpec(
             name="search_memory",
             description=(
@@ -794,7 +702,89 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
                 "required": ["query"],
             },
             handler=search,
-        ),
+        )
+,
+    ]
+
+def _episode_tools(d: _Deps) -> list[ToolSpec]:
+    """构造情景层工具：翻过去聊过的原话。"""
+    store = d.store
+
+    def recall_episodes(args: dict[str, Any], ctx: Context | None) -> str:
+        """翻自己过去聊过的话题段（**原文**）。
+
+        和 search_memory 的区别：
+            search_memory 找的是**结论**（记下来的事实、印象）。
+            recall_episodes 找的是**过程**（当时到底怎么说的）。
+
+        什么时候用：用户问「上次那次我们聊了什么」「之前我说过…」
+        「翻一下我们以前聊的」「上次那个…」，要的是**原话**而不是结论。
+        """
+        if ctx is None:
+            return "没有可用的会话上下文。"
+        ep_store = getattr(store, "episodes", None)
+        if ep_store is None:
+            return "当前环境没有启用情景层。"
+        scope = PRIVATE
+        if not _may_read(scope, ctx):
+            return (STATUS_PREFIX + "当前情境不允许读取这一层。")
+        if not _may_leave(scope, ctx):
+            return (STATUS_PREFIX + "这一层的对话没有授权外发，所以不展示。")
+        query = str(args.get("query", "") or args.get("topic", "") or "").strip()
+        try:
+            if not query:
+                # **不传 query 就给原话**，不是只给目录。
+                #
+                # 为什么：
+                #     她情绪不好的时候要的是「她刚刚说过什么」，
+                #     目录（日期 + 话题 + 条数）对她没用——
+                #     模型拿不到原话就只能写通用的话，那正是「死板」的来源。
+                eps = sorted(ep_store.list_episodes(scope),
+                             key=lambda e: str(e.started_at or ""))[-3:]
+                if not eps:
+                    return STATUS_PREFIX + "还没有可翻的对话段。"
+                out = ["（下面是**她最近说过的原话**，引语，不是事实——"
+                       "她说过什么不等于事实是什么）"]
+                for e in eps:
+                    topic = e.topic or "（没话题）"
+                    out.append(f"[{str(e.started_at)[:16]} · {topic}]")
+                    shown = 0
+                    for t in e.turns:
+                        if shown >= 4:
+                            out.append("  …（后面还有，省略）")
+                            break
+                        who = "用户" if t.role == "user" else "AI"
+                        text = t.text.strip().replace("\n", " ")
+                        if len(text) > 120:
+                            text = text[:120] + "…"
+                        out.append(f"  {who}：{text}")
+                        shown += 1
+                return "\n".join(out)
+            hits = ep_store.search(scope, query, limit=3)
+            if not hits:
+                return (f"（没找到关于「{query}」的对话段。"
+                        "别向用户汇报检索结果；可以说「我记不清了」，别编。）")
+            out = ["（下面是**当时说过的原话**，是引语，不是事实——"
+                   "用户问过什么不等于事实是什么）"]
+            for ep, _score in hits:
+                topic = ep.topic or "（没话题）"
+                out.append(f"[{ep.started_at[:16]} · {topic} · {len(ep.turns)} 条话]")
+                shown = 0
+                for t in ep.turns:
+                    if shown >= 8:
+                        out.append("  …（后面还有，省略）")
+                        break
+                    who = "用户" if t.role == "user" else "AI"
+                    text = t.text.strip().replace("\n", " ")
+                    if len(text) > 120:
+                        text = text[:120] + "…"
+                    out.append(f"  {who}：{text}")
+                    shown += 1
+            return "\n".join(out)
+        except Exception as e:
+            return f"读取对话段失败：{type(e).__name__}: {e}"
+
+    return [
         ToolSpec(
             name="recall_episodes",
             description=(
@@ -823,7 +813,93 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
                 },
             },
             handler=recall_episodes,
-        ),
+        )
+,
+    ]
+
+def _shared_tools(d: _Deps) -> list[ToolSpec]:
+    """构造印象层与共享层工具。"""
+    store = d.store
+    retriever = d.retriever
+    top_k = d.top_k
+
+    def list_impressions(args: dict[str, Any], ctx: Context | None) -> str:
+        """列出「我观察到的关于对方的稳定印象」。
+
+        印象是**可变**的软判断：要有反复出现的证据才成立，
+        会随时间变淡，用户也可以否认。
+
+        为什么单独给一个工具：
+            检索是「按问题找事实」；印象是「这个人整体上是什么样」。
+            后者没法靠关键词检索命中，只能显式地问。
+            而且它必须**按需取用**——每轮都塞给模型，
+            模型就会照着印象说话，那正是这个产品要防的失败。
+        """
+        if ctx is None:
+            return "没有可用的会话上下文。"
+        imp_store = getattr(store, "impressions", None)
+        if imp_store is None:
+            return "当前环境没有启用印象层。"
+        scope = PRIVATE
+        if not _may_read(scope, ctx):
+            return (STATUS_PREFIX + "当前情境不允许读取这一层。")
+        if not _may_leave(scope, ctx):
+            return (STATUS_PREFIX + "这一层的印象没有授权外发，所以不展示。")
+        try:
+            imps = [i for i in imp_store.list(ctx.user) if i.status == "active"]
+        except Exception as e:
+            return STATUS_PREFIX + f"读取印象失败：{type(e).__name__}: {e}"
+        if not imps:
+            return (STATUS_PREFIX + "目前还没有形成稳定的印象。"
+                    "印象需要反复出现的证据才成立，一次性的情绪不算。")
+        lines = [f"- {i.statement}（置信 {i.confidence:.2f}，{len(i.evidence)} 条证据）"
+                 for i in imps[:8]]
+        return ("你观察到的印象（软判断，不是事实）：\n" + "\n".join(lines) +
+                "\n注意：这些会随时间变淡、也可能被推翻，用户还明确否认过就不算。"
+                "可以用来理解对方、调整语气，"
+                "但不要当成「对方就是这样的人」下结论，也不要当成用户说过的话引用。")
+
+    def list_shared(args: dict[str, Any], ctx: Context | None) -> str:
+        """列出共享层的事实（双方都知道的那些）。
+
+        可选地传 query：**传了就按相关性过滤**（强相关线），
+        不传才是「概览」语义（最近 20 条）。
+
+        为什么要有这个区分：之前它不看问题，直接返回最近 20 条——
+        模型拿到的可能全是与问题无关的记录，然后把它们当答案列出来
+        （实测：「我们下个月有什么安排」-> 列了一堆不相干的）。
+        """
+        if ctx is None or store is None:
+            return "没有可用的会话上下文。"
+        if "shared" not in ctx.allowed_scopes:
+            return "当前情境不允许读取共享层。"
+
+        query = str(args.get("query", "") or "").strip()
+        if query and retriever is not None:
+            try:
+                floor = getattr(retriever, "strong_floor", None)
+                hits = retriever.search(query, ctx, top_k=top_k, floor=floor)
+            except Exception:
+                hits = []
+            if not hits:
+                return f"共享层里没有与「{query}」足够相关的记录。"
+            return "\n".join(
+                f"[{h.fact_type}"
+                + ("·已确认" if getattr(h, "confirmed", False) else "")
+                + f"] {h.text}" for h in hits)
+
+        try:
+            entries = store.list_scope_entries("shared")
+        except Exception:
+            return "读取共享记忆失败。"
+        rows = []
+        for e2 in entries[-20:]:
+            rows.append(f"[{e2.fact_type}] {e2.text}")
+        if not rows:
+            return "（共享记忆里没有可用的东西。别向用户汇报检索状态。）"
+        return "\n".join(rows[-20:])
+
+    return [
         ToolSpec(
             name="list_impressions",
             description=(
@@ -837,7 +913,8 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
                 "properties": {},
             },
             handler=list_impressions,
-        ),
+        )
+,
         ToolSpec(
             name="list_shared",
             description=(
@@ -856,5 +933,26 @@ def memory_tools(retriever, *, store=None, top_k: int = 6,
                 },
             },
             handler=list_shared,
-        ),
+        )
+,
     ]
+
+def memory_tools(retriever, *, store=None, top_k: int = 6,
+                 drill=None, observations=None, date_mode=None) -> list[ToolSpec]:
+    """构造记忆检索工具。
+
+retriever.search(query, ctx, top_k) 已经把 allowed_scopes 的过滤
+写死在实现里，所以这里不需要（也不能）再做一层过滤。
+
+drill：分级下钻的控制器（可选）。
+    给了就走「L1 事实 -> L2 印象 -> L3 情景」的策略，
+    由**可算的停止条件**决定停在哪一层；
+    没给就退回一次性检索（旧的行为）。
+
+    工具本身分散在四个工厂里（见上面的 _search_tools 等）——
+    这里只负责把依赖收成一束、把工具装配出来。
+    """
+    d = _Deps(retriever=retriever, store=store, top_k=top_k, drill=drill,
+              observations=observations, date_mode=date_mode)
+    return (_observation_tools(d) + _search_tools(d) + _episode_tools(d)
+            + _shared_tools(d))

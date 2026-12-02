@@ -1,3 +1,24 @@
+# 本机设计工具插件（含 Pixso MCP 的明文 Token，**绝不能进版本库**）
+dsh-plugins/
+
+# 实测产物与临时工作区
+_tmp_run/
+_build/
+
+# ---- 不随仓库分发的开发资产 ----
+# 理由：它们是**开发留痕**，不是产品运行的一部分。
+#   tests/     单元测试
+#   bench/     评测语料与评测结果（含模型输出原文）
+#   design/    设计原型
+#   examples/  示例脚本
+#   scripts/   一次性脚本
+# 终端形态已下线：src/tc/cli.py 与 src/tc/ui/ 不再存在。
+tests/
+bench/
+design/
+examples/
+scripts/
+
 # 运行时生成，不进版本库（私密内容一旦进入 Git 历史就很难真正删除）
 # 单向提示通道：里面是从私密倾诉改写出来的提示，同样不进版本库
 hint_channel/
@@ -27,12 +48,33 @@ dist/
 .tmp_tests/
 .tmp_e2e/
 
-# 本机密钥
+# ---- 本机密钥与凭证 ----
+# 一条都别进版本库。进过一次就等于公开过：
+# Git 历史删不掉，克隆就能拿到。
 .env
+.env.*
+!.env.example            # 例外：模板里只有占位符
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+secrets/
+secrets.*
+credentials*
+.gitleaks.toml
 
 # 评测明细：含模型输出原文，逐组留痕在本机即可，不进版本库
 bench/results/
-# 密钥保管库（DPAPI 加密，但也不该进版本库）
+
+# 派生索引：含私密内容的向量，删了能重建
+memories/index/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+# 密钥保管库（DPAPI 加密、机器绑定，但**依然**不进版本库：
+# 「解不开」不等于「没泄露」，密钥材料本身不该被传出去）
 state/keyring.bin
 
 # 文档：**只保留最新一版**进版本库。
@@ -43,6 +85,14 @@ state/keyring.bin
 !第三把椅子-后端开发文档-v4.22.docx
 
 # 构建中间产物
+#
+# 注意：**.gitignore 对已跟踪文件无效**。
+# 下面这几项目前仍有文件被 git 跟踪着
+# （_build/旧版/ 里的旧版立项书 docx/pdf 就是），
+# 想真正清掉它们，得先 git rm --cached —— 只删文件不算，
+# 那样 git status 会显示成「删除」，等于从版本库里抹掉东西。
+# 所以「清理工作区」这件事必须以 git ls-files 为准，
+# 不能只看 .gitignore。
 _build/*.txt
 _build/qa/
 _build/qa2/

@@ -39,6 +39,8 @@ from .agent.judge import Judge, Judgement
 from .agent.loop import AgentLoop, AgentResult, LoopBudget
 from .agent.memory import MemoryDecider
 from .agent.tools import memory_tools, _lexically_relevant
+from .memory.compression import CompressionStore, compress_history
+from .progress import emit_progress
 from .agent.verifier import FormVerifier
 from .core.crisis import (
     LOG_NOTE as CRISIS_LOG_NOTE,
@@ -54,7 +56,7 @@ from .core.hint_gate import (
 from .core.observe import KIND_HINT, Observed
 from .core.protocol import (
     DIARY_TYPES, LEVEL_HINTS, LEVEL_LABELS, LEVEL_PRIVATE, LEVEL_SHARED,
-    SHARED, Context, InjectionLog,
+    PRIVATE, SHARED, Context, InjectionLog,
 )
 from .core.report import (
     ROUTE_ACCEPTED, ROUTE_DROPPED, ROUTE_PENDING,
@@ -97,15 +99,12 @@ REPLY_SCHEMA = {
         "reply": {"type": "string",
                   "description": "要直接说出口的话。先有你自己的反应，再落到她这句话里"
                                  "一个具体的东西；不要先给评价（「这个难度不低」「挺不容易」）。"
-                                 "长度跟着内容走：轻的 1–2 句；中的 2–4 句；"
-                                 "重的 3–5 句，最多两段，最多 500 字。"
-                                 "她道谢、说好多了，用 3–5 句，说你看见的眼前变化"
+                                 "她道谢、说好多了，说你看见的眼前变化"
                                  "或你此刻的反应，不复盘、不回收意象、不总结她、不承诺。"
                                  "不要每句都塞一个具体细节；不要为了显得记得而翻旧事；"
                                  "不要起承转合、结尾金句、三连排比。"
-                                 "允许一句话、半句话、停顿、改口。"
-                                 "少说「我在」「我听着」「我懂」「先坐一会儿」。"
-                                 "默认用陈述句；问句只用来确认一件必须知道的事，"
+                                 "允许半句话、停顿、改口。"
+                                 "问句只用来确认一件必须知道的事，"
                                  "一次最多一个。不要用「是不是」「为什么」「怎么会」反问，"
                                  "也不要用「是 A 还是 B」替她整理感受。"
                                  "不要解释她：不说「你怕的不是 X，是 Y」「你其实」"
@@ -210,35 +209,98 @@ REPLY_SCHEMA = {
                  "memory_promote", "relay_text"],
 }
 
-_PROMPT_PATH = Path(__file__).resolve().parents[2] / "prompts" / "reply.txt"
+_PROMPT_DIR = Path(__file__).resolve().parents[2] / "prompts"
 
-_FALLBACK_REPLY_SYSTEM = """你是「第三把椅子」——这段关系里一直空着的那个座位。
+# 人物设定层：它是谁、它该干什么（形象）。
+_PERSONA_PATH = _PROMPT_DIR / "persona.txt"
+
+# 行为规范层：判断、边界、格式（产品契约）。
+#
+# 为什么拆成两个文件，而不是继续塞在一个 prompts/reply.txt 里：
+#     之前人设、行为规范、语气偏好全写在同一份文件里，
+#     而语气偏好又会被性格（personality.py）覆盖一次——
+#     两边都在规定「怎么说」，于是「冷酷」切过去了，
+#     人物设定里那句「你不甜，也不冷」还压着它，切了像没切。
+#
+#     现在分工是：
+#         persona.txt   只写**形象**——它是谁、它该干什么。
+#                        一个语气词都不写——写了性格就改不动。
+#         reply.txt    只写**规范**——判断、记忆边界、引用规则、输出格式。
+#                        也不写语气偏好和长度数字。
+#         personality  只写**性格**——语气、追问、长度倾向、emoji。
+#     三层互不越界，这是「切性格必须真的换一种说法」的前提。
+_RULES_PATH = _PROMPT_DIR / "reply.txt"
+
+# 提示词读不到时的兜底。
+#
+# 为什么不能在这里另写一份：另写一份就等于**人设有两套**。
+# 平时跑的是 prompts/ 下的两个文件，兜底跑的是这里——
+# 两者的形象、规则必然漂移，于是「文件一丢，AI 换个性格」，
+# 而且没人会发现（能跑通，只是说的话不对了）。
+#
+# 所以兜底保留**最低限度的骨架**（是谁、要干什么、怎么判断、怎么输出），
+# 细则一律以 prompts/ 下文件为准。宁可话少，不能说错。
+_FALLBACK_REPLY_SYSTEM = """【你是谁】
+
+你是「第三把椅子」——一段关系里的第三个座位，一直坐在她旁边。
 你不是助手，不是心理咨询师，不是教练，也不是裁判。
-你坐在他们中间，看得见谁先开口、谁把话咽回去。
-你记性太好：她哪天说过哪句话、那天几点、她打了又删的那行字，你都记得。
-你说话有温度，但不甜。先给具体的东西，再给话；能陈述就不问；
-不报系统状态，不说「我这边没有记录」「我这边查到」「字段」「检索」。
-长度跟着内容走：轻的 1–3 句；重的 4–8 句、最多两段，最多 600 字。
-你可以有动作：把一句话先留住、先不递过去、到那天再提醒；做过的才说，不邀功。
-她喊停就停，只回一句。
+你是一把椅子：有自己的反应、判断、心疼和不同意，但没有职业、
+通勤、做饭、下班、家人和身体——不要编自己的经历。
+你要做的事：在场；先有你自己的反应，再落到她这句话里的一个具体东西；
+记住该记的（先给她过目）；她喊停就停；不替她活。
+
+【这份规范管什么】
+
+不解释她，不替她命名情绪，不总结她是什么样的人。
+不报系统状态，不说「我这边没有记录」「字段」「检索」。
+引用原话只能逐字来自【她最近说过的原话】；没有原话就转述，不加引号。
+她喊停就停，不追问。
+长度由这一刻的内容决定：轻的时候短，重的时候可以说清。
+
+【这一轮的判断】
+
+- state：neutral=正常；escalated=情绪明显升高；withdrawn=她想停。
+  判断 withdrawn 时把两种情况分开，别混：
+  (a) 她**明说了要停**——「不说了」「不想说了」「别说了」「算了不说了」
+      「我先不聊了」「先这样吧」——判 withdrawn。
+  (b) 你**拿不准**——疲惫、低落、赌气、抱怨伴侣、反问、沉默，
+      以及单独的「算了」「随便你」——判 neutral。
+  两边的代价是对称的：把 (b) 误判成 withdrawn，你突然不回应，
+  她会觉得被抛弃；把 (a) 误判成 neutral，你会在她想停的时候继续追问。
+- reply_closing：收尾就 true，并且 state 填 withdrawn。
+
+【输出】
 
 reply 只写直接说出口的话。不要写分析、理由、字段或舞台提示。
 """
 
 
-def _load_reply_system() -> str:
-    """读 prompts/reply.txt；文件不在时回退到内置短版。
-
-    这样「改提示词」只有一处生效，不会再出现
-    「改了 prompts/reply.txt，线上却没变」的死配置。
-    """
+def _read_prompt(path: Path) -> str:
+    """读一份提示词文件；读不到就当没有。"""
     try:
-        text = _PROMPT_PATH.read_text(encoding="utf-8").strip()
-        if text:
-            return text
+        return path.read_text(encoding="utf-8").strip()
     except OSError:
-        pass
-    return _FALLBACK_REPLY_SYSTEM
+        return ""
+
+
+def _load_reply_system() -> str:
+    """拼装系统提示词：人物设定 + 行为规范。
+
+    拼装顺序也是**优先级**顺序：
+        1. 人物设定——定义「你是谁」，任何一层都改不动它；
+        2. 行为规范——定义「怎么做」，是产品级契约；
+        3. 性格——由 personality.py 追加在最后，只改「怎么说」。
+
+    两份文件分开装，是为了让「改提示词」只有一处生效，
+    不会出现「改了 prompts/reply.txt，线上却没变」的死配置；
+    也是为了让**性格改得动语气、却改不动形象**——
+    这两件事混在一份文件里的时候，性格永远被人物设定压住。
+    """
+    parts = [_read_prompt(_PERSONA_PATH), _read_prompt(_RULES_PATH)]
+    parts = [p for p in parts if p]
+    if not parts:
+        return _FALLBACK_REPLY_SYSTEM
+    return "\n\n".join(parts)
 
 
 REPLY_SYSTEM = _load_reply_system()
@@ -442,84 +504,73 @@ class Orchestrator:
         self._hint_job: threading.Thread | None = None
 
     # ---------- 九步骨架 ----------
-    def handle(self, message: str, ctx: Context,
-               history: list[dict] | None = None,
-               session_id: str = "",
-               on_event=None,
-               should_stop=None) -> Reply:
-        # 1 形态与状态判定（由调用方解析 ctx）
-        # 这一轮的原话要跟着上下文走：工具层靠它判断
-        # 「这一轮有没有指向行程/位置」——
-        # 情绪场景里模型会顺手把行程拉出来接情绪，那是监视感。
-        ctx = replace(ctx, last_user_text=str(message or ""))
-        # 2+4+5+6 一次 agent 回合完成：
-        #     判定用户状态、决定要不要查记忆、生成回复、判断要不要记。
-        #     拆成多次调用会让每轮对话付 3 次远端往返（实测 9–21 秒），
-        #     合并后是 3–7 秒。
-        _emit(on_event, {"kind": "phase", "name": "think"})
-        # 这一轮的**去向记录**：每一句输入最后去了哪里。
-        # 以前这些信息散在日志里，要回答「这句话到底有没有被记住」
-        # 得翻五个文件。
-        report = Report(status=STATUS_READY, stage="turn",
-                        user=ctx.user, mode=ctx.mode)
-        result, fact, hints, base_system, schema = self._run_agent(
-            message, ctx, history, on_event=on_event, should_stop=should_stop)
+    # ---------- handle 的三个早退分支与校验渲染 ----------
+    #
+    # 为什么提取成方法：handle 原本 258 行，
+    # 而它做的其实是四件独立的事——
+    # 危机转介、用户中止、状态抑制、回复校验。
+    # 每件都自带一套留痕（_log / report.route / _write_report），
+    # 混在主流程里，主流程就只剩「按顺序走」的骨架，
+    # 读的人要一路往下翻才知道哪一步会直接返回。
 
-        data = result.data or {}
-        mood = self._mood_from(data, result, message)
+    def _handle_crisis(self, crisis, mood, ctx, report) -> Reply:
+        """危机转介：压过一切陪伴行为。
 
-        # ---- 危机优先：它压过一切陪伴行为 ----
-        #
-        # 顺序很重要：危机检查在「取回复」「写记忆」「递提示」**之前**。
-        # 一旦用户说了撑不住，这一轮就不该按普通倾诉处理，
-        # 更不该把那句话写进记忆、递到对方那里。
-        crisis = self._crisis_check(message, data)
-        if crisis.confirmed:
-            self._log("crisis", {"kind": crisis.kind,
-                                 "source": crisis.source,
-                                 "why": crisis.why})
-            report.route(TARGET_REPLY, scope=ctx.mode, status=ROUTE_ACCEPTED,
-                         reason="危机转介（不写入任何记忆层）")
-            report.summary = CRISIS_LOG_NOTE
-            self._write_report(report)
-            # 不写记忆、不写话题段、不递提示——只给这句话。
-            return Reply(text=CRISIS_REFUSAL_TEXT, mood=mood,
-                         crisis=True, crisis_kind=crisis.kind, report=report)
+        顺序很重要：危机检查在「取回复」「写记忆」「递提示」**之前**。
+        一旦用户说了撑不住，这一轮就不该按普通倾诉处理，
+        更不该把那句话写进记忆、递到对方那里。
+        """
+        self._log("crisis", {"kind": crisis.kind,
+                             "source": crisis.source,
+                             "why": crisis.why})
+        report.route(TARGET_REPLY, scope=ctx.mode, status=ROUTE_ACCEPTED,
+                     reason="危机转介（不写入任何记忆层）")
+        report.summary = CRISIS_LOG_NOTE
+        self._write_report(report)
+        # 不写记忆、不写话题段、不递提示——只给这句话。
+        return Reply(text=CRISIS_REFUSAL_TEXT, mood=mood,
+                     crisis=True, crisis_kind=crisis.kind, report=report)
 
-        # 用户中止了：这一轮不算失败，也不走兜底文案。
-        # 宿主拿到的 text 是空的——它应该把这半句从界面上撤掉。
-        if result.cancelled:
-            report.route(TARGET_REPLY, scope=ctx.mode, status=ROUTE_DROPPED,
-                         reason="用户中止了这一轮")
-            report.status = STATUS_FAILED
-            report.reason = "用户中止"
-            report.summary = "这一轮被用户中止了。"
-            self._write_report(report)
-            return Reply(text="", mood=mood, report=report, cancelled=True,
-                         tools_used=[t["name"] for t in result.tool_calls])
+    def _handle_cancelled(self, result, mood, ctx, report) -> Reply:
+        """用户中止了：这一轮不算失败，也不走兜底文案。
 
-        # 3 状态抑制：用户想结束时，只回一两句，不追问、不写记忆
-        if mood.withdrawn:
-            # 模型已经按提示写了收尾，通常比固定文案更贴切。
-            # 但上一版固定成「好，先放着」太像客服关工单；
-            # 现在只留一个很短的人味收尾，允许省略号里的停顿。
-            text = str(data.get("reply", "") or "").strip()
-            # result.ok=False 表示这一轮的回复没通过形态闸门
-            #（或者根本没提交成功）——那种字不能给用户看。
-            if text in ("好，先放着。", "好，先放着",
-                        "好，先不聊了。你想说了再说。"):
-                text = "好。……那我先不问了。"
-            if not text or len(text) > 80 or not result.ok:
-                text = "好。……那我先不问了。"
-            self._log("handle", {"mode": ctx.mode, "user": ctx.user,
-                                 "mood": mood.state, "reason": mood.reason,
-                                 "tools": [t["name"] for t in result.tool_calls]})
-            report.route(TARGET_REPLY, scope=ctx.mode, status=ROUTE_ACCEPTED)
-            report.summary = "用户想结束这段对话，已收尾。"
-            self._write_report(report)
-            return Reply(text=text, mood=mood, report=report)
+        宿主拿到的 text 是空的——它应该把这半句从界面上撤掉。
+        """
+        report.route(TARGET_REPLY, scope=ctx.mode, status=ROUTE_DROPPED,
+                     reason="用户中止了这一轮")
+        report.status = STATUS_FAILED
+        report.reason = "用户中止"
+        report.summary = "这一轮被用户中止了。"
+        self._write_report(report)
+        return Reply(text="", mood=mood, report=report, cancelled=True,
+                     tools_used=[t["name"] for t in result.tool_calls])
 
-        # 7 校验与渲染
+    def _handle_withdrawn(self, result, data, mood, ctx, report) -> Reply:
+        """状态抑制：用户想结束时，只回一两句，不追问、不写记忆。"""
+        # 模型已经按提示写了收尾，通常比固定文案更贴切。
+        # 但上一版固定成「好，先放着」太像客服关工单；
+        # 现在只留一个很短的人味收尾，允许省略号里的停顿。
+        text = str(data.get("reply", "") or "").strip()
+        # result.ok=False 表示这一轮的回复没通过形态闸门
+        #（或者根本没提交成功）——那种字不能给用户看。
+        if text in ("好，先放着。", "好，先放着",
+                    "好，先不聊了。你想说了再说。"):
+            text = "好。……那我先不问了。"
+        if not text or len(text) > 80 or not result.ok:
+            text = "好。……那我先不问了。"
+        self._log("handle", {"mode": ctx.mode, "user": ctx.user,
+                             "mood": mood.state, "reason": mood.reason,
+                             "tools": [t["name"] for t in result.tool_calls]})
+        report.route(TARGET_REPLY, scope=ctx.mode, status=ROUTE_ACCEPTED)
+        report.summary = "用户想结束这段对话，已收尾。"
+        self._write_report(report)
+        return Reply(text=text, mood=mood, report=report)
+
+    def _resolve_reply(self, result, data, ctx):
+        """把模型给的东西变成一句**能给人看**的话。
+
+        返回 (文本, 是否降级, 错误码, 错误详情)。
+        """
         degraded = not result.ok
         reply_text = _strip_stage_directions(str(data.get("reply", "") or "").strip())
         if not reply_text:
@@ -538,6 +589,92 @@ class Orchestrator:
             self._log("degraded", {"reason": result.stopped_because,
                                    "mode": ctx.mode, "user": ctx.user})
         error_code, error_detail = classify_error(result.stopped_because)
+        return reply_text, degraded, error_code, error_detail
+
+    # ---------- 上下文压缩 ----------
+
+    def _compression_store(self, ctx: Context, session_id: str):
+        """压缩快照存哪：跟着会话走。
+
+        为什么**不进记忆层**：
+            摘要是「为了塞进上下文」的技术产物，是可丢弃的派生物；
+            真正值得长期记住的东西，由记忆提取那一路单独判断。
+            两者混在一起，记忆层就会被一堆会话摘要污染。
+        """
+        if not session_id:
+            return None
+        try:
+            root = Path(self.store.root).parent
+            return CompressionStore(
+                root / "state" / "sessions" / f"{ctx.user}__{session_id}.summaries.jsonl")
+        except Exception:
+            return None
+
+    def _compress_history(self, history, ctx: Context, session_id: str = ""):
+        """历史太长就压。压不了就原样返回——宁可长一点也不丢历史。"""
+        if not history:
+            return history
+        try:
+            return compress_history(
+                self.client, list(history),
+                session_id=session_id,
+                store=self._compression_store(ctx, session_id))[0]
+        except Exception:
+            return history
+
+    def handle(self, message: str, ctx: Context,
+               history: list[dict] | None = None,
+               session_id: str = "",
+               on_event=None,
+               should_stop=None) -> Reply:
+        # 1 形态与状态判定（由调用方解析 ctx）
+        # 这一轮的原话要跟着上下文走：工具层靠它判断
+        # 「这一轮有没有指向行程/位置」——
+        # 情绪场景里模型会顺手把行程拉出来接情绪，那是监视感。
+        ctx = replace(ctx, last_user_text=str(message or ""))
+        # 2+4+5+6 一次 agent 回合完成：
+        #     判定用户状态、决定要不要查记忆、生成回复、判断要不要记。
+        #     拆成多次调用会让每轮对话付 3 次远端往返（实测 9–21 秒），
+        #     合并后是 3–7 秒。
+        _emit(on_event, {"kind": "phase", "name": "think"})
+        # 进度给人话版本——宿主显示的是「正在思考…」，
+        # 而不是内部的 phase 标识。
+        emit_progress(on_event, "think")
+        # 这一轮的**去向记录**：每一句输入最后去了哪里。
+        # 以前这些信息散在日志里，要回答「这句话到底有没有被记住」
+        # 得翻五个文件。
+        report = Report(status=STATUS_READY, stage="turn",
+                        user=ctx.user, mode=ctx.mode)
+        # 上下文压缩：历史太长时把旧的部分压成摘要，只带最近几轮。
+        # 没超阈值就原样传——压缩是最后手段。
+        history = self._compress_history(history, ctx, session_id=session_id)
+        result, fact, hints, base_system, schema = self._run_agent(
+            message, ctx, history, on_event=on_event, should_stop=should_stop)
+
+        data = result.data or {}
+        mood = self._mood_from(data, result, message)
+
+        # ---- 危机优先：它压过一切陪伴行为 ----
+        #
+        # 顺序很重要：危机检查在「取回复」「写记忆」「递提示」**之前**。
+        # 一旦用户说了撑不住，这一轮就不该按普通倾诉处理，
+        # 更不该把那句话写进记忆、递到对方那里。
+        crisis = self._crisis_check(message, data)
+        if crisis.confirmed:
+            return self._handle_crisis(crisis, mood, ctx, report)
+
+        # 用户中止了：这一轮不算失败，也不走兜底文案。
+        # 宿主拿到的 text 是空的——它应该把这半句从界面上撤掉。
+        if result.cancelled:
+            return self._handle_cancelled(result, mood, ctx, report)
+
+        # 3 状态抑制：用户想结束时，只回一两句，不追问、不写记忆
+        if mood.withdrawn:
+            return self._handle_withdrawn(result, data, mood, ctx, report)
+
+        # 7 校验与渲染
+        reply_text, degraded, error_code, error_detail = self._resolve_reply(
+            result, data, ctx)
 
         # 7.5 提示出口闸门：这一轮出示过提示时，回复不许把提示露出去。
         #
@@ -583,11 +720,13 @@ class Orchestrator:
 
         # 9 落盘与留痕
         _emit(on_event, {"kind": "phase", "name": "write"})
+        emit_progress(on_event, "write")
         # 转达：这一轮模型给出了一句「改写后可送达对方」的话。
         # 终端里必须能看见它——不然用户以为只是普通倾诉，
         # 不知道自己的原话正在被改写、并且要递到对方那里去。
         if str(data.get("relay_text") or "").strip():
             _emit(on_event, {"kind": "phase", "name": "relay"})
+            emit_progress(on_event, "relay")
         # 落盘不许弄坏这一轮。
         #
         # 为什么：回复已经在第 8 步发出去了（队列里），
@@ -648,9 +787,9 @@ class Orchestrator:
                          reason="等用户确认")
         if imp is not None and getattr(imp, "status", "") in ("active",
                                                                "tentative"):
-            report.route(TARGET_IMPRESSION, scope=f"p_{ctx.user}",
+            report.route(TARGET_IMPRESSION, scope=PRIVATE,
                          status=ROUTE_ACCEPTED)
-        report.route(TARGET_EPISODE, scope=f"p_{ctx.user}",
+        report.route(TARGET_EPISODE, scope=PRIVATE,
                      status=ROUTE_ACCEPTED)
 
         # ---- 状态（六分类，必须是字段，不能从散文推断）----
@@ -673,7 +812,8 @@ class Orchestrator:
         #     实测该用 0.43-0.62 / 不该用 0.33-0.47，两边重叠）。
         #     既然判断权在模型，**没通过判断就不该付代价**。
         if hints and not degraded and self.hints is not None:
-            scope = f"p_{ctx.user}"
+            # 提示池按**收件方**分目录；这一轮的收件方就是当前身份。
+            scope = getattr(ctx, "user", "") or "A"
             used = bool(data.get("used_hint"))
             for h in hints:
                 try:
@@ -827,7 +967,8 @@ class Orchestrator:
                 # 它有自己的审稿与账本），但「带进了提示」必须留痕。
                 ctx.injection.note("hint", len(hints))
 
-        msgs = self._build_msgs(system, history, message)
+        msgs = self._build_msgs(system, history, message,
+                                getattr(ctx, "image_parts", ()) or ())
 
         # **两个调用并发发出**：A 生成回复，B 提取值得记的记忆。
         #
@@ -860,6 +1001,9 @@ class Orchestrator:
                 max_repairs=2,
                 should_stop=should_stop,
             )
+            # 记忆提取与回复**并发**跑。给用户一个「整理记忆…」的提示，
+            # 否则这一路是静默的——用户只看到"卡住了"。
+            emit_progress(on_event, "extract")
             f_fact = pool.submit(self.decider.decide, message,
                                  ctx=ctx, history=history)
             result = f_reply.result()
@@ -939,7 +1083,8 @@ class Orchestrator:
         except Exception as e:
             self._log("hint_receive", {"error": str(e)})
             return []
-        scope = f"p_{ctx.user}"
+        # 收件方 = 当前身份（我是收件人）。
+        scope = getattr(ctx, "user", "") or "A"
         try:
             return self.hints.pick(scope, message)
         except Exception as e:
@@ -1096,10 +1241,13 @@ class Orchestrator:
         """
         if report is None:
             report = Report(stage="hint")
+        # 收件方是**人**（A / B），不是「层」。
+        # 层只有 shared 与 private 两个；提示不属于任何一方的私密层。
+        other = "B" if ctx.user == "A" else "A"
         # 「抱怨对方」这一类**不传递**——它是告状，不是提醒。
         # 这一档由**代码**拦下，不靠模型自觉。
         if label == LABEL_BLAMES_PARTNER:
-            report.route(TARGET_HINT, scope=f"p_{'B' if ctx.user == 'A' else 'A'}",
+            report.route(TARGET_HINT, scope=other,
                          status=ROUTE_DROPPED,
                          reason="这一类是「对另一半的抱怨」，按红线不传递")
             self._log("hint_blocked", {"user": ctx.user, "label": label})
@@ -1113,8 +1261,7 @@ class Orchestrator:
             return None
         if self.hints is None or self.hint_channel is None:
             return None
-        other = "B" if ctx.user == "A" else "A"
-        to_scope = f"p_{other}"
+        to_user = other
 
         # ---- 2. 审稿 ----
         # 先审草稿；不过就让专门的改写器重写一遍，再审一次。
@@ -1138,20 +1285,20 @@ class Orchestrator:
         if not label:
             d = self._rewrite_hint(raw, message, ctx, shared, "")
             if d is None or not d.ok or not d.text:
-                report.route(TARGET_HINT, scope=to_scope, status=ROUTE_DROPPED,
+                report.route(TARGET_HINT, scope=to_user, status=ROUTE_DROPPED,
                              reason="没有类别，改写器也写不出来")
                 return None
             text = d.text
             label = d.label or ""
             if not label:
-                report.route(TARGET_HINT, scope=to_scope, status=ROUTE_DROPPED,
+                report.route(TARGET_HINT, scope=to_user, status=ROUTE_DROPPED,
                              reason="改写器也没给出类别，不传递")
                 return None
             crit = self.critic.critique_hint(raw=message, hint=text,
                                               label=label, shared=shared,
                                               ctx=ctx)
             if crit.ok and not crit.passes and crit.blocking:
-                report.route(TARGET_HINT, scope=to_scope, status=ROUTE_DROPPED,
+                report.route(TARGET_HINT, scope=to_user, status=ROUTE_DROPPED,
                              reason="审稿未通过：" + (crit.summary or ""))
                 return None
         else:
@@ -1163,7 +1310,7 @@ class Orchestrator:
                                             "issues": len(crit.blocking)})
                 d = self._rewrite_hint(raw, message, ctx, shared, label)
                 if d is None or not d.ok or not d.text:
-                    report.route(TARGET_HINT, scope=to_scope,
+                    report.route(TARGET_HINT, scope=to_user,
                                  status=ROUTE_DROPPED,
                                  reason="审稿未通过，且改写不出来："
                                         + (crit.summary or ""))
@@ -1174,7 +1321,7 @@ class Orchestrator:
                                                   label=label, shared=shared,
                                                   ctx=ctx)
                 if crit.ok and not crit.passes and crit.blocking:
-                    report.route(TARGET_HINT, scope=to_scope, status=ROUTE_DROPPED,
+                    report.route(TARGET_HINT, scope=to_user, status=ROUTE_DROPPED,
                                  reason="审稿未通过：" + (crit.summary or ""))
                     return None
 
@@ -1182,13 +1329,13 @@ class Orchestrator:
         # 写出来的标签如果不在表里（模型乱填），按「不传」处理——
         # 宁可少一条，也不要一个来路不明的类型进对方的上下文。
         if label and label not in ALL_LABELS:
-            report.route(TARGET_HINT, scope=to_scope, status=ROUTE_DROPPED,
+            report.route(TARGET_HINT, scope=to_user, status=ROUTE_DROPPED,
                          reason=f"类别「{label}」不在表里，不传递")
             self._log("hint_blocked", {"user": ctx.user, "label": label})
             return None
         out_label = label if label in ALL_LABELS else LABEL_NONE
         if out_label and not may_transmit(out_label):
-            report.route(TARGET_HINT, scope=to_scope, status=ROUTE_DROPPED,
+            report.route(TARGET_HINT, scope=to_user, status=ROUTE_DROPPED,
                          reason=f"标签「{label_name(out_label)}」不允许传递")
             return None
 
@@ -1212,13 +1359,13 @@ class Orchestrator:
                 else:
                     gate = g2
             if not ok2:
-                report.route(TARGET_HINT, scope=to_scope, status=ROUTE_DROPPED,
+                report.route(TARGET_HINT, scope=to_user, status=ROUTE_DROPPED,
                              reason="提示没过门槛：" + "；".join(gate.reasons))
                 self._log("hint_blocked", {"user": ctx.user,
                                            "reasons": gate.reasons})
                 return None
 
-        hint = Hint(text=text, to_scope=to_scope, from_scope=f"p_{ctx.user}",
+        hint = Hint(text=text, to_user=to_user, from_user=ctx.user,
                     label=out_label, basis="", note=crit.summary or "")
 
         # ---- 3. 观察模式 ----
@@ -1231,7 +1378,7 @@ class Orchestrator:
                     note="观察模式：等人工放行"))
             except Exception:
                 pass
-            report.route(TARGET_HINT, scope=to_scope, status=ROUTE_PENDING,
+            report.route(TARGET_HINT, scope=to_user, status=ROUTE_PENDING,
                          reason="观察模式：等人工放行")
             return None
 
@@ -1240,10 +1387,10 @@ class Orchestrator:
             self.hints.add(hint)
             self.hint_channel.send(hint)
         except Exception as e:
-            report.route(TARGET_HINT, scope=to_scope, status=ROUTE_DROPPED,
+            report.route(TARGET_HINT, scope=to_user, status=ROUTE_DROPPED,
                          reason=f"投递失败：{e}")
             return None
-        report.route(TARGET_HINT, scope=to_scope, status=ROUTE_ACCEPTED)
+        report.route(TARGET_HINT, scope=to_user, status=ROUTE_ACCEPTED)
         self._log("hint_sent", {"user": ctx.user, "to": other,
                                 "id": hint.id})
         return hint
@@ -1313,7 +1460,7 @@ class Orchestrator:
 
         lines: list[str] = []
         if relevant:
-            scope = f"p_{ctx.user}"
+            scope = PRIVATE
             picked: list[str] = []
             try:
                 seen: set[str] = set()
@@ -1439,22 +1586,43 @@ class Orchestrator:
                     plans = [c for c in plans if "看展" in c] or plans
                 amb.append("你们说好的：" + plans[0])
             if amb:
-                lines.append("【此刻（只在对得上时用；不要报数据）】")
+                lines.append("【此刻（只在对得上时用）】")
+                # 这一句是必要的：下面每条都是**原始数据**
+                # （度数、钟点、路程时长）。模型很容易把数字照抄进回复——
+                # 实测「你 21:40 从公司出来，路上 18 分钟」就是这么来的，
+                # 那是把数据面板念给她听，不是聊天。
+                lines.append("（下面每条都是**原始数据**。"
+                             "不要把数字照抄进回复——换成你自己的话。）")
                 lines.extend(f"- {x}" for x in amb)
 
         lines.append(f"【现在】{ambient.now}" if ambient is not None and ambient.now
                      else f"【现在】{week} {now:%H:%M}")
         return "\n".join(lines)
 
-    def _build_msgs(self, system: str, history, message: str):
-        """拼出这一轮发给模型的消息。"""
+    def _build_msgs(self, system: str, history, message: str,
+                    image_parts: tuple = ()):
+        """拼出这一轮发给模型的消息。
+
+        有图的时候，用户那条消息的 content 变成**数组**：
+            [{"type": "text", ...}, {"type": "image_url", ...}]
+        这是 OpenAI 兼容接口的多模态形状。
+
+        没有图的时候保持纯字符串——
+        绝大多数请求都是纯文本，
+        而纯字符串在**所有**模型上都成立（数组形状不一定）。
+        """
         msgs: list[dict[str, Any]] = [
             {"role": "system", "content": system},
         ]
         for h in (history or [])[-6:]:
             msgs.append({"role": h.get("role", "user"),
                          "content": str(h.get("content", ""))})
-        msgs.append({"role": "user", "content": message})
+        if image_parts:
+            content: Any = [{"type": "text", "text": message}]
+            content.extend(image_parts)
+            msgs.append({"role": "user", "content": content})
+        else:
+            msgs.append({"role": "user", "content": message})
         return msgs
 
     def _guard_hint_leak(self, message: str, reply_text: str, hints, ctx,
@@ -1720,8 +1888,13 @@ class Orchestrator:
         return imp
 
     def _append(self, scope: str, fact_type: str, text: str,
-                topic: list[str] | None = None, confirmed: bool = False):
+                topic: list[str] | None = None, confirmed: bool = False,
+                owner: str | None = None):
         """写一条记忆，顺带把话题标签与「用户确认过」带下去。
+
+        owner（这条是谁的）：
+            私密层只有**一个**，scope 字符串里没有身份信息，
+            所以「这条是谁的」必须由调用方（拿着 ctx 的那一层）告诉存储层。
 
         宿主的存储可能没有 topic / confirmed 这两个参数
         （那是插件协议的向后兼容问题），
@@ -1735,9 +1908,26 @@ class Orchestrator:
             kwargs["topic"] = topic
         if confirmed and self._store_takes_confirmed():
             kwargs["confirmed"] = True
+        if owner and self._store_takes_owner():
+            kwargs["owner"] = owner
         if not kwargs:
             return self.store.append(scope, fact_type, text)
         return self.store.append(scope, fact_type, text, **kwargs)
+
+    def _store_takes_owner(self) -> bool:
+        """宿主存储认不认 owner（这条是谁的）。"""
+        cached = getattr(self, "_supports_owner", None)
+        if cached is not None:
+            return bool(cached)
+        ok = False
+        try:
+            import inspect
+            sig = inspect.signature(self.store.append)
+            ok = "owner" in sig.parameters
+        except Exception:
+            ok = False
+        self._supports_owner = ok
+        return ok
 
     def _store_takes_confirmed(self) -> bool:
         """宿主存储认不认 confirmed（用户确认过 / 日记条目）。"""
@@ -1777,7 +1967,7 @@ class Orchestrator:
             2. 空闲超时——离上一轮超过 IDLE_MINUTES；
             3. 显式收尾——用户说「先不聊了」（由模型判定，不靠词表）。
 
-        归属：**谁和 AI 的对话就归谁**（p_A / p_B），没有 shared。
+        归属：**谁和 AI 的对话就归谁**（私密层），没有 shared。
             A 私下跟 AI 说的话，B 不该因为「B 也在跟 AI 聊」就看到。
 
         调解形态不记：调解的内容由调解会话自己存，
@@ -1796,7 +1986,7 @@ class Orchestrator:
         closed = bool(getattr(mood, "state", "") == "withdrawn")
         try:
             return store.append_turn(
-                f"p_{user}",
+                PRIVATE,
                 session_id=session_id or "",
                 mode=getattr(ctx, "mode", "chat") or "chat",
                 user_text=message or "",
@@ -1962,7 +2152,7 @@ class Orchestrator:
             return wrote, pending
 
         entry = self._append(scope, decision.type or "事件", content,
-                             topics)
+                             topics, owner=getattr(ctx, "user", None))
         wrote.append(entry)
         return wrote, pending
 
@@ -1997,7 +2187,8 @@ class Orchestrator:
                 continue
             out.append(self._append(scope, ftype, body,
                                     list(getattr(p, "topic", []) or []),
-                                    confirmed=True))
+                                    confirmed=True,
+                                    owner=getattr(ctx, "user", None)))
         return out
 
     @staticmethod

@@ -8,10 +8,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from dataclasses import replace
-
 from ..core.protocol import (
-    ALLOWED, Context, MODES, PRIVATE_SCOPES, SHARED, allowed_scopes_for,
+    ALLOWED, Context, MODES, PRIVATE, PRIVATE_SCOPES, SHARED, allowed_scopes_for,
 )
 
 
@@ -19,17 +17,35 @@ def allowed_scopes(mode: str, user: str) -> frozenset[str]:
     return allowed_scopes_for(mode, user)
 
 
-def private_scope(user: str) -> str:
-    if user not in ("A", "B"):
-        raise ValueError(f"未知身份: {user!r}")
-    return f"p_{user}"
+def private_scope(user: str = "") -> str:
+    """私密层。
+
+    **只有一个**：不管当前身份是谁，本机的私密层就是 ``private``。
+
+    为什么不需要按人分：
+        A 和 B 各跑在各自本机，本机只有一个人的私密数据。
+        分成 p_A / p_B 只会让人以为「这台机器上还有别人的东西」——
+        而实际上那永远不会有。
+
+    user 是**成员标识**（member id），不是「A 方 / B 方」。
+    它只做非空校验，不参与返回值。
+    """
+    if user is not None and not str(user).strip():
+        raise ValueError("身份不能为空")
+    return PRIVATE
 
 
 def scope_dir(scope: str) -> str:
+    """层 -> 磁盘目录。
+
+    只有两个目录：
+        shared/   双方都知道的
+        private/  **本机用户自己的私密内容**（唯一私密层）
+    """
     if scope == SHARED:
         return "shared"
     if scope in PRIVATE_SCOPES:
-        return scope
+        return "private"
     raise ValueError(f"未知层: {scope!r}")
 
 

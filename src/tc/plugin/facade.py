@@ -31,7 +31,10 @@ from ..agent.judge import Judge
 from ..agent.memory import MemoryDecider
 from ..agent.relay import RelayWriter
 from ..core.observe import KIND_HINT
-from ..core.protocol import Context
+from dataclasses import replace
+
+from ..core.protocol import PRIVATE, Context
+from ..core.relation import RelationStore
 from ..events import OutputQueue
 from ..llm.client import Client
 from ..memory.gate import REJECT, decide_scope
@@ -40,6 +43,7 @@ from ..memory.scope import make_context
 from ..memory.store import MemoryItem
 from ..mediation.pipeline import translate_session
 from ..personality import ALL as PERSONAS, get as get_personality
+from ..progress import ProgressEvent, ProgressTracker, emit_progress
 from ..session_log import ChatLog
 from ..memory.vault import display_view, export_bundle, wipe_scope
 from ..memory.carry import (
@@ -169,6 +173,15 @@ class ThirdChair:
                           me=user)
         self.states = state_store or self._resolve_states(self.storage)
 
+        # 成员身份与关系绑定。
+        #
+        # 为什么没有「选 A 方 / B 方」：
+        #     两个人之间靠**邀请码或二维码匹配绑定**。
+        #     本机自动得到一个成员标识，用户什么都不用选；
+        #     绑定后双方各拿到对方的标识，关系 id 两端一致。
+        self.relations = RelationStore(
+            getattr(self.storage, "state_dir", None) or ".")
+
         # ---------- 引擎 ----------
         self.clock = clock or SystemClock()
         self.span_log = span_log
@@ -186,6 +199,9 @@ class ThirdChair:
 
         self.client = Client(local=local_target, remote=remote_target,
                              budget=budget, span_log=span_log, clock=self.clock)
+        # 进度账本：宿主随时能问「它现在在干嘛」。
+        # 引擎只管发事件，这里负责记账与对外暴露。
+        self.progress_tracker = ProgressTracker()
         self.client.local_available = local_available
 
         self.judge = Judge(self.client)
@@ -287,6 +303,197 @@ class ThirdChair:
         p = self._persona_of(self.user)
         return p or get_personality("default")
 
+    # ---------- 图片 ----------
+
+    def upload_image(self, data: bytes, *, filename: str = "", mime: str = "",
+                     user: str | None = None, mode: str | None = None,
+                     caption: str = "", remember: bool = True):
+        """存一张图片。
+
+        为什么图片进记忆层：
+            她发的那张图本身就是「她说过的一句话」。
+            只放在附件目录里的话，它就是个没人会看的文件夹；
+            进了记忆层，它才会被检索、被引用、被跨会话带回来。
+
+        caption：一句话说明（谁拍的、什么场景）。
+            **当前模型不支持视觉**，所以图的内容对模型是不可见的——
+            有了 caption，模型至少知道「她发过一张图，说的是什么」。
+            换成支持视觉的模型时，图片本体也会一起送进去
+            （MediaItem.to_model_part 已留好接口）。
+
+        返回 MediaItem。
+        """
+        u = user or self.user
+        scope = PRIVATE
+        item = self.storage.media.save(
+            data, scope=scope, mime=mime, filename=filename)
+        if remember:
+            text = caption.strip() or "她发了一张图片"
+            # 走 FileStorage.append 而不是 store.append：
+            # 前者负责**重建索引**，后者只写 MD——
+            # 只写不索引的话，这条记忆永远搜不到。
+            self.storage.append(
+                scope, "事件", f"{text}（图片 {item.id}）", owner=u)
+        return item
+
+    # ---------- 关系匹配（邀请码 / 二维码） ----------
+
+    def relation_status(self) -> dict:
+        """当前的关系绑定状态。宿主据此决定显示「邀请 TA」还是「已绑定」。"""
+        rel = self.relations.load()
+        return {
+            "member_id": rel.my_id,
+            "state": rel.state,
+            "peer_id": rel.peer_id,
+            "relation_id": rel.relation_id,
+            "bound": rel.bound,
+            "bound_at": rel.bound_at,
+            "pending_peer": bool(rel.pending_peer_id),
+            "invite_active": bool(rel.invite and rel.invite.usable()),
+            "invite_expires_at": rel.invite.expires_at if rel.invite else 0,
+        }
+
+    def invite_peer(self, *, ttl_s: int = 0) -> dict:
+        """生成邀请 TA 的邀请码。
+
+        返回两样东西：
+            ``code`` 纯码——微信里发一串字，对方粘贴就行
+            ``uri``  二维码里放的内容——扫一下就跳进绑定流程
+
+        同一个码的两种载体，因为异地恋的现实场景是**微信里发消息**：
+        纯文本比二维码更容易复制、被念出来。
+        """
+        rel, code = self.relations.issue_invite(ttl_s=int(ttl_s or 0) or None)
+        payload = self.relations.invite_payload(code)
+        payload.update({
+            "member_id": rel.my_id,
+            "expires_at": rel.invite.expires_at if rel.invite else 0,
+        })
+        return payload
+
+    def join_by_code(self, code: str, *, peer_id: str = "") -> dict:
+        """用邀请码发起绑定（对方那一步）。
+
+        码要**送到发行方**去校验——邀请码只有发行方知道。
+        这里返回的是「已提交，等待对方确认」。
+        """
+        pid = peer_id or self.relations.load().my_id
+        try:
+            rel = self.relations.redeem_invite(code, peer_id=pid)
+        except ValueError:
+            # 码不在本机 -> 说明要送到对方那里校验。
+            # 宿主负责把 code 传过去，再调本机之外的发行方接口。
+            return {"ok": False, "state": "pending",
+                    "message": "邀请码需要送到对方那里确认"}
+        return {"ok": True, "state": rel.state,
+                "relation_id": rel.pending_relation_id,
+                "message": "已提交，等对方确认"}
+
+    def confirm_peer(self) -> dict:
+        """确认对方的绑定请求 -> 绑定成立。"""
+        try:
+            rel = self.relations.accept_pending()
+        except ValueError as e:
+            return {"ok": False, "message": str(e)}
+        return {"ok": True, "state": rel.state,
+                "relation_id": rel.relation_id, "peer_id": rel.peer_id,
+                "message": "已绑定"}
+
+    def reject_peer(self) -> dict:
+        """拒绝对方的绑定请求。"""
+        rel = self.relations.reject_pending()
+        return {"ok": True, "state": rel.state, "message": "已拒绝"}
+
+    def unbind_peer(self) -> dict:
+        """解除绑定。**不删记忆**——记忆是用户的，不是关系的。"""
+        rel = self.relations.unbind()
+        return {"ok": True, "state": rel.state, "message": "已解除绑定"}
+
+    def images(self, *, user: str | None = None) -> list:
+        """列出这个用户的图片，按时间倒序。"""
+        u = user or self.user
+        return list(self.storage.media.list(PRIVATE))
+
+    def _image_parts(self, image_ids, user: str | None = None) -> list:
+        """把图片 id 变成多模态 parts。
+
+        取不到图就**跳过**——不假装有图。
+        宁可让模型少看一样东西，也不要给它一个坏引用。
+        """
+        if not image_ids:
+            return []
+        store = getattr(self.storage, "media", None)
+        if store is None:
+            return []
+        root = getattr(self.storage, "memories", None)
+        out: list[dict] = []
+        for mid in image_ids:
+            try:
+                item = store.get(PRIVATE, str(mid))
+            except Exception:
+                item = None
+            if item is None:
+                continue
+            try:
+                part = item.to_model_part(root=root)
+            except Exception:
+                part = None
+            if part:
+                out.append(part)
+        return out
+
+    # ---------- 进度 ----------
+
+    def _with_progress(self, on_event):
+        """把引擎事件转发出去，并把 progress 事件记进账本。
+
+        两件事一起做：
+          1. 宿主给的 on_event 原样转发（一个都不改）——
+             终端靠它画动效、擦掉作废的半截；
+          2. progress 事件额外记一笔，
+             宿主就能问「它现在在干嘛」而不用自己解析事件流。
+        """
+        tracker = self.progress_tracker
+
+        def handler(ev):
+            if isinstance(ev, dict) and ev.get("kind") == "progress":
+                tracker.record(ProgressEvent.from_dict(ev))
+            if on_event is not None:
+                on_event(ev)
+
+        return handler
+
+    def progress(self):
+        """当前进度。
+
+            ev = chair.progress()
+            ev.text        # 「查看 TA 的位置…」
+            ev.done        # 这一步结束了吗
+            ev.step        # 机器可读的标识
+
+        没有任何进度时返回 None。
+        """
+        return self.progress_tracker.current()
+
+    def progress_history(self):
+        """这一轮（或最近几轮）的进度流水。"""
+        return self.progress_tracker.history()
+
+    def usage(self):
+        """用量快照：调用次数、token、缓存命中率。
+
+        宿主项目接监控的入口——
+        不用碰内部的 provider、span 或日志格式。
+
+            snap = chair.usage()
+            snap.calls            # 调用次数
+            snap.prompt_tokens    # 输入 token
+            snap.completion_tokens  # 输出 token
+            snap.cache_hit_ratio  # 缓存命中率 0.0 ~ 1.0
+            snap.by_purpose       # {"chat": 12, "judge": 12, ...}
+        """
+        return self.client.usage_snapshot()
+
     def set_persona(self, key: str, *, user: str | None = None) -> object:
         """切换性格。
 
@@ -331,8 +538,7 @@ class ThirdChair:
         store = getattr(self.storage, "episodes", None)
         if store is None:
             return []
-        u = user or self.user
-        scope = f"p_{u}"
+        scope = PRIVATE
         if query:
             return [ep for ep, _s in store.search(scope, query)]
         return store.list_episodes(scope)
@@ -342,7 +548,7 @@ class ThirdChair:
         if store is None:
             return False
         u = user or self.user
-        return store.delete(f"p_{u}", episode_id)
+        return store.delete(PRIVATE, episode_id)
 
     def list_impressions(self, *, user: str | None = None,
                          status: str | None = None) -> list:
@@ -390,9 +596,9 @@ class ThirdChair:
             return []
         u = user or self.user
         out = []
-        for scope in ("p_A", "p_B"):
-            for h in pool.list(scope):
-                if h.from_scope == f"p_{u}":
+        for peer in ("A", "B"):
+            for h in pool.list(peer):
+                if h.from_user == u:
                     out.append(h)
         out.sort(key=lambda h: h.created_at)
         return out
@@ -410,11 +616,11 @@ class ThirdChair:
         if pool is None:
             return False
         u = user or self.user
-        for scope in ("p_A", "p_B"):
-            for h in pool.list(scope):
-                if h.id != hint_id or h.from_scope != f"p_{u}":
+        for peer in ("A", "B"):
+            for h in pool.list(peer):
+                if h.id != hint_id or h.from_user != u:
                     continue
-                pool.delete(scope, hint_id)
+                pool.delete(peer, hint_id)
                 ch = getattr(self.storage, "hint_channel", None)
                 if ch is not None:
                     try:
@@ -679,8 +885,8 @@ class ThirdChair:
             if pool is None or ch is None:
                 return
             other = item.target or ("B" if item.user == "A" else "A")
-            h = Hint(text=item.text, to_scope=f"p_{other}",
-                     from_scope=f"p_{item.user}", note="人工放行")
+            h = Hint(text=item.text, to_user=other,
+                     from_user=item.user, note="人工放行")
             pool.add(h)
             try:
                 ch.send(h)
@@ -830,10 +1036,9 @@ class ThirdChair:
             关掉它 = AI 只能用共享层的记忆（双方都知道的事），
             私下说过的事它翻不出来。
         """
-        u = user or self.user
         if not getattr(self, "cloud_private", False):
             return frozenset()
-        return frozenset({f"p_{u}"})
+        return frozenset({PRIVATE})
 
     def set_cloud_private(self, enabled: bool) -> bool:
         """开关「AI 能不能用你私下说过的事」。返回设置后的状态。
@@ -904,6 +1109,7 @@ class ThirdChair:
              mode: str | None = None,
              history: list[dict] | None = None,
              session_id: str | None = None,
+             image_ids: list[str] | None = None,
              on_event=None,
              should_stop=None) -> ChatReply:
         """一次陪伴对话。
@@ -911,6 +1117,10 @@ class ThirdChair:
         这一轮里模型会自己决定要不要查记忆（工具调用）、
         判断用户状态、决定什么值得记——一次模型调用完成，
         不是三次。所以实测延迟是 3–15 秒而不是 40–60 秒。
+
+        image_ids：这一轮用户发来的图片（先 upload_image 存好，再把 id 传进来）。
+            支持视觉的模型（实测 deepseek-flash 支持）会真的看见图；
+            不支持的模型只会看到「她发过一张图」的记忆条目。
         """
         # 称呼是给路由看的，不是给模型看的——
         # 模型不该看到「@第三把椅子」这几个字。
@@ -921,10 +1131,14 @@ class ThirdChair:
         t0 = time.perf_counter()
         # 会话 id 决定这一轮进哪个话题段（跨会话也接得上）。
         sid = session_id if session_id is not None else self.current_session()
+        # 图：这一轮发来的图片，放进消息里让模型看见。
+        parts = self._image_parts(image_ids, user)
+        if parts:
+            ctx = replace(ctx, image_parts=tuple(parts))
         try:
             reply = self.orchestrator.handle(body, ctx, history=history,
                                              session_id=sid,
-                                             on_event=on_event,
+                                             on_event=self._with_progress(on_event),
                                              should_stop=should_stop)
         except Exception as e:
             # 技术故障要**结构化**返回，不能把异常直接抛给宿主。
@@ -944,6 +1158,11 @@ class ThirdChair:
                 error_detail="这一轮出了点问题",
                 elapsed_ms=(time.perf_counter() - t0) * 1000,
             )
+        finally:
+            # 这一轮做完了：告诉宿主「收工了」，并把「正在做什么」清掉。
+            # 流水保留——宿主可能还想回看这一轮做过哪些步骤。
+            emit_progress(on_event, "done")
+            self.progress_tracker.finish()
         elapsed = (time.perf_counter() - t0) * 1000
         mood = reply.mood
         pending = [
@@ -1244,8 +1463,16 @@ class ThirdChair:
                           content_hash=entry.content_hash, scope=entry.scope,
                           owner=getattr(entry, "owner", None))
 
-    def _write(self, scope: str, text: str, fact_type: str) -> MemoryItem:
-        entry = self.storage.append(scope, fact_type, text)
+    def _write(self, scope: str, text: str, fact_type: str,
+               *, user: str | None = None) -> MemoryItem:
+        """写一条记忆。
+
+        owner（这条是谁的）在这里补上：
+            私密层只有一个（private），scope 里没有身份信息，
+            「这条是谁的」只能由**当前身份**决定。
+        """
+        entry = self.storage.append(scope, fact_type, text,
+                                    owner=user or self.user)
         return self._to_item(entry)
 
 
@@ -1284,23 +1511,33 @@ class MemoryAPI:
         return self._chair._write(scope, text, fact_type)
 
     def write(self, scope: str, text: str, *,
-              fact_type: str = "事件") -> MemoryItem:
+              fact_type: str = "事件",
+              user: str | None = None) -> MemoryItem:
         """显式写进某一层。
 
         这是「宿主代码已经替用户做完了决定」的路径——
         比如宿主自己拿到了双方确认的结果。层在这里是显式给定的，
         不是模型建议的。
         """
-        if scope not in ("shared", "p_A", "p_B"):
-            raise ValueError(f"未知层: {scope!r}（可用：shared / p_A / p_B）")
-        return self._chair._write(scope, text, fact_type)
+        if scope not in ("shared", "private"):
+            raise ValueError(f"未知层: {scope!r}（可用：shared / private）")
+        return self._chair._write(scope, text, fact_type, user=user)
 
     def search(self, query: str, *, user: str | None = None,
                mode: str | None = None,
-               top_k: int | None = None) -> list[MemoryItem]:
-        """检索。只会返回当前形态允许读取的层。"""
+               top_k: int | None = None,
+               layers: tuple[str, ...] = ("L1",)) -> list[MemoryItem]:
+        """检索。只会返回当前形态允许读取的层。
+
+        layers 决定查哪一层记忆：
+            ("L1",)        事实——「我们之前说过什么」（默认）
+            ("L1", "L2")   事实 + 印象——「他是个什么样的人」
+            ("L3",)        情景原话——「上次那次我们聊了什么」
+        默认只查 L1：层该由**问法**决定，不是所有调用方都该拿到全部。
+        """
         ctx = self._chair.context(user=user, mode=mode)
-        return list(self._chair.storage.search(query, ctx, top_k=top_k))
+        return list(self._chair.storage.search(query, ctx, top_k=top_k,
+                                              layers=layers))
 
     def list(self, *, user: str | None = None,
              mode: str | None = None) -> list[MemoryItem]:
@@ -1308,7 +1545,10 @@ class MemoryAPI:
         ctx = self._chair.context(user=user, mode=mode)
         out: list[MemoryItem] = []
         for scope in sorted(ctx.allowed_scopes):
-            out.extend(self._chair.storage.list_scope_items(scope))
+            # 私密层只有一个 -> 隔离靠**行级归属**：
+            #     只列「这条是谁的」等于当前身份的条目。
+            owner = ctx.user if scope == PRIVATE else None
+            out.extend(self._chair.storage.list_scope_items(scope, owner=owner))
         return out
 
     def shared(self) -> list[MemoryItem]:
@@ -1338,7 +1578,8 @@ class MemoryAPI:
         ctx = self._chair.context(user=user, mode=mode)
         out: list[MemoryItem] = []
         for scope in sorted(ctx.allowed_scopes):
-            for it in self._chair.storage.list_scope_items(scope):
+            owner = ctx.user if scope == PRIVATE else None
+            for it in self._chair.storage.list_scope_items(scope, owner=owner):
                 if getattr(it, "confirmed", False):
                     out.append(it)
         out.sort(key=lambda i: (str(getattr(i, "created_at", "") or ""),
@@ -1377,10 +1618,9 @@ class MemoryAPI:
         if not storage.remove(scope, content_hash):
             return False
         kind = str(fact_type or getattr(old, "fact_type", "") or "事件")
-        try:
-            storage.append(scope, kind, body, confirmed=True)
-        except TypeError:
-            storage.append(scope, kind, body)
+        # owner 沿用原条目——改写不该把「这条是谁的」弄丢。
+        owner = getattr(old, "owner", None) or self._chair.user
+        storage.append(scope, kind, body, owner=owner, confirmed=True)
         return True
 
     # ---------- 前端要的三件事 ----------
@@ -1419,17 +1659,22 @@ class MemoryAPI:
         items = self.list(user=user, mode=mode)
         scopes = None
         if everything:
-            scopes = {"shared", "p_A", "p_B"}
+            scopes = {"shared", "private"}
         episodes = []
         try:
-            for s in (scopes or {f"p_{u}", "shared"}):
+            for s in (scopes or {"private", "shared"}):
                 episodes.extend(chair.storage.episodes.list_episodes(s))
         except Exception:
             episodes = []
         hints = []
         try:
             if chair.hints is not None:
-                hints = list(chair.hints.list(f"p_{u}"))
+                # 提示按**收件方**分目录（memories/hints/<收件方>/）。
+                # 与我有关的都在里面：要么是我发的，要么是发给我的。
+                for peer in ("A", "B"):
+                    for h in chair.hints.list(peer):
+                        if h.from_user == u or h.to_user == u:
+                            hints.append(h)
         except Exception:
             hints = []
         sessions = []
@@ -1458,7 +1703,7 @@ class MemoryAPI:
         chair = self._chair
         u = user or chair.user
         storage = chair.storage
-        targets = ["shared", "p_A", "p_B"] if everything else [f"p_{u}"]
+        targets = ["shared", "private"] if everything else ["private"]
         report = {"user": u, "everything": bool(everything), "scopes": []}
         for scope in targets:
             r = wipe_scope(storage.store, storage.index, scope,
@@ -1484,11 +1729,11 @@ class MemoryAPI:
     def forget(self, content_hash: str, scope: str | None = None) -> str | None:
         """按内容哈希删除一条记忆。
 
-        返回**被删掉的那一层**（shared / p_A / p_B）；没找到返回 None。
+        返回**被删掉的那一层**（shared / private）；没找到返回 None。
         返回层而不是布尔值，是因为宿主需要告诉用户「删的是哪一层」——
         私密层与共享层的意义完全不同。
         """
-        scopes = [scope] if scope else ["shared", "p_A", "p_B"]
+        scopes = [scope] if scope else ["shared", "private"]
         for s in scopes:
             if self._chair.storage.remove(s, content_hash):
                 return s

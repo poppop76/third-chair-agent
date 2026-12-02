@@ -3,27 +3,44 @@
 
 [app]
 mode = "chat"
-user = "A"
-
-[llm]
-base_url = "http://127.0.0.1:11434"
-model = "qwen2.5:3b"
-num_ctx = 8192
-temperature = 0.35
-timeout_s = 30
-keep_alive = "10m"
+# 本机用户是谁。
+#
+# 这**不是**「A 方 / B 方」——两个伴侣之间靠邀请码或二维码匹配绑定
+# （见 docs/relation-binding.md），绑定后各自拿到自己的成员标识。
+# 首次启动会自动生成并记在 state/relation.json，这里只是开发期占位。
+user = "u_dev"
 
 [llm_remote]
 enabled = true
 provider = "openai_compatible"
 base_url = "https://api.deepseek.com/v1"
-model = "deepseek-chat"             # DeepSeek 官方 API
+# deepseek-flash：**支持视觉**（实测 2026-12-02，思维链里会说「图片看起来是蓝色」）。
+# deepseek-chat / deepseek-v4-pro 都不支持（后者思维链里说「图片是 unsupported image」）。
+model = "deepseek-flash"            # DeepSeek 官方 API
+# 快模型：**这一轮没有图片时**用它（同一个端点、同一个 key）。
+# deepseek-flash 是推理模型，思维链占时间——
+# 实测首字延迟中位 5.4 秒，而 deepseek-chat 只要 1.4 秒。
+# 大部分轮次没有图，所以没图时走快的，有图时走能看图的。
+# 留空 = 一律用上面的主模型。
+fast_model = "deepseek-chat"
 api_key_env = "TC_DEEPSEEK_API_KEY" # 密钥来源（优先级：DPAPI 保管库 > 环境变量 > .env）
 keyring_service = "deepseek"        # 存在 tools/set_key.py 设进加密保管库
 timeout_s = 120                     # 长回复（多段独白）留足时间
+# deepseek-flash 是**推理模型**：思维链也占这个额度，
+# 所以不能给太小——不然回复还没开始就被截断了
+#（实测 max_tokens=30 时 content 是空的，reasoning_tokens 吃光了）。
 max_output_tokens = 2000
 zero_retention = false
 supports_json_schema = false        # 官方 response_format 只稳 json_object，走行式协议
+# 流式要不要向供应商索取 usage。
+#
+# DeepSeek 的上下文缓存是**自动**的（不需要请求参数），
+# 但「自动」不等于「一直命中」——缓存按提示词前缀算，
+# 改一句提示词就可能悄悄掉到 0，而且没有任何报错。
+# 所以必须看得见：显式要 usage，token 数与缓存命中才有账可查。
+# （OpenAI 兼容的流式默认**不返回** usage。）
+# 端点不认 stream_options 这个参数时置 false。
+include_stream_usage = true
 
 [embedder]
 kind = "onnx"            # onnx（bge-small-zh-v1.5，语义可用） | hash（零依赖、语义弱）
@@ -82,7 +99,6 @@ memories = "memories"
 state = "state"
 logs = "logs"
 
-[ui]
 # 终端像素动效（横扫的光带）。
 #
 # 关掉它不影响任何功能——只是不画了。

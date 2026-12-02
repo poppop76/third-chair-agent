@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import time
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -26,13 +26,48 @@ FORBIDDEN_ATTR_KEYS = {"text", "content", "reply", "statement", "payload", "raw"
 
 
 class SpanLog:
-    def __init__(self, dirpath: Path, enabled: bool = True) -> None:
+    """事件日志：按日切分，超期自动清理。
+
+    retention_days <= 0 表示**永不清理**（调试时用）。
+    """
+
+    def __init__(self, dirpath: Path, enabled: bool = True,
+                 retention_days: int = 14) -> None:
         self.dirpath = Path(dirpath)
         self.enabled = enabled
+        self.retention_days = int(retention_days)
         self.dirpath.mkdir(parents=True, exist_ok=True)
+        # 启动时清一次：日志目录是「每天都在长」的地方，
+        # 不主动清的话，永远停在这个体量上。
+        self.prune()
 
     def _path(self, now: datetime) -> Path:
         return self.dirpath / f"session-{now.strftime('%Y-%m-%d')}.jsonl"
+
+    def prune(self, now: datetime | None = None) -> list[str]:
+        """删掉超出保留期的日志文件，返回被删的文件名。
+
+        只删自己认识的命名法（``session-<日期>.jsonl``），
+        目录里别人的文件一律不动。
+        """
+        if self.retention_days <= 0:
+            return []
+        now = now or datetime.now(timezone.utc)
+        cutoff = (now - timedelta(days=self.retention_days)).date()
+        removed: list[str] = []
+        for f in self.dirpath.glob("session-*.jsonl"):
+            stamp = f.stem[len("session-"):]
+            try:
+                day = date.fromisoformat(stamp)
+            except ValueError:
+                continue          # 名字不对就当不是自己的文件
+            if day < cutoff:
+                try:
+                    f.unlink()
+                    removed.append(f.name)
+                except OSError:
+                    pass
+        return removed
 
     def write(self, span: Span, now: datetime | None = None) -> None:
         if not self.enabled:

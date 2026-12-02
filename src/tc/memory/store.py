@@ -91,7 +91,7 @@ class MemoryItem:
     # 条目在 MD 文件里的行号（1 起）。
     #
     # 为什么要有（v4.8）：印象层的证据要指向**原文的具体位置**
-    # （「facts/p_A/xxx.md#L12」），否则「可核对」就是空话——
+    # （「private/xxx.md#L12」），否则「可核对」就是空话——
     # 用户说「这条印象凭什么这么写」，得能直接翻到那一行。
     line_start: int = 0
 
@@ -166,10 +166,9 @@ class MemoryStore:
     # ---------- 读取 ----------
     def read_entries(self, path: Path) -> list[Entry]:
         scope = self._scope_of(path)
-        owner = None if scope == "shared" else scope[-1]
         entries: list[Entry] = []
         current_type = "事件"
-        created, updated = self._read_front_matter(path)
+        created, updated, owner = self._read_front_matter(path)
         rel = self._rel(path)
         for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if raw.startswith("---"):
@@ -197,19 +196,24 @@ class MemoryStore:
         return entries
 
     @staticmethod
-    def _read_front_matter(path: Path) -> tuple[str, str]:
-        """读 front-matter 里的 created / updated。
+    def _read_front_matter(path: Path) -> tuple[str, str, str | None]:
+        """读 front-matter 里的 created / updated / owner。
 
         没有 front-matter 的老文件返回空串——
         缺失要能缺失，不能编一个假的时间出来。
+
+        owner 为什么从文件里读、而不是从 scope 推导：
+            私密层只有**一个**（private），scope 字符串里已经没有身份信息了。
+            「这条是谁的」是**条目的属性**，所以它写在条目自己的文件里。
         """
         created = updated = ""
+        owner: str | None = None
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
         except OSError:
-            return "", ""
+            return "", "", None
         if not lines or lines[0].strip() != "---":
-            return "", ""
+            return "", "", None
         for raw in lines[1:]:
             if raw.strip() == "---":
                 break
@@ -217,7 +221,10 @@ class MemoryStore:
                 created = raw.split(":", 1)[1].strip()
             elif raw.startswith("updated:"):
                 updated = raw.split(":", 1)[1].strip()
-        return created, updated
+            elif raw.startswith("owner:"):
+                val = raw.split(":", 1)[1].strip()
+                owner = None if (not val or val == "null") else val
+        return created, updated, owner
 
     @staticmethod
     def _apply_meta(entry: Entry, blob: str) -> None:
@@ -249,32 +256,49 @@ class MemoryStore:
         if d.get("confirmed") is True:
             entry.confirmed = True
 
-    def list_scope_entries(self, scope: str) -> list[Entry]:
+    def list_scope_entries(self, scope: str,
+                           *, owner: str | None = None) -> list[Entry]:
         """读出某一层的全部条目。
 
         这是给「可插拔存储」留的口子：引擎层只认这一个方法，
         不再直接摸 files() + read_entries()（那把文件系统结构漏进了引擎）。
+
+        owner：只返回「这条是谁的」匹配的条目。
+            私密层只有一个，隔离靠的是**行级归属**——
+            空的 owner（老文件）一律放行，
+            宁可多给，也不因为缺字段就把记忆整个丢掉。
         """
         out: list[Entry] = []
         for f in self.files(scope):
-            out.extend(self.read_entries(f))
+            entries = self.read_entries(f)
+            if owner:
+                entries = [e for e in entries
+                           if not e.owner or e.owner == owner]
+            out.extend(entries)
         return out
 
-    def list_scope_items(self, scope: str) -> list[MemoryItem]:
+    def list_scope_items(self, scope: str,
+                         *, owner: str | None = None) -> list[MemoryItem]:
         """某一层的条目视图（带来源文件与稳定 key）。
 
         key 的格式是 "<相对路径>#<内容哈希>"：
         去重用：同一条记忆不会反复出现。
+
+        owner：只返回「这条是谁的」匹配的条目。
+            私密层只有一个，隔离靠**行级归属**——
+            空的 owner（老文件）一律放行。
         """
         out: list[MemoryItem] = []
         for f in self.files(scope):
             rel = f.relative_to(self.root).as_posix()
             for e in self.read_entries(f):
+                if owner and e.owner and e.owner != owner:
+                    continue
                 out.append(MemoryItem(
                     text=e.text, fact_type=e.fact_type,
                     content_hash=e.content_hash, scope=scope, file=rel,
                     key=f"{rel}#{e.content_hash}",
-                    owner=None if scope == "shared" else scope[-1],
+                    owner=e.owner,
                     mentions=e.mentions,
                     mentioned_at=list(e.mentioned_at),
                     created_at=e.created_at,
@@ -294,7 +318,7 @@ class MemoryStore:
 
     # ---------- 写入 ----------
     def append(self, scope: str, fact_type: str, text: str,
-               *, now: datetime | None = None,
+               *, owner: str | None = None, now: datetime | None = None,
                confirmed_by_both: bool = False,
                confirmed: bool = False,
                topic: list[str] | None = None) -> Entry:
@@ -317,7 +341,11 @@ class MemoryStore:
         now = now or datetime.now(timezone.utc)
         self.ensure_scope(scope)
         h = content_hash(text)
-        owner = None if scope == "shared" else scope[-1]
+        # owner 是**条目的属性**：私密层只有一个，
+        # 「这条是谁的」只能由调用方告诉存储层。
+        if scope != "shared" and not owner:
+            raise ValueError(
+                f"写入私密层必须给出 owner（这条是谁的）：scope={scope!r}")
         with FileLock(self.lock_path(scope)):
             found = self._find_by_hash(scope, h)
             if found is not None:
@@ -513,9 +541,16 @@ class MemoryStore:
             return Path(path).name
 
     def _scope_of(self, path: Path) -> str:
-        name = path.parent.name
-        if name == "shared":
+        """从目录反推 scope。
+
+        目录布局：``shared/`` 与 ``private/``——只有这两个层。
+        """
+        try:
+            parts = Path(path).relative_to(self.root).parts
+        except ValueError:
+            parts = ()
+        if parts and parts[0] == "shared":
             return "shared"
-        if name in ("p_A", "p_B"):
-            return name
+        if parts and parts[0] == "private":
+            return "private"
         raise ValueError(f"无法从目录推断 scope: {path}")

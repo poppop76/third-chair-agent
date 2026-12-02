@@ -138,7 +138,7 @@ class Trip:
     """
 
     id: str = ""
-    user: str = "A"
+    user: str = ""
     date: str = ""            # YYYY-MM-DD
     start: str = ""           # ISO
     end: str = ""
@@ -162,7 +162,7 @@ class Trip:
     def from_json(d: dict) -> "Trip":
         return Trip(
             id=str(d.get("id", "")),
-            user=str(d.get("user", "A")),
+            user=str(d.get("user", "")),
             date=str(d.get("date", "")),
             start=str(d.get("start", "")),
             end=str(d.get("end", "")),
@@ -197,7 +197,7 @@ class Stay:
     """
 
     id: str = ""
-    user: str = "A"
+    user: str = ""
     date: str = ""
     place: str = ""        # 语义锚点（**共享层不带**）
     start: str = ""
@@ -211,7 +211,7 @@ class Stay:
     def from_json(d: dict) -> "Stay":
         return Stay(
             id=str(d.get("id", "")),
-            user=str(d.get("user", "A")),
+            user=str(d.get("user", "")),
             date=str(d.get("date", "")),
             place=str(d.get("place", "")),
             start=str(d.get("start", "")),
@@ -224,7 +224,7 @@ class Stay:
 class Daily:
     """一天的聚合。"""
 
-    user: str = "A"
+    user: str = ""
     date: str = ""
     driving_km: float = 0.0
     trips: int = 0             # 行程**段**数（home->work 算一段）
@@ -242,7 +242,7 @@ class Daily:
     @staticmethod
     def from_json(d: dict) -> "Daily":
         return Daily(
-            user=str(d.get("user", "A")),
+            user=str(d.get("user", "")),
             date=str(d.get("date", "")),
             driving_km=float(d.get("driving_km", 0.0) or 0.0),
             trips=int(d.get("trips", 0) or 0),
@@ -314,8 +314,8 @@ class ObservationStore:
     """设备观察的存储（按人分目录，按月一个文件）。
 
     布局：
-        memories/observations/p_A/2026-11.json
-        memories/observations/p_B/2026-11.json
+        memories/observations/private/A/2026-11.json
+        memories/observations/private/B/2026-11.json
 
     **没有 shared。**
     行程永远不共享——要共享走的是别的机制（用户显式发起），
@@ -338,7 +338,8 @@ class ObservationStore:
     # ---------- 存取 ----------
     def _scope_dir(self, user: str) -> Path:
         assert self.root is not None
-        return self.root / f"p_{user}"
+        # 私密层只有一个：private/<owner>。
+        return self.root / "private" / user
 
     def _shared_dir(self) -> Path:
         assert self.root is not None

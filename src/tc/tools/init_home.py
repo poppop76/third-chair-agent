@@ -71,9 +71,12 @@ logs = "logs"
 
 def init_home(root: Path, *, write_config: bool = True) -> dict:
     made = []
-    for d in ("memories/shared", "memories/p_A", "memories/p_B", "memories/.locks",
-              "memories/.mediation", "memories/index", "state/users", "logs",
-              "pools", "prompts", "bench"):
+    # 私密层只有一个：private/（本机用户自己的私密内容）。
+    # 「这条是谁的」记在条目自己的 front matter 里（owner），
+    # 不靠目录层级——分 owner 会让人误以为机器上有对方的东西。
+    for d in ("memories/shared", "memories/private",
+              "memories/.locks", "memories/.mediation", "memories/index",
+              "state/users", "logs", "pools", "prompts", "bench"):
         p = root / d
         if not p.exists():
             p.mkdir(parents=True, exist_ok=True)

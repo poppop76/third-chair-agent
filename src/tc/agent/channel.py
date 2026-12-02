@@ -175,6 +175,24 @@ class Channel:
         return self._submit_by_text(target, messages, schema, purpose,
                                     temperature, max_tokens, ctx)
 
+    def _record_usage(self, res, purpose: str, target) -> None:
+        """把这次调用的用量记到 client 的账本上。
+
+        为什么 Channel 要自己记：结构化调用走的是 **target 直连**
+        （不经过 client.chat），而它占了每轮调用的一大半——
+        情绪判定、记忆提取、审稿各一次。
+        不在这里记的话，宿主看到的 token 与缓存命中率
+        只有主回复那一路，账单会差好几倍。
+        """
+        rec = getattr(self.client, "record_usage", None)
+        if rec is None:
+            return
+        try:
+            rec(res, purpose, target)
+        except Exception:
+            # 观测不许把主流程带崩。
+            pass
+
     # ---------- 路径一：function calling ----------
     def _submit_by_tool(self, target, messages, schema, purpose, temperature,
                         max_tokens, ctx) -> ChannelResult:
@@ -199,6 +217,7 @@ class Channel:
         except Exception as e:
             return ChannelResult(ok=False, reason=f"工具调用失败: {e}")
 
+        self._record_usage(res, purpose, target)
         usage = res.get("usage") or {}
         calls = res.get("tool_calls") or []
         if not calls:
@@ -262,6 +281,7 @@ class Channel:
         except Exception as e:
             return ChannelResult(ok=False, reason=f"调用失败: {e}")
 
+        self._record_usage(res, purpose, target)
         content = res.get("content", "") or ""
         usage = res.get("usage") or {}
         # 有些供应商把解析结果放在 res["parsed"] 里（Client 已经解析过）

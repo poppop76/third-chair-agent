@@ -37,6 +37,7 @@ from typing import Any, Callable
 
 from ..core.protocol import Context
 from ..llm.protocol import strip_think
+from ..progress import describe_tool, emit_progress
 from .channel import Channel, ToolSchema, as_tool
 from .guard import (
     Defect,
@@ -286,13 +287,33 @@ class AgentLoop:
             返回 True 就中止这一轮（用户又发话了 / Ctrl-C）。
             每个回合开始前、以及流式吐字的每个增量上都会查——
             所以中止是**即时**的，不会等这一轮跑完。
+
+        这个函数长，是因为**它必须同时处理的事本来就多**：
+        流式增量 / 工具调用 / 提交与修复回合 / 超时熔断 /
+        用户中止 / 出口闸门 / 截断重试。
+        每一件都要在**同一个回合状态**里做决定
+        （提交了吗？还能修几次？还剩几轮？工具额度还剩多少？），
+        所以它是一条流程，不是一堆可以并列的分支。
+
+        为什么不再往下拆：
+        把它切成「回合准备 / 调用 / 提交 / 工具」四段，
+        每段都要带走并交回同一批跨回合状态
+        （repairs、pending_defect、calls_made、got_material…）。
+        拆完之后代码行数没少，只是把状态从局部变量
+        换成了参数和返回值——**更难读**，也更容易出错。
+
+        真正该拆的地方已经拆了：
+        出口判据在 agent/guard.py（inspect 与四个 _check_*），
+        工具实现在 agent/tools.py（四个工厂），
+        供应商调用在 llm/providers/base.py。
+        这一层只留「怎么把一轮跑完」。
         """
         budget = budget or LoopBudget()
         t0 = time.perf_counter()
         target = target or self.client.target_for(purpose, ctx)
         schema = submit_schema or {}
-        # 性格的句数上限是**这一轮的硬参数**，不再靠 schema 文本猜。
-        # 默认性格 6 句；COLD 1 句；GENTLE/ENERGETIC 3 句。
+        # 性格的句数上限是**这一轮的参数**，不再靠 schema 文本猜。
+        # 默认性格 3 句；COLD 1 句；GENTLE/ENERGETIC 3 句。
         # 不传则仍从 schema 的「最多 N 句」读，保持旧调用兼容。
         sent_cap = (max_sent if max_sent is not None
                     else max_sentences(schema))
@@ -452,6 +473,7 @@ class AgentLoop:
                 _emit_event(on_event, {"kind": "reset"})
                 if repairs < max_repairs:
                     repairs += 1
+                    emit_progress(on_event, "repair")
                     pending_defect = aborted.reason
                     msgs.append({"role": "assistant",
                                  "content": streamer.content if streamer else ""})
@@ -493,7 +515,8 @@ class AgentLoop:
             if submit_data is not None:
                 verdict = self._gate(submit_data, schema, text_field,
                                       verifier, instructions, user_text,
-                                      status_texts, max_sent=sent_cap)
+                                      status_texts, max_sent=sent_cap,
+                                      on_event=on_event)
                 if verdict.ok:
                     result.data = submit_data
                     result.content = content
@@ -508,6 +531,7 @@ class AgentLoop:
                     # 用户不能先看一遍不合格的，再看一遍合格的。
                     _emit_event(on_event, {"kind": "reset"})
                     repairs += 1
+                    emit_progress(on_event, "repair")
                     pending_defect = verdict.summary
                     msgs.append({
                         "role": "assistant",
@@ -588,7 +612,7 @@ class AgentLoop:
                     data = {text_field: prose}
                     verdict = self._gate(data, schema, text_field,
                                           verifier, instructions, user_text,
-                                          status_texts)
+                                          status_texts, on_event=on_event)
                     if not verdict.ok:
                         if repairs < max_repairs:
                             repairs += 1
@@ -665,14 +689,24 @@ class AgentLoop:
                         on_event({"kind": "tool", "name": tool_name})
                     except Exception:
                         pass
+                # 进度给人话版本：宿主显示的是「查看 TA 的位置…」，
+                # 不是「read_partner_sharing」。
+                emit_progress(on_event, f"tool:{tool_name}",
+                              describe_tool(tool_name))
                 tool_name = tc.get("name", "")
                 args = _parse_args(tc.get("arguments")) or {}
                 if _same_search(searched.get(tool_name, []), args):
                     # 同一件事已经查过了：不跑工具，也不占工具调用预算。
                     # 把话说清楚，让模型去回答用户，而不是继续换词重查。
+                    # 注意话术：这里**不能**教模型说「我这边没有记录」。
+                    # 那是系统口吻，guard 的 system_voice 判据会把它当硬伤拦下，
+                    # 于是变成「查空 -> 让它这么说 -> 被拦 -> 重写 -> 还是这么说
+                    # -> 降级」的连环失败。指引要和提示词一致：
+                    # 说「我记不清了」，或者只接她现在说的事。
                     output = ("（刚才已经用同样的查法查过了，没有新结果。"
                               "别再换个说法重查了——"
-                              "直接按「这边没有记录」回答用户。）")
+                              "就说「我记不清了」，或者只接她现在说的这件事；"
+                              "**不要**说「我这边没有记录」这类系统口吻。）")
                     result.skipped_tool_calls.append({
                         "name": tool_name,
                         "arguments": tc.get("arguments", ""),
@@ -682,6 +716,8 @@ class AgentLoop:
                     output = self._run_tool(tc, tools, ctx, budget)
                 # 状态回执单独收起来：它是系统内部的话，
                 # 不该被模型原样转述给用户（见 guard 的 status_quote 判据）。
+                emit_progress(on_event, f"tool:{tool_name}",
+                              describe_tool(tool_name), done=True)
                 output, status = _split_status(output)
                 if status:
                     status_texts.append(status)
@@ -747,7 +783,7 @@ class AgentLoop:
     def _gate(self, data: dict, schema: dict, text_field: str | None,
               verifier, instructions: str = "", user_text: str = "",
               status_texts: list[str] | None = None,
-              max_sent: int | None = None) -> Verdict:
+              max_sent: int | None = None, on_event=None) -> Verdict:
         """给一次提交把关。
 
         三道：
@@ -780,6 +816,9 @@ class AgentLoop:
         fatal = [x for x in defects if x.fatal]
         verdict = Verdict(ok=not fatal, text=reply, defects=defects)
         if verdict.needs_review and verifier is not None:
+            # 形态可疑才复核——这一下是**多出来的一次往返**，
+            # 值得让用户知道「它正在检查一下这段话」。
+            emit_progress(on_event, "review")
             try:
                 fv = verifier(reply, user_message=user_text)
             except TypeError:

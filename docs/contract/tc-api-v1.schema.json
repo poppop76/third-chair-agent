@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://third-chair.local/contract/tc-api-v1.schema.json",
   "title": "第三把椅子 · 跨语言宿主契约 v1",
-  "description": "sidecar + 本地 HTTP 形态下的接口契约。两边都消费这一份：Python 侧实现，Java/Kotlin 侧调用。\n\n五条硬规矩：\n1. 只用能跨语言序列化的类型——请求与响应都是 JSON，不出现 dataclass / 异常 / Path。\n2. 可见性用字符串枚举：层 = shared | p_A | p_B；级别 = private | shared。\n3. 错误分类用固定枚举，宿主照着分支显示即可。\n4. 每轮一个 trace_id，两边日志靠它对上。\n5. 版本握手：宿主先问 /v1/health，契约版本对不上就拒绝启动。",
+  "description": "sidecar + 本地 HTTP 形态下的接口契约。两边都消费这一份：Python 侧实现，Java/Kotlin 侧调用。\n\n五条硬规矩：\n1. 只用能跨语言序列化的类型——请求与响应都是 JSON，不出现 dataclass / 异常 / Path。\n2. 可见性用字符串枚举：层 = shared | private；级别 = private | shared。\n3. 错误分类用固定枚举，宿主照着分支显示即可。\n4. 每轮一个 trace_id，两边日志靠它对上。\n5. 版本握手：宿主先问 /v1/health，契约版本对不上就拒绝启动。",
   "type": "object",
   "$defs": {
     "ContractVersion": {
@@ -14,10 +14,9 @@
       "type": "string",
       "enum": [
         "shared",
-        "p_A",
-        "p_B"
+        "private"
       ],
-      "description": "记忆层。shared 双方可见，p_A / p_B 各自私密。宿主不允许自由指定可见性——可见性由 AI 侧裁决。"
+      "description": "记忆层。shared 双方可见；private 是**本机用户自己的**私密层——私密层只有一个，不按人分（两个人之间靠邀请码或二维码匹配绑定，见 docs/relation-binding.md）。宿主不允许自由指定可见性——可见性由 AI 侧裁决。"
     },
     "VisibilityLevel": {
       "type": "string",

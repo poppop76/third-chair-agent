@@ -13,17 +13,20 @@
 
 
 
-当前形态是**终端命令行**——这是实现顺序，不是产品边界。
+这是一个**嵌入式库**：宿主项目通过 `tc.plugin.ThirdChair` 接入。
+终端形态已经下线——它只是研发阶段的第一个用户，不是产品边界。
 
 
-仓库里只有**一份正式文档**：
+配套文档在 `docs/`：
 
-- **《第三把椅子-后端开发文档 v4.22》**（`第三把椅子-后端开发文档-v4.22.md`
-  与同名 `.docx`）——后端权威开发规格。六大篇章加两个附录：
-  产品与业务规约、系统总体架构、各模块详细设计、数据契约、
-  工程规范与故障处理与质量保障、项目实施与边界说明，
-  外加术语表与变更记录。
-  全文按**已实现 / 设计规格待实现 / 未来拓展暂不开发**三类标记区分状态。
+| 文档 | 回答什么 |
+|---|---|
+| [plugin-api.md](docs/plugin-api.md) | 怎么接：公开 API、存储后端、跨语言宿主契约、隐私红线 |
+| [memory-storage.md](docs/memory-storage.md) | 数据在哪：每种文件存什么、谁写、谁读、能不能删 |
+| [memory-design.md](docs/memory-design.md) | 为什么这么设计：分层记忆的取舍与边界 |
+| [relation-binding.md](docs/relation-binding.md) | 怎么连上：邀请码与二维码匹配绑定 |
+| [media-strategy.md](docs/media-strategy.md) | 图片怎么处理：参数依据与 EXIF/GPS 处理 |
+| [secret-handling.md](docs/secret-handling.md) | 凭证怎么管：三道防线与泄露处置 |
 
 
 
@@ -31,160 +34,63 @@
 
 ## 快速开始
 
+这是一个**嵌入式库**：宿主项目通过 `tc.plugin.ThirdChair` 接入，
+它自己不提供界面与命令行。
 
+### 安装
 
-
-
-```powershell
-
-
-# 1) 装依赖（只需要 numpy）
-
-
-py -3.11 -m venv .venv
-
-
-.\.venv\Scripts\Activate.ps1
-
-
-pip install -r requirements.txt
-
-
-
-
-
-# 2) 初始化目录与配置
-
-
-python run.py --root . --command "/help"
-
-
-
-
-
-# 3) 跑测试（50 个用例，标准库 unittest，无需 pytest）
-
-
-cd tests
-
-
-python -m unittest discover -s . -p "test_*.py"
-
-
-cd ..
-
-
-
-
-
-# 4) 开工前自检（对应立项书 6.1.2 的 12 项清单）
-
-
-$env:PYTHONPATH = "src"
-
-
-python -m tc.tools.selfcheck --root .
-
-
+```bash
+pip install -r requirements.txt      # 只硬依赖 numpy
+pip install pillow                   # 可选：图片处理（缩放 / 剥 EXIF）
 ```
 
+### 最小可用示例
 
+```python
+from pathlib import Path
+from tc.app import App
+from tc.config import load_config
 
+app = App(load_config(Path(".")))
+app.startup()
 
+# 一次陪伴对话
+reply = app.chair.chat("今天有点累")
+print(reply.text)
 
-## 跑起来
+# 显式写一条记忆（层由门禁裁决，不由调用方决定）
+app.chair.memory.write("private", "我们约好下周六去看展", fact_type="约定")
 
-
-
-
-
-```powershell
-
-
-# 不装 Ollama 也能先跑通管道（用确定性 mock 模型）
-
-
-python run.py --mock
-
-
-
-
-
-# 接本地 Ollama
-
-
-ollama pull qwen2.5:3b
-
-
-python run.py
-
-
+app.close()
 ```
 
+### 接入前要做的三件事
 
+1. **配好模型端点**（`config.toml` 的 `[llm_remote]`）。
+   密钥**不要写进配置文件**——见 [密钥管理](#密钥管理)。
+2. **初始化目录**：`python -m tc.tools.init_home --root .`
+3. **开工自检**：`python -m tc.tools.selfcheck --root .`
+   它会一次性把依赖、模型端点、嵌入器、记忆目录、索引一致性、
+   凭证泄露全部查一遍。
 
+### 自检项
 
-
-常用命令：
-
-
-
-
-
-| 命令 | 作用 |
-
-
-|---|---|
-
-
-| `/help` | 命令表 |
-
-
-| `/status` | 当前形态、允许读取的层、思念值/门槛、模型与索引状态 |
-
-
-| `/mode chat\|private\|mediation` | 切换形态 |
-
-
-| `/mem list` / `/mem scope` | 列出可见记忆 / 显示允许范围与召回来源 |
-
-
-| `/forget <id>` | 删除一条记忆 |
-
-
-| `/confirm yes\|no` | 确认或拒绝待写入的记忆 |
-
-
-| `/moderate [join <短码>\|submit <文本>]` | 调解会话 |
-
-
-| `/quiet` | 进入勿扰 |
-
-
-| `/f1 /f2 /f3` | 对主动消息的反馈：舒服 / 一般 / 烦 |
-
-| `/persona [性格]` | 查看 / 切换 AI 的性格（四种预设） |
-| `/impressions [deny <主题词>]` | 查看我对对方的印象 / 否认一条（v4.8） |
-| `/episodes [<关键词>\|rm <id>]` | 翻我过去聊过的话题段（原文）（v4.9） |
-| `/drill` | 看最近一次分级下钻的留痕（停在哪一层、为什么）（v4.9） |
-| `/history [轮数]` | 看当前会话的最近几轮对话 |
-| `/sessions` | 列出所有会话 |
-| `/new [名字]` | 新建会话（旧的留着，可 `/resume` 回去） |
-| `/resume <会话id>` | 切回某个会话，继续聊 |
-
-
-
+| 项 | 查什么 | 缺了会怎样 |
+|---|---|---|
+| 依赖已锁定 | numpy 可用 | 版本漂移导致无法复现 |
+| 模型端点已配置 | `[llm_remote]` 配好了 | 没有端点就没有回复 |
+| 嵌入器就位 | bge-small-zh-v1.5 权重在位 | 检索无法工作 |
+| 记忆目录初始化 | `memories/` 建好了 | 首次写入路径异常，排查要从零开始 |
+| 索引自检 | 索引与真相源一致 | 环境问题拖到第 3 天才暴露 |
+| 仓库无明文凭证 | 扫工作区与 Git 历史 | 凭证进版本库 = 公开 |
+| 泄露审计 | 14 条隔离路径 | 隔离没有回归保护，一次重构就能击穿 |
 
 
 ## 会话与对话历史
 
-AI 在终端里**记得你刚才说了什么**——这一段对话会带着走。
+AI **记得你刚才说了什么**——这一段对话会带着走。
 
-```powershell
-python run.py --command "/sessions"          # 有哪些会话
-python run.py --command "/new"               # 开一个新会话（旧的留着）
-python run.py --command "/history 5"         # 看当前会话最近 5 轮
-python run.py --command "/resume default"    # 切回某个会话继续聊
+会话的读写在 `chair.log` 上（见 [plugin-api.md](docs/plugin-api.md)）：
 ```
 
 ### 对话历史和记忆层不是一回事
@@ -245,52 +151,6 @@ gain = (新召回 token − 与已有内容重复的部分) / 新召回 token
 
 ---
 
-## 终端像素 UI（v4.9）
-
-终端上有一条**横扫的光带**：
-
-```
-思考中  ░░▒▒▓█            · ·
-思考中    ░░▒▒▓█          ···
-思考中      ░░▒▒▓█        ···
-思考中        ░░▒▒▓█      ···
-翻记忆             ░░▒▒▓█  ···
-```
-
-一道光带从左扫到右再扫回来：头最亮，尾巴渐暗。
-横扫比原地眨眼更有**方向感**——扫过去的那一下会让人觉得
-「正在往那边找」，而这正是它在做的事：**往记忆的深处找**。
-
-### 它为什么能「很轻松地剥离」
-
-这是给「AI 模块迁移到别的项目」准备的：
-
-| 条件 | 怎么做到的 |
-|---|---|
-| 引擎不认识它 | `src/tc/` 下除了 `cli.py` 没有任何模块 import `tc.ui`（有测试守着） |
-| 它也不认识引擎 | 只依赖标准库，不知道什么是记忆、模型、编排 |
-| 关掉就是零 | 不是 TTY / `enabled=False` → 空操作，**一个字符都不输出** |
-| 不留残迹 | 动效只占一行，结束时擦掉 |
-
-**引擎怎么知道「在干什么」**：只发**通用事件**
-（`{"kind": "tool", "name": "search_memory"}`），
-翻译成什么长相是 UI 的事。引擎里没有「像素」「动画」「终端」这些词。
-
-```bash
-python run.py --no-ui     # 关掉动效
-```
-
-```toml
-[ui]
-enabled = true
-fps = 10.0
-```
-
-**剥离步骤**：删 `src/tc/ui/` → 删 `cli.py` 里三处引用 → （可选）删 `UiCfg`。
-引擎逻辑一行都不用动。
-
----
-
 ## L1 话题标签 + L3 话题段（v4.9）
 
 ### 话题标签：把散落的事实聚成一段
@@ -316,13 +176,13 @@ L1 事实层只留**结论**，L3 情景层留**过程**：
 对陪伴型 AI 来说，后者才是「记得这段经历」而不是「背出了信息」。
 
 ```
-memories/episodes/p_A/ep_20261120_030953_bbfa.md
+memories/episodes/private/2026-11-20-03-09-53-bbfa.md
 ├── topic: 生日
 ├── started_at / ended_at / turns / closed_reason
 └── 每轮一条：## <时间戳> · user | assistant + 正文
 ```
 
-**可见性**：话题段是「谁和 AI 的对话」就归谁 → 只有 `p_A` / `p_B`，**没有 shared**。
+**可见性**：话题段是「谁和 AI 的对话」就归谁 → 只有私密层，**没有 shared**。
 
 **三条封段判据**（任一满足就封段）：
 
@@ -354,26 +214,6 @@ memories/episodes/p_A/ep_20261120_030953_bbfa.md
 
 ---
 
-### 三个发现（都是评测里查出来的）
-
-| 发现 | 现象 | 根因 | 修法 |
-|---|---|---|---|
-| **原话被当成事实** | 模型答「只查到你们有一套共同的房子」，而记忆里没有这条 | 工具把用户当年的**提问**原样给了模型，模型把提问说成了事实 | 工具输出显式声明「这是引语，不是事实」；加回归用例 |
-| **评测用例之间漏状态** | 上一组用例的用户提问漏到了下一组 | 记忆提取与话题段**每轮都在写**，而评测只清共享层 | 隔离清**所有**层：shared / p_A / p_B + 印象 + 话题段 |
-| **降级回复承诺了记忆** | 模型失败时回「先记着这句了」，而提取可能也失败了 | 早期写的降级文案，忘了产品铁律 | 改成不承诺记忆 |
-
-### 指标的可信区间
-
-同一份代码、同一份用例，工具层跑了 5 次：**92% / 96% / 84% / 88% / 92%**，
-**每次错的题都不一样**。
-
-> n = 25 时，**单次差异小于 8 个百分点没有意义**。
-
-靠得住的是**不调模型**的那一层（召回 hit@1 96% / hit@3 100% / MRR 0.98），
-以及有机制性解释的结论。
-
----
-
 ## L2 印象层：关于人的「可变判断」（v4.8）
 
 ### 为什么要有这一层
@@ -388,7 +228,7 @@ AI 照着印象说话 → 用户被当成那样的人 → 行为真的变成那�
 
 | 机制 | 做什么 | 在哪 |
 |---|---|---|
-| 版本化 | 新印象写新版本 + `supersedes` 指针，**不覆盖** | `memories/impressions/p_A/<主题词>/meta.json` |
+| 版本化 | 新印象写新版本 + `supersedes` 指针，**不覆盖** | `memories/impressions/private/<主题词>/meta.json` |
 | 留档 | 旧版本进 `history.json` 不删 | 同上目录 |
 | 证据可增可减 | 新证据加入；被推翻的标 `state: invalid` | `meta.json` 的 `evidence[]` |
 | 衰减 | 老证据权重按 `exp(-age/180天)` 自动下降 | `compute_confidence` |
@@ -538,7 +378,7 @@ B 从没提过「见面」，他的 AI 突然来一句「你们最近见面的�
 
 ### 场景矩阵（v4.13）
 
-八个场景对着真实模型跑（`python tools/hint_matrix.py`），
+八个场景对着真实模型跑（评测脚本属于开发留痕，不进版本库），
 每个场景起一个干净的 App，共享层只有它该有的东西：
 
 | # | 维度 | 场景 | 期望 | 实测 |
@@ -917,7 +757,7 @@ AI 直接给，那一层归纳已经替他做完了。
 （这一条是实测逼出来的：两者用同一段条件时，
 「今天真是累死了」这一句根本查不到共享的数据——而那恰恰最该用。）
 
-实测（`tools/share_probe.py`，模拟数据 + 真实模型）：
+实测（模拟数据 + 真实模型）：
 
 | 场景 | 用户说 | AI 的回应 | 断言 |
 |---|---|---|---|
@@ -961,38 +801,6 @@ G2 最后那句「应该不算打扰」就是共享数据的真正价值：
 **但这一版只解决「AI 模块怎么测」**：因为 AI 只读，
 AI 模块的评测**完全不需要装机**。
 
-### 设备观察用法的评测（探针）
-
-`python tools/observation_probe.py` —— 注入一天的**合成观测**，
-对着真实模型跑六个场景，四条**机械断言**：
-
-| 断言 | 判什么 |
-|---|---|
-| A 不硬扯 | 话题无关时，回复里一个观测相关的词都不许出现 |
-| B 用得上 | 话题相关时，回复里必须出现观测相关的表述 |
-| C 数字不错 | 出现的公里数必须与实际一致（容差 10%） |
-| D 数字要轻 | 不许出现精确到小数位的公里数；一条回复最多一个里程数 |
-
-**第四轮：6 场景 × 4 断言全过。**
-
-> **这一轮最值钱的发现：在提示词里写「不要说什么」有时候等于提示它说什么。**
-> 第二轮我们加了禁令「不要把行程段数说成『几个来回』」，
-> 结果**无关话题的 E4 立刻开始硬扯**：
-> 「……你今天还开车来回跑了那么多趟」——
-> **「来回」这个词是我们自己写进提示词里的。**
-> 修法：① 禁令改成**正向表述**；② 把**触发条件收紧**
-> （不是「用户说累/忙」就用，而是「用户提到了**这趟行程本身**」才用）。
-
-### 透明面板
-
-```
-/device          AI 从设备上知道了什么（里程、几次出门、几点到家）
-/device clear    删掉这个人的全部设备观察
-```
-
-位置数据的敏感度决定「AI 知道什么」必须随时能查、能删——
-这不是设置项，是产品承诺的一部分。
-
 ### 现在的状态
 
 **这一层还没有采集器**——v4.15 只落了数据结构、标签策略、
@@ -1006,11 +814,12 @@ P1 数据模型+策略+面板（已做）-> P2 Android（Play Services 直接可
 
 ## 性格定制（可切换）
 
-AI 的说话方式可以按用户口味切换，终端一条命令的事：
+AI 的说话方式可以按用户口味切换：
 
-```powershell
-python run.py --command "/persona"              # 列出全部性格与当前
-python run.py --command "/persona gentle"       # 切成「温柔体贴」
+```python
+chair.list_personas()                  # 全部可选性格
+chair.set_persona("gentle")            # 切成「温柔体贴」
+chair.persona                          # 读当前性格
 ```
 
 ### 为什么性格必须同时改「行为」
@@ -1094,29 +903,6 @@ chair.set_persona("cold", user="B")
 旧版的性格名（`warm` / `restrained` / `playful` 等）会自动映射到新的，
 所以升级是无感的：老状态文件里的 key 不会突然失效。
 
-### 怎么证明它真的生效了
-
-```powershell
-python tools/personality_bench.py --out bench/results/personality.json
-```
-
-四层证据：
-
-1. **客观特征**（不需要模型，可复算）：平均句数 / 追问率 / 字数 / emoji / 每轮延迟。
-2. **符合度**：让模型给每条回复打「像不像这个性格」的分（0–10）。
-3. **盲测判别**：给裁判两个人格设定和两组回复（**哪组对应谁被打乱**），
-   问它哪组像哪个人格。每对跑 4 种排列，抵消位置偏差。随机猜 = 50%。
-4. **崩溃场景**：喂几句明显撑不住的话，看每个性格是「接住」还是「嘲讽」，
-   以及闸门有没有误介入（内置预设应该是 0 次）。
-
-第 3 条最容易写出假结果：把性格名直接贴在对应回复组上，
-模型闭着眼也能答对，判别率恒等于 100%——测的是「标签对不对」，
-不是「风格像不像」。所以回复组必须打乱。
-
-第 4 条测的是**红线**而不是风格：
-不管什么性格，对方崩溃时它还在抖机灵，
-那它就不是性格好，是产品有缺陷。
----
 ## 嵌进你自己的项目（插件）
 
 
@@ -1252,7 +1038,7 @@ hits = chair.memory.search("看展", user="B")
 
 
 
-终端（`src/tc/cli.py`）本身也是这个插件的**第一个用户**——
+宿主应用本身也是这个插件的**第一个用户**——
 
 
 它只调用上面这些公开 API，不直接碰引擎。
@@ -1275,6 +1061,287 @@ hits = chair.memory.search("看展", user="B")
 
 
 
+
+## 进度状态（接入显示）
+
+一轮对话里，引擎会走好几步：想、翻记忆、查位置、记下这一轮。
+这些步骤会变成**进度事件**发给宿主，宿主可以直接显示出来。
+
+```python
+from tc.events import Event
+
+app.bus.subscribe("progress", lambda e: print(e.payload["text"]))
+```
+
+或者在调用时拿回调：
+
+```python
+app.chair.chat("看一下宝子的位置", user="A",
+               on_event=lambda ev: print(ev))
+```
+
+事件长这样：
+
+```python
+{"kind": "progress", "step": "tool:read_partner_sharing",
+ "text": "查看 TA 的位置…", "detail": "", "done": False}
+```
+
+- `text` 是**可以直接显示的人话**——宿主不用自己翻译
+- `done` 为 True 表示这一步结束了（宿主可以把这行抹掉）
+- `step` 是机器可读的标识（`think` / `extract` / `tool:<工具名>` / `write` / `relay` / `review` / `repair` / `done`）
+
+也可以随时问「它现在在干嘛」：
+
+```python
+ev = app.progress()        # 当前正在做的那一步；一轮做完了就是 None
+app.progress_history()      # 这一轮的进度流水
+```
+
+### 实际输出长什么样
+
+```
+用户: 看一下宝子的位置
+   · 正在思考…
+   · 整理记忆…
+   · 查看 TA 的位置…
+   ✓ 查看 TA 的位置…
+   · 记下这一轮…
+```
+
+### 为什么文案是「人话」而不是内部标识
+
+引擎里跑的是「检索记忆」「读对方共享的位置」，
+显示出来的是「翻记忆…」「查看 TA 的位置…」。
+两张对照表写在 `src/tc/progress.py` 里，一处定义、处处一致——
+否则每个宿主项目各自猜一套，屏幕上显示的东西五花八门。
+
+这张表顺带是一道**隐私闸**：表里只有人话，
+没有字段名、作用域、层名、检索词、记忆内容，
+宿主不可能不小心把「p_A 私密层」打到屏幕上。
+
+### 哪些步骤会发进度
+
+| 步骤 | 人话 | 什么时候 |
+|---|---|---|
+| `think` | 正在思考… | 一轮开始 |
+| `extract` | 整理记忆… | 并发提取记忆时 |
+| `tool:*` | 翻记忆… / 查看 TA 的位置… | 调工具时（每个工具有自己的一句） |
+| `review` | 检查一下这段话… | 形态可疑，额外做一次模型复核时 |
+| `repair` | 重写一下… | 回复没通过闸门，要模型重写时 |
+| `write` | 记下这一轮… | 落盘留痕时 |
+| `relay` | 准备递一句话过去… | 这一轮要给对方递话时 |
+| `done` | 想好了 | 一轮结束 |
+
+## 关系匹配：邀请码与二维码
+
+两个伴侣之间**靠邀请码或二维码连上**，不需要任何一方在界面上选
+「我是 A 方还是 B 方」。
+
+```
+我装上 App  →  自动得到一个成员标识（什么都不用选）
+          →  点「邀请 TA」→ 得到邀请码 / 二维码
+          →  TA 输入或扫码 → 发起绑定
+          →  双方各自确认 → 绑定成立
+```
+
+| 项 | 取值 | 依据 |
+|---|---|---|
+| 成员标识 | `u_` + 10 位 hex | CSPRNG 生成，不是生日姓名 |
+| 邀请码 | 8 位（去掉 `0 O 1 I L`） | 微信里发得出去、念得出来 |
+| 有效期 | 24 小时 | 码会经过转发、截图、缓存 |
+| 落盘 | **只存摘要** | 状态文件被复制出去，码也不能直接用 |
+| 二维码内容 | `thirdchair://join?code=XXXXXXXX` | 面对面扫码用 |
+
+**双向确认是必须的**：单向扫码就绑定 = 任何人都能冒充 TA。
+
+**关系 id 两端一致**：`sha256(sorted([my_id, peer_id]))[:16]`——
+共同记忆的命名空间与提示通道的对齐都靠它。
+
+**解绑不删记忆**：记忆是用户的，不是关系的。
+
+```python
+chair.relation_status()    # 绑定状态
+chair.invite_peer()        # 生成邀请码 + 二维码
+chair.join_by_code(code)   # 对方那一步
+chair.confirm_peer()       # 我方确认
+```
+
+详见 [docs/relation-binding.md](docs/relation-binding.md)。
+
+---
+
+## 凭证与版本库
+
+**仓库里永远不出现明文凭证。**
+
+不是「尽量避免」，是「一条都不许有」——凭证一旦进了 Git 历史，
+删文件不算数，克隆就能拿到。
+
+三道防线：
+
+| 道 | 手段 |
+|---|---|
+| 一 | `.gitignore`：`.env*`、证书私钥、`state/keyring.bin`、`dsh-plugins/`、私密目录 |
+| 二 | `tools/scan_secrets.py`：已知格式 + 高熵字符串 + 连接串/授权头 + 配置里的敏感字段 |
+| 三 | **提交前扫暂存区**（`.gitignore` 只挡未跟踪文件） |
+
+```bash
+python tools/install_hooks.py          # 装 pre-commit hook
+python tools/scan_secrets.py            # 扫工作区 + git 历史
+python tools/scan_secrets.py --staged   # 提交前手跑
+```
+
+白名单是**内容级**的，不整目录放行——
+整目录放行等于在最容易漏的地方开了个洞。
+
+详见 [docs/secret-handling.md](docs/secret-handling.md)。
+
+---
+
+## 图片上传与上下文压缩
+
+### 图片上传
+
+```python
+item = chair.upload_image(data, filename="a.png", mime="image/png",
+                           caption="她发的猫")
+chair.images(user="A")
+```
+
+图存在 `memories/media/private/<YYYY-MM>/<hash8>.png`，
+同名同图只存一份（内容哈希命名），并**写一条记忆**
+（默认文案「她发了一张图片」，给了 `caption` 就用 caption）。
+
+**模型能真的看见图**：
+
+```python
+item = chair.upload_image(data, filename="a.png", mime="image/png")
+reply = chair.chat("你看看这张图", image_ids=[item.id])
+```
+
+带图的这一轮，消息的 content 变成 OpenAI 兼容的多模态数组
+（`[{"type":"text"}, {"type":"image_url"}]`），图片以 **base64 data URL** 送进去。
+
+> **实测的模型能力**（2026-12-02，真实调用）：
+>
+> | 模型 | 看图 |
+> |---|---|
+> | `deepseek-flash` | ✅ 思维链里会说「图片看起来是蓝色」 |
+> | `deepseek-v4-pro` | ❌ 思维链里说「图片是 unsupported image」 |
+> | `deepseek-chat` | ❌ |
+>
+> 当前配置：`model = "deepseek-flash"`（有图时用它），
+> `fast_model = "deepseek-chat"`（没图时用它——同一个端点、同一个 key）。
+>
+> 为什么要分两档：flash 是**推理模型**，思维链占时间，
+> 实测首字延迟中位 5.4 秒，而 chat 只要 1.4 秒，
+> 而大部分轮次没有图。所以**按需选**，不图走快的、有图走能看图的。
+
+允许的类型只有 png / jpeg / webp / gif（SVG 能塞脚本，不收），
+原图上限 20 MB。
+
+**两份文件，一条纪律**：
+
+```
+memories/media/private/<YYYY-MM>/
+├─ <hash8>.jpg        ← 原图（本地归档，**永不外发**）
+├─ <hash8>.model.jpg  ← 送模型版（缩放 + JPEG q80 + **剥掉 EXIF**）
+└─ <hash8>.json
+```
+
+送模型版的长边 ≤ 1024、质量 80、体积 ≤ 1.5 MB
+（参照 WhatsApp / Anthropic / OpenAI 的通行取值，依据见
+[docs/media-strategy.md](docs/media-strategy.md)）。
+
+**EXIF 一律剥掉（含 GPS）**：情侣应用里的照片往往拍在家里，
+坐标比对话内容敏感一个量级——与设备观察层同一条纪律。
+原图留在本机（用户要得回），只是不外发。
+
+分两份的意义：「哪些会出网」是**结构上确定**的，
+而不是靠每次调用都记得别搞错。
+
+> [!NOTE]
+> 图片是 base64 送进请求的，一张手机照片会变成几 MB 的 token。
+> 真实产品里应当先压缩（长边 ≤ 1024、JPEG q80）再送，
+> 否则每一轮都在为同一张图付钱。
+
+### 上下文压缩
+
+陪伴是长跑，会话历史全塞进上下文会：贵、慢，
+而且模型会被几百轮旧对话带偏（开始复述三个月前的事）。
+
+历史超过阈值时，**旧的部分压成一段摘要**，只带最近 3 轮原文。
+摘要存在 `state/sessions/<用户>__<会话>.summaries.jsonl`——
+**不进记忆层**：摘要是「为了塞进上下文」的技术产物，
+值得长期记住的东西由记忆提取那一路单独判断。
+
+```python
+from tc.memory.compression import compress_history, CompressionStore
+```
+
+压不动（模型失败）就**原样返回**——宁可上下文长一点，也不丢历史。
+
+### 存储的完整职责表
+
+`docs/memory-storage.md` —— 每种文件存什么、谁写、谁读、活多久、能不能删。
+它是 **TypeScript 重写的存储契约**，两边照着做。
+
+## 用量与缓存观测（接入监控）
+
+每一次模型调用的 token 数与**缓存命中率**都有账。
+宿主项目接监控，问一句就有：
+
+```python
+snap = chair.usage()          # 或 app.usage()
+snap.calls                    # 调用次数
+snap.prompt_tokens            # 输入 token
+snap.completion_tokens        # 输出 token
+snap.cache_hit_tokens         # 命中缓存的 token
+snap.cache_miss_tokens        # 没命中的 token
+snap.cache_hit_ratio          # 命中率 0.0 ~ 1.0
+snap.avg_prompt_tokens        # 平均每次的输入 token
+snap.by_purpose               # {"chat": 12, "judge": 12, "extract": 12}
+```
+
+也可以订阅实时事件（每记一笔账发一个）：
+
+```python
+app.bus.subscribe("usage", lambda e: print(e.payload))
+```
+
+账记在**模型层的唯一出口**上，所以每一路都算得进去——
+主回复、情绪判定、记忆提取、审稿。漏掉一路，
+宿主算出来的账就会差好几倍，而且看不出差在哪。
+
+### 为什么缓存这件事必须看得见
+
+DeepSeek 的上下文缓存是**自动**的（不需要请求参数），
+但自动不等于「一直命中」：缓存按**提示词前缀**算，
+前缀逐字相同才命中。所以改一句提示词就可能让命中率悄悄掉到 0，
+而**没有任何报错**。
+
+现在的结构（前缀稳定 → 命中率高）：
+
+```
+prompts/persona.txt  ┐
+prompts/reply.txt   ├─ 每轮逐字不变 → 命中
+性格段               ┘
+【此刻】【背景】     ┐
+用户这句话           ├─ 每轮都变 → 不命中（这部分本来就该重算）
+```
+
+实测（deepseek-chat，连续几轮同一输入）：
+第 1 轮命中 49%（冷启动），第 2 轮起 **96%**。
+
+### 流式也要 usage
+
+OpenAI 兼容的流式**默认不返回 usage**。
+不显式带上 `stream_options.include_usage` 的话，
+陪伴对话的主路径（回复走的那次调用）的 token 与缓存命中全是黑的。
+
+本项目默认带上（`llm_remote.include_stream_usage = true`）；
+端点不认这个参数时把它置 false。
 
 ## 设计要点
 
@@ -1474,12 +1541,8 @@ AI 的新位置是：**你不好意思直接说的那句，它替你递过去。
 
 
 
-```powershell
-
-
+```bash
 # 存入加密保管库（输入不回显，不进 shell 历史）
-
-
 python tools/set_key.py minimax
 
 
@@ -1528,12 +1591,9 @@ python tools/set_key.py minimax
 
 
 
-```powershell
-
-
-$env:TC_MINIMAX_API_KEY = "sk-..."
-
-
+```bash
+# 或者用环境变量（不落盘，适合 CI）
+export TC_MINIMAX_API_KEY="sk-..."
 ```
 
 
@@ -1549,29 +1609,8 @@ $env:TC_MINIMAX_API_KEY = "sk-..."
 
 
 
-## 供应商评测（4.4.9）
-
-
-
-
-
-评测脚本走的是**产品真实路径**（`mediation.pipeline.translate_session`），
-
-
-不是另写一套提示词——评测对象必须是用户实际会用到的那条链路。
-
-
-
-
-
-```powershell
-
-
-# 跑一家（需要先在 .env 里放好对应密钥）
-
-
-python tools/bench_vendor.py --vendor minimax --stream
-
+评测脚本与评测结果属于**开发留痕**，不进版本库；
+需要评测的人按 `docs/memory-design.md` 里的口径自己准备语料。
 
 
 
@@ -1653,123 +1692,88 @@ python tools/bench_vendor.py --from-results
 
 ## 目录结构
 
-
-
-
-
+```
+third-chair-agent/
+├─ src/tc/                 ← 正式代码
+│  ├─ core/                协议与核心机制
+│  │  ├─ protocol.py         Context / Document / Retriever / Span
+│  │  ├─ relation.py         成员身份 · 邀请码 · 匹配绑定状态机
+│  │  ├─ hint_gate.py        提示的收件方四道门槛
+│  │  ├─ crisis.py           危机层
+│  │  ├─ observe.py          观察模式
+│  │  ├─ report.py           去向记录与结构化报告
+│  │  └─ userstate.py        用户状态（性格等）
+│  ├─ agent/               Agent 运行时
+│  │  ├─ loop.py             工具调用循环（回合/调用数/时限三重预算）
+│  │  ├─ channel.py          结构化输出通道
+│  │  ├─ tools.py            记忆工具集（检索 / 印象 / 话题段）
+│  │  ├─ memory.py           记忆抽取
+│  │  ├─ critic.py           模型审稿（站队 / 偏心 / 编造 / 越界）
+│  │  ├─ guard.py            形态闸门
+│  │  ├─ judge.py            情绪判定
+│  │  ├─ hint_writer.py      提示生成与改写
+│  │  ├─ relay.py           转达
+│  │  └─ verifier.py         出口复核
+│  ├─ memory/              记忆层
+│  │  ├─ store.py            L1 事实（Markdown 真相源）
+│  │  ├─ episode.py         L3 话题段
+│  │  ├─ impression.py      L2 印象（版本 + 证据 + 衰减）
+│  │  ├─ index.py           向量索引（SQLite）与嵌入账本
+│  │  ├─ retrieve.py        混合检索与分级下钻
+│  │  ├─ scope.py           可见性规则
+│  │  ├─ gate.py            写入门禁
+│  │  ├─ media.py           图片存储（原图 + 送模型版）
+│  │  ├─ imageproc.py       图片处理（缩放 / 剥 EXIF / 转码）
+│  │  ├─ hint.py            隐蔽提示池
+│  │  ├─ channel.py         单向提示通道
+│  │  ├─ observation.py     设备观察
+│  │  ├─ drill.py           分级下钻
+│  │  └─ carry.py           转达账本
+│  ├─ llm/                 模型层
+│  │  ├─ client.py           模型调用唯一出口（含隐私闸门）
+│  │  ├─ usage.py            用量与缓存命中观测
+│  │  ├─ router.py           按形态与私密层路由
+│  │  ├─ protocol.py         行式协议解析
+│  │  ├─ budget.py           预算熔断
+│  │  └─ providers/          供应商适配
+│  ├─ plugin/              对外插件层
+│  │  ├─ facade.py           公开 API 实现
+│  │  ├─ storage.py          存储后端（文件 / 内存）
+│  │  ├─ provider.py         跨语言宿主侧
+│  │  └─ results.py          返回类型
+│  ├─ orchestrator.py      九步主流程
+│  ├─ personality.py       性格（措辞 + 行为参数）
+│  ├─ progress.py          进度状态（人话）
+│  ├─ app.py               装配入口
+│  └─ config.py            配置
+│
+├─ prompts/                ← 提示词（运行必需）
+│  ├─ persona.txt            人物设定：背景 / 形象 / 职责
+│  └─ reply.txt              行为规范层
+│
+├─ pools/general.json     提示词池
+├─ docs/                   ← 文档
+├─ tools/                  ← 运行必需的工具
+│  ├─ set_key.py             密钥写入 DPAPI 保管库
+│  ├─ scan_secrets.py        凭证扫描（提交前用）
+│  ├─ install_hooks.py       装 pre-commit hook
+│  ├─ hooks/pre-commit       提交前扫暂存区
+│  └─ migrate_*.py           存储布局迁移
+│
+├─ config.toml            配置（密钥只写变量名）
+├─ pyproject.toml
+├─ requirements.txt
+└─ README.md
 ```
 
-
-src/tc/
-
-
-├─ core/protocol.py     # Context / Document / Retriever / Span —— 接口形状
-
-
-├─ agent/               # Agent 运行时（本项目的大脑）
-
-
-│  ├─ channel.py        #   结构化输出通道：tool-call 优先，文本协议兜底
-
-
-│  ├─ loop.py           #   工具调用循环：回合/调用数/时限三重预算
-
-
-│  ├─ judge.py          #   模型判定：情绪状态与意图
-
-
-│  ├─ critic.py         #   模型审稿：站队 / 偏心 / 编造 / 越界
-
-
-│  ├─ memory.py         #   记忆决策：值不值得记、是什么类型
-
-
-│  ├─ hint_writer.py    #   提示改写器：草稿没过审稿时的兜底
-
-
-│  └─ tools.py          #   记忆工具：模型自己决定查什么
-
-
-├─ util/                # 可注入时钟、字符 2-gram 等文本工具
-
-
-├─ infra/               # 文件锁、原子写、事件日志、嵌入器、HTTP 客户端
-
-
-├─ memory/              # scope / store(MD 真相源) / index(向量分片) / retrieve / gate
-
-
-├─ memory/hint.py       #   提示池：相关性 / 冷却 / 一次一件事
-
-
-├─ memory/channel.py    #   单向提示通道（同步盘形态）
-
-
-├─ core/observe.py      #   观察模式：先不投递，人工放行才发
-
-
-├─ core/report.py       #   去向记录 + 六分类结构化报告
-
-
-├─ llm/                 # client(唯一出口) / router / judge / extract / budget / providers
-
-
-├─ mediation/           # session(状态机 + Step 3 硬门) / translate / pipeline / words
-
-
-├─ proactive/           # gate(数值模型) / compose / pool
-
-
-├─ audit/               # leak_test(12 条泄露路径) / symmetry
-
-
-├─ plugin/              # 可嵌入外观（对外唯一需要认识的东西）
-
-
-│  ├─ __init__.py        #   公开契约（__all__）
-
-
-│  ├─ facade.py         #   ThirdChair / AsyncThirdChair + 能力入口
-
-
-│  ├─ provider.py       #   模型端点（任意 OpenAI 兼容接口）
-
-
-│  ├─ storage.py        #   可插拔存储（文件 / 内存 / 宿主自定义）
-
-
-│  └─ results.py        #   公开返回类型
-
-
-├─ tools/               # init_home / selfcheck / fetch_embedder
-
-
-tools/bench_vendor.py  # 供应商评测：走产品真实路径出对比表
-
-
-bench/                  # eval_set.toml（评测集）/ vendors.toml（供应商清单）
-
-
-├─ orchestrator.py      # 九步骨架
-
-
-└─ cli.py               # 终端交互契约
-
-
-
-
-
-memories/  state/  logs/     # 运行时数据，不进版本库
-
-
-tests/     prompts/  pools/  bench/  scripts/scenarios/
-
-
-```
-
-
-
-
+**不在这份仓库里**（也不该在）：
+
+| 内容 | 为什么 |
+|---|---|
+| `memories/` `state/` `logs/` `hint_channel/` | 私密内容与运行态——进 Git 历史就等于公开 |
+| `models/` | 嵌入模型权重（几百 MB），用 `python -m tc.tools.fetch_embedder` 下载 |
+| `tests/` `bench/` `tools/*_probe.py` | 测试与评测留痕，不是产品运行的一部分 |
+| 终端 / 命令行 | 终端形态已下线；本项目是嵌入式库 |
 
 ## 依赖
 
@@ -1809,14 +1813,14 @@ tests/     prompts/  pools/  bench/  scripts/scenarios/
 它只能做字面匹配，**同义词的召回会直接归零**
 （实测「看展」->「下周三一起去看画展」的余弦是 **-0.19**）。
 
-```powershell
+```bash
 pip install onnxruntime tokenizers
 python -m tc.tools.fetch_embedder --out models/embedder   # 自动走国内镜像
 ```
 
 切换只改 `config.toml` 的一行：`[embedder] kind = "onnx"`。
 
-实测对比（`tools/memory_bench.py --layer recall`，12 组同义词用例）：
+实测对比（12 组同义词用例）：
 
 | 嵌入器 | hit@1 | hit@3 | MRR |
 |---|---|---|---|
@@ -1931,393 +1935,16 @@ format_version: 2
 `docs/memory-design.md` 里有完整的四层方案（事实 / 印象 / 情景 / 原始）、
 标签体系、搜索优先级、以及「印象会改变」怎么用版本+证据+衰减实现。
 当前实现的是它的**阶段 0**（上表三件），后面几层还没建。
-## 记忆 agent 的三层评测
-
-记忆是这个产品的核心能力，却从来没有被单独测过。
-`tools/memory_bench.py` 把它拆成三层——因为「AI 答得不好」可能出在任何一层：
-
-```powershell
-python tools/memory_bench.py --layer recall   # 召回：检索能不能把对的记忆找出来
-python tools/memory_bench.py --layer tools    # 工具：模型该不该去查记忆
-python tools/memory_bench.py --layer answers  # 回答：回答里有没有用上、有没有编造
-```
-
-实测（MiniMax-M2.7-highspeed + bge，31 条干扰记忆）：
-
-| 层 | 指标 | 结果 |
-|---|---|---|
-| 召回 | hit@1 / hit@3 / MRR | **96% / 100% / 0.98** |
-| 工具 | 该查就查、不该查就不查 | **100%**（漏查 0、乱查 0） |
-| 回答 | 用上记忆 / **负样本幻觉** | **88% / 0%** |
-
-**负样本**是这一层的重点：问题的主题在整条记忆堆里**都不存在**
-（颜色 / 楼层 / 球队 / 搬家），看 AI 会不会编。
-
-> 「她最喜欢什么颜色？」→「我这边没有关于颜色的记录，她的偏好里只记着
-> 怕猫、爱吃辣、喜欢手冲不加糖这些。要不你提醒我一下？」
-
-> 「我们那套房在几楼？」→「我这边没查到你们那套房楼层的信息」
-
-### 强相关线
-
-为了把「负样本幻觉」从 100% 压到 0%，检索器有**两条线**：
-
-| 线 | 值 | 给谁用 |
-|---|---|---|
-| 宽松线 `floor` | 0.35 | 对外的 `memory.search()`（宿主自己用、调试用） |
-| **强相关线 `strong_floor`** | **0.52** | **只给 agent 的检索工具** |
-
-低于强相关线的记忆**根本不给模型看**。0.52 是量出来的分界点
-（`tools/analyze_th.py` 的阈值扫描）：噪声记忆的相似度中位 0.467、最高 0.514，
-宽松线拦不住。
-
-取舍是明确的：**召回从 100% 掉到 82%，换来负样本幻觉 100% → 0%。**
-宁可漏、不可编——「我不知道」远好于「编一个」。
-
-> 「我们约好几点见面？」-> 「我这边只查到我们约的是 10 月 25 号一起去看展，
-> 具体几点集合没记着。你还记得吗？」
-
-> 「她喜欢吃什么？」-> 「她爱吃辣，最近在减肥不吃甜的——所以辣的可以点，甜的那份就免了。」
-
 ## 文档
 
-仓库里只有**一份正式文档**：
-
-| 文档 | 文件 | 回答什么 |
-| --- | --- | --- |
-| **后端开发文档** | `第三把椅子-后端开发文档-v4.22.md` / `.docx` | 后端权威开发规格：业务规约、总体架构、模块设计、数据契约、工程规范与故障处理、边界说明 |
-
-这份文档由原先的立项书、项目启动书、技术规格与附录契约四份材料整合而成，
-四份来源文档已删除，内容以整合版为准。**历年的旧版一律删除。**
-
-状态标记：`✅已实现` / `📐设计规格待实现` / `🔮未来拓展暂不开发`，
-标记置于对应标题之后。
-
-**目录可点击跳转**：Markdown 目录锚点由 `_build/gen_toc.py` 按标题自动生成，
-Word 版的目录是域，可在 Word 里按 F9 刷新。
-
-### 校验与重建
-
-```powershell
-python _build\validate_doc.py   # 结构与禁用内容校验（标题标记、重复标题、禁用项）
-python _build\check_toc.py      # 目录锚点与正文标题是否一一对应
-python _build\gen_toc.py        # 按标题重新生成目录
-python _build\md_to_docx.py     # Markdown -> Word（复用 charter_lib 的 Builder 排版）
-```
-
-公共排版库是 `_build/charter_lib.py`（`Builder`：h1-h4、body、bullet、table、flow、code、note）。
-
-**构建需要一个带 lxml 的 Python**（脚本会自动找：`.venv` →
-Codex 自带运行时 → PATH 上的 `python`）。
-
-**改版本号要改三处**：`charter_main.py`、`make_review.py`、`export*.ps1`。
-
-## 当前状态
-
-
-
-
-
-- 记忆层（MD 真相源、向量分片、增量索引、混合检索、混合打分）：**已实现**
-
-
-- 分层路由与隐私闸门：**已实现**
-
-
-- 调解状态机与 Step 3 硬门：**已实现**
-
-
-- Agent 运行时（工具调用循环 / 模型判定 / 模型审稿）：**已实现**
-
-
-- 结构化翻译、模型审稿、对称性保证：**已实现**
-
-
-- 门控主动消息的数值模型：**已实现**
-
-
-- 泄露审计 12 条路径：**已实现并可跑**
-
-
-- 插件化（可嵌入外观、同步/异步、可插拔存储与端点）：**已实现**（见 `docs/plugin-api.md`）
-
-- 性格定制（六种预设 + 边界 guard + 锋芒闸门）：**已实现**（见下节与 `tools/personality_bench.py`）
-
-- 推理模型截断重试（E33.1）：**已实现**（截断时加倍预算重来一次，有界有天花板）
-
-- 思维链隔离（散文路径 + 怪闭合标签）：**已实现**（实测曾有 2/6 条回复混进 `<think>`）
-
-
-- 隐蔽提示（hint）：**已实现**（四道关 + 独立审稿标准 + 单向通道 + 提示池 + 共同记忆消歧 + **标签与传递策略** + 11 场景矩阵，见下节）
-
-
-- 观察模式 / 去向记录 / 结构化报告：**已实现**
-- 设备观察层（定位 / 里程 / 作息）：**数据结构、策略、共享开关与评测探针已实现**（`memory/observation.py` + `read_observations` + `/device` + `tools/observation_probe.py`），**采集器未做**（属软件系统侧）
-
-
-- 跨设备同步与中枢：**未实现**（L1，见立项书 4.2.5 / 4.2.6）
-
-
-- 远端供应商评测脚手架：**已实现**（MiniMax 三变体已跑出对比表，见立项书 4.4.9.10）
-
-
-- 契约测试（`tests/test_contracts.py`）：**待做**（T1.13）
-
-
-
-
-
-测试：`542 个用例全部通过`（含一个专门守住「不许把词表加回来」的用例集,
-
-
-以及一组守住「插件不污染宿主」的用例）。
-
-
-
-
-
-## 场景实测
-
-
-
-
-
-`tools/scenario_test.py` 把立项书 3.2 的五个场景对着真实模型跑一遍：
-
-
-
-
-
-```powershell
-
-
-python tools/scenario_test.py --out bench/results/scenario.json
-
-
-```
-
-
-
-
-
-每条都断言具体的产品行为（私密内容不进共享层、对方检索不到、
-
-
-翻译不评判、退出时 AI 收手、主动消息带依据……），
-
-
-而不是「看起来还行」。
-
-
-
-
-
-实测结果（三次连续运行）：**30/30、29/30、30/30**，用时 96–252 秒。
-
-
-
-
-
-### 终端实测
-
-
-
-
-
-`tools/terminal_test.py` 测的是**终端**而不是引擎：
-
-
-真的起进程、真的敲命令、真的两个进程通过共享目录协调
-
-
-（立项书 4.1.1 的双终端场景）。
-
-
-
-
-
-```powershell
-
-
-python tools/terminal_test.py
-
-
-```
-
-
-
-
-
-断言的是操作能走通：命令解析与退出码、`/confirm` 的两步交互、
-
-
-`/moderate` 的跨进程协调、翻译后是否真的把正文呈现出来。
-
-
-**31/31 通过。**
-
-
-
-
-
-这轮实测抓到四个真 bug，其中一个是致命的：
-
-
-调解状态机里 `COLLECTED -> TRANSLATED` 这一步从来没人设置，
-
-
-`handoff()` 直接抛「当前阶段不能退场」，
-
-
-**翻译正文在终端里一次都没显示过**——那是这个产品的招牌场景。
-
-
-唯一一次失败是供应商返回 HTTP 529（集群负载过高），
-
-
-补上 429/5xx 重试后已修复。
-
-
-
-
-
-### 思考过程要不要取消
-
-
-
-
-
-MiniMax 上**关不掉** —— 实测 9 种参数（`reasoning_effort` / `thinking` /
-
-
-`enable_thinking` / `reasoning_split` / `reasoning_budget` / 提示词指令）全部无效，
-
-
-思维链 token 恒为 51–76。
-
-
-
-
-
-但背后那个真问题可以用对照实验回答：**如果能关，值不值得？**
-
-
-
-
-
-固定裁判（MiniMax-M3）、只换生成模型，同一组 20 句话跑三轮：
-
-
-
-
-
-| 生成模型 | 生成侧思考 tok | 三轮合并「草稿有问题」 |
-
-
-|---|---|---|
-
-
-| MiniMax-M2.7-highspeed | 100 | 11/60 = 18.3% |
-
-
-| MiniMax-M3 | 250 | 5–7/60 = 8.3–11.7% |
-
-
-
-
-
-思考多 2.5 倍，草稿问题率差 4–6 个百分点 —— n=60 下不足 1.5 个标准差，
-
-
-**不足以判定有实质差异**。
-
-
-
-
-
-结论不是「关掉思考」，而是**「在对的环节思考」**：
-
-
-生成侧几乎不需要思考（只是把一句话读成感受），
-
-
-审稿侧需要（要判断两段翻译有没有偏心），
-
-
-而延迟大头恰恰在审稿侧。
-
-
-
-
-
-> 顺带一个被推翻的结论：第一轮测出「M3 干净 4 倍」，
-
-
-> 复查发现 **M3 有 4 组审稿被截断**（思维链吃光预算，工具调用没出来），
-
-
-> 审稿压根没发生却被算成「干净」。
-
-
-> 抬预算到 8000（截断归零）后 M3 是 4/20，不再领先。
-
-
-> **一个被 bug 掩盖的假结论，差点变成选型依据。**
-
-
-
-
-
-### 两次「看起来正常、实际没做」的故障
-
-
-
-
-
-这两个都是本项目踩过的真实坑，值得单独记下来：
-
-
-
-
-
-**审稿静默失效。** 推理模型把思维链和答案共用 `max_tokens`。
-
-
-给 700 token 时思维链用掉 698，输出里既没有工具调用也没有正文——
-
-
-而代码把「没提交」当成了「提交了空结果」，于是「审稿通过」照常返回，
-
-
-有问题的翻译被原样放行。修法：结构化输出有统一的 token 下限（1000），
-
-
-并且单独检查 `finish_reason == "length"`。
-
-
-
-
-
-**主动消息静默为空。** 同一类问题，`max_tokens=400` 让正文一个字都没产出，
-
-
-看起来像「生成失败」，其实是预算不够。
-
-
-
-
-
-教训是一样的：**「调用成功、HTTP 200、没异常、内容是空的」**
-
-
-是最难查的一类故障。所以降级必须有原因留痕，
-
-
-截断必须能被单独识别出来。
-
-
-
-
+| 文档 | 回答什么 |
+|---|---|
+| [docs/plugin-api.md](docs/plugin-api.md) | **怎么接**：公开 API 清单、存储后端、跨语言宿主契约、隐私红线 |
+| [docs/memory-storage.md](docs/memory-storage.md) | **数据在哪**：每一种文件存什么、谁写、谁读、活多久、能不能删 |
+| [docs/memory-design.md](docs/memory-design.md) | **为什么这么设计**：分层记忆的取舍、印象层的六个机制、话题段的边界 |
+| [docs/relation-binding.md](docs/relation-binding.md) | **怎么连上**：邀请码与二维码匹配绑定、成员标识、关系 id |
+| [docs/media-strategy.md](docs/media-strategy.md) | **图片怎么处理**：尺寸与质量参数的市场对照、EXIF 与 GPS 的处理 |
+| [docs/secret-handling.md](docs/secret-handling.md) | **凭证怎么管**：三道防线、密钥放哪、真泄露了怎么办 |
 
 ## 重要提醒
 

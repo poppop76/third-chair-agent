@@ -9,10 +9,23 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-# 记忆层的三种可见范围。顺序即层级：shared 双方可见，p_A / p_B 各自可见。
+# 记忆层的可见范围：**只有两层**——shared 双方可见，private 只有己方可见。
+#
+# **私密层只有一个**，不分 A / B。
+# 理由：A 和 B 各跑在**各自本机**上，
+# 每一台机器的 memories/ 里只有本机用户自己的私密数据，
+# 不存在「同一台机器上放两个人的私密内容」这件事。
+# 所以物理上就是一个目录：memories/private/。
+#
+# A / B 仍然存在，但它是**身份**，不是**层**：
+#     - 上下文里的 ctx.user（这一轮是谁在说话）
+#     - 记忆条目 front matter 里的 owner（这条是谁的）
+#     - 提示的收发方（to_user / from_user）
+# 这三处记的是「谁」，不是「哪一层」。
 Scope = str
 SHARED: Scope = "shared"
-PRIVATE_SCOPES = frozenset({"p_A", "p_B"})
+PRIVATE: Scope = "private"
+PRIVATE_SCOPES = frozenset({PRIVATE})
 
 MODES = ("chat", "private", "mediation")
 
@@ -51,21 +64,38 @@ LEVEL_HINTS = {
 # 形态 + 身份 -> 允许读取的层集合。
 # 放在 protocol 层而不是 memory 层，是为了让 Context 能在构造时校验自己，
 # 不依赖上层模块（否则会形成循环导入）。
-ALLOWED: dict[tuple[str, str], frozenset[str]] = {
-    ("chat", "A"): frozenset({SHARED, "p_A"}),
-    ("chat", "B"): frozenset({SHARED, "p_B"}),
-    ("private", "A"): frozenset({SHARED, "p_A"}),
-    ("private", "B"): frozenset({SHARED, "p_B"}),
-    ("mediation", "A"): frozenset({SHARED}),
-    ("mediation", "B"): frozenset({SHARED}),
+#
+# 为什么允许范围**只按形态**决定、与身份无关：
+#     私密层是**本机用户自己的**，换身份不换层——
+#     因为本机只有一个人的私密数据。
+#     隔离靠的是**物理边界**（私密层的文件只在 private/ 里，
+#     共享层的只在 shared/ 里），不是靠 scope 字符串里的身份编码。
+#
+# 为什么以前是 (mode, user) 的字面量表：
+#     那时候把「A 方 / B 方」当成了产品概念。
+#     它不是。两个人之间靠**邀请码或二维码匹配绑定**，
+#     绑定后双方拿到的是**成员标识**（member id），
+#     不是「我是 A 方」。所以这张表不该按身份分叉。
+ALLOWED_BY_MODE: dict[str, frozenset[str]] = {
+    "chat": frozenset({SHARED, PRIVATE}),
+    "private": frozenset({SHARED, PRIVATE}),
+    "mediation": frozenset({SHARED}),
 }
+
+# 旧名字的别名：外部代码引用的是 ALLOWED。
+ALLOWED = ALLOWED_BY_MODE
 
 
 def allowed_scopes_for(mode: str, user: str) -> frozenset[str]:
-    key = (mode, user)
-    if key not in ALLOWED:
-        raise ValueError(f"未知的形态或身份: mode={mode!r} user={user!r}")
-    return ALLOWED[key]
+    """形态 + 身份 -> 允许读取的层集合。
+
+    user 是**成员标识**（member id），不是「A 方 / B 方」。
+    """
+    if mode not in ALLOWED_BY_MODE:
+        raise ValueError(f"未知的形态: mode={mode!r}")
+    if not user:
+        raise ValueError("身份不能为空")
+    return ALLOWED_BY_MODE[mode]
 
 
 class InjectionLog:
@@ -130,6 +160,14 @@ class Context:
     extra_material: tuple[str, ...] = ()   # 调解时双方本次提交的陈述
     injection: InjectionLog = field(default_factory=InjectionLog)
     release: frozenset[str] = frozenset()   # 产品开关：AI 能不能用你私下说过的话
+    # 这一轮用户**发来的图片**（OpenAI 兼容的多模态 parts）。
+    #
+    # 为什么放在上下文里：
+    #     图是她这一轮说的一部分（她发了一张图，什么都没说）。
+    #     只在文件系统里放着，模型是看不到的——
+    #     要看见，就得把它放进这一轮的消息里。
+    # 空 = 这一轮没有图（绝大多数时候）。
+    image_parts: tuple[dict[str, Any], ...] = ()
     # 这一轮用户说的话。
     #
     # 为什么上下文里要带这句话：

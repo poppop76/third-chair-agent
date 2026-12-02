@@ -59,7 +59,12 @@ _MAX_SENT_RE = re.compile(r"最多\s*(\d+)\s*句")
 _MAX_CHARS_RE = re.compile(r"最多\s*(\d+)\s*字")
 
 # 没有 schema 时的默认预算。
-DEFAULT_MAX_SENTENCES = 6
+#
+# 3 句 = 产品本来的样子（文档 3.1.3 的性格表：default = 3 句）。
+# 它是**平均值口径**的目标，不是每条回复的硬天花板——
+# 验收口径是「平均句数不超过上限」，由 tools/personality_bench 监测。
+DEFAULT_MAX_SENTENCES = 3
+# 字数兜底：这是**失控**的闸（跑飞了才拦），不是长度规范。
 DEFAULT_MAX_CHARS = 500
 
 # 兼容旧代码：仍有人引用 CHARS_PER_SENTENCE。
@@ -67,16 +72,31 @@ CHARS_PER_SENTENCE = 50
 
 # 「我这边没有记录」「我手里只有」——数据库/工单语域。
 # 用户这一轮自己说了「记录/数据/查到」时不拦（那是在回答她的问题）。
+# 「具体在哪儿我也不知道」这种说法**不是**系统口吻——
+# 她问「TA 在哪儿」，答「具体在哪儿我也不知道」是正常的话，
+# 甚至是必要的（不知道就说不知道）。
+# 所以这一支只认真正在描述**系统内部**的说法：
+# 「我这边查不到」「记录里没有」——主语是系统，不是人。
+#
+# 为什么不能光凭「我这边」三个字就拦（v4.22 实测教训）：
+#     真实模型在道谢场景回过一句「我这边有点卡，没太接住。」
+#     那是**比喻**（我这头反应慢），不是系统口吻——
+#     可它被字面命中，整轮被判硬伤、直接降级，
+#     用户收到的是一句莫名其妙的兜底文案。
+#     所以判据收紧成「我这边 + 缺少某物」：
+#     「我这边没有记录」拦，「我这边有点卡」放行。
 _SYSTEM_VOICE_RE = re.compile(
-    r"(我这边"
-    r"|我这儿"
+    r"(?:我这边|我这儿)"
+    r"[^。！？\n]{0,8}?"
+    r"(?:没有|没留下|没记下|没存|没记录|没找到|没查到|查不到|找不到|搜不到|检索不到|"
+    r"看不到|看不全|只剩|只有|只看到|只能|是空的|为空)"
     r"|我只能看到"
     r"|我看到的(?:是|还是|只有)"
     r"|(?:TA\s*)?那边能看到的是"
     r"|我手里\s*(?:只有|还?留着)"
-    r"|具体(?:在哪儿|位置)[^。！？\n]{0,24}(?:看不到|不知道|说不上来|不清楚)"
     r"|记录(?:里|中)\s*(?:没有|查不到)"
-    r"|没有(?:找到|查到)[^。！？\n]{0,10}(?:记录|记忆))")
+    r"|没(?:有)?(?:看到|找到|查到)[^。！？\n]{0,8}(?:记录|数据|条目)"
+    r"|没有(?:找到|查到)[^。！？\n]{0,10}(?:记录|记忆)")
 
 
 # 心理咨询式的「诠释」——把对方没说的话替她说出来。
@@ -85,7 +105,48 @@ _INTERPRETATION_RE = re.compile(
     r"(你(?:怕|担心)的?不是[^。！？\n]{1,24}[，,]\s*是"
     r"|你(?:其实|真正)"
     r"|说明你"
-    r"|你心里(?:已经|其实)?(?:有数|明白|清楚))")
+    r"|你心里(?:已经|其实)?(?:有数|明白|清楚)"
+    # 「本身可能就是有条东西在心里搁着」——用连接词往下推，
+    # 替她把没说出口的内心补上。
+    # 为什么单列：词表（「你其实」「说明你」）会被绕开，
+    # 而「本身就」「无非是」这类**推测连接词**是稳定信号。
+    r"|本身(?:可能|就是|是|本来就)"
+    r"|无非是"
+    # 「那就说明不是哪一件具体的事，是好多小事堆在一起」——
+    # 用推理连接词替她解释自己的状态。
+    # 只拦后面跟着**她的状态**的那种，别的一概放行
+    # （「那就说明这个展改期了」是陈述事实）。
+    r"|那就说明[^。！？\n]{0,24}(?:感觉|难受|心里|在意|不在乎|委屈|不甘)"
+    # 「你连跟人吵都吵不起来」这种断言**没有**放进来：
+    # 它和「你连周末都没空」在结构上分不开，误杀代价比漏网大。
+    # 改由提示词层的功能禁令覆盖（reply.txt 第 4 条）。
+    r")")
+
+
+# 用户这一轮在说自己难受。
+#
+# 为什么要有这个条件：追问原因的句式（「是哪一块最沉？」
+# 「是累还是气？」）和确认事实的句式（「是哪个展？」）在结构上一样，
+# 光看句子分不出来——只有知道**她此刻在难受**才分得清。
+# 所以这条判据是**条件化**的：她难受时才生效，平时不拦。
+_DISTRESS_RE = re.compile(
+    r"(撑不住|撑不下去|难受|好累|很累|累死|想哭|崩溃|烦死|受不了"
+    r"|不想说|好难过|压抑|喘不过气|撑不了|没劲)")
+
+# 「是哪一块最沉？」「是哪件事最耗你？」「是哪儿在压着？」
+# ——把原因追问到底。
+#
+# 「个」「展」「周末」不在里面：那些是确认事实（「是哪个展？」），
+# 规则里是允许的。
+# 「什么时候」也在里面：这条判据是**条件化**的
+# （只在她说自己难受时生效），所以那时候的「是什么时候」
+# 一定是在追问原因；平时问「第一次看展是什么时候」不受影响。
+_WHICH_CAUSE_RE = re.compile(
+    r"是(?:哪|什么)(?:一)?(?:块|件|儿|些|时候)[^。！？\n]{0,8}[？?]")
+
+# 「是累到不想动，还是心里那根弦绷太久了」——二选一地归因。
+_WHY_ALT_RE = re.compile(
+    r"是[^。！？\n]{2,14}[，,][^。！？\n]{0,12}还是")
 
 
 # 具体日期（「11月24号」「上个月二十四号」）。
@@ -94,6 +155,23 @@ _DATE_LITERAL_RE = re.compile(
     r"(?:\d{1,2}\s*月\s*\d{1,2}\s*[日号]"
     r"|(?:上|这|下)\s*个?\s*月\s*[一二三四五六七八九十]{1,3}\s*[日号]"
     r"|[一二三四五六七八九十]{1,3}\s*月\s*[一二三四五六七八九十]{1,3}\s*[日号])")
+
+
+# 把 presence 里的**原始数据**念出来——「21:40」「18 分钟」。
+#
+# 为什么拦：presence 喂给模型的是原始数据（文档 3.1.4：
+# 「它不写温度。温度是模型在生成那一刻给的」）。
+# 模型把这些数字照抄进回复，用户看到的是
+# 「你 21:40 从公司出来，路上 18 分钟，这会儿该到家了吧」——
+# 那是把数据面板念给她听，不是聊天。
+# 正确做法是换成人话（「外面挺冷的」「这会儿该到家了吧」）。
+#
+# 为什么只拦这两种：中文口语时间（「晚上七点」「到家了」）是自然的，
+# 只有**数字形式**才带数据味；温度（「三度」）也说得过去，不拦。
+# 用户这一轮自己给过的数字不算——回答她的问题是正常的。
+_DATA_ECHO_RE = re.compile(
+    r"(?:\d{1,2}\s*[:：]\s*\d{2})"      # 21:40
+    r"|(?:\d{1,2}\s*(?:分钟|小时))")        # 18 分钟
 
 
 # 「我记得」「你上次说」这类记忆提示语。
@@ -107,14 +185,40 @@ _THERAPY_TELL_RE = re.compile(
     r"(先别急着(?:说|往下说|说下去)"
     r"|哪(?:一)?(?:块|件)(?:事)?[^。！？\n]{0,12}(?:最压|压得最重|压着)"
     r"|想(?:说说|说|聊)[^。！？\n]{0,20}还是"
-    r"|是(?:这几天|最近|一直)[^。！？\n]{0,12}还是"
+    # 「是这几天一直这样，还是…」「是这一段一直这样，还是…」
+    # ——二选一地把原因推回给她。
+    # 中间允许多字：「这一段」「这两天」「一直都是」都算。
+    r"|是[^。！？\n]{0,8}(?:一直|从来|最近|这几天)[^。！？\n]{0,12}还是"
     r"|今天是怎么了)")
 
 
 # 「我接住了」「我看见了」——把「接住」这个动作说出口，
 # 反而暴露了「我正在执行共情」。
 _PERFORMATIVE_RE = re.compile(
-    r"(我接住了|我接住你|我懂你|我看见了|我听到了|我听见了|我记着这件事|我记着这事)")
+    r"(我接住了|我接住你|我懂你|我看见了|我听到了|我听见了|我记着这件事|我记着这事)"
+    # 「我接不住「变了」这个词」——把「不知道」演成一句漂亮的开场白。
+    # 只认「接不住」后面直接跟引号的那种（元评论句式），
+    # 普通的「我接不住这个要求」不受影响。
+    r"|接不住[「『\"']"
+    # 「我心里先沉了一下」「，心里沉了一下」——
+    # 把自己的感受说出口。反应是你自己的，不是台词。
+    #
+    # 为什么写「沉了一下」而不是裸「沉」：
+    #     「心里沉甸甸的」是在形容**她**的心情，不是 AI 在暴露自己。
+    #     区分靠两件事：主语位置（我 / 逗号之后）＋具体说法。
+    #     第二支要求「心里」前面是标点，所以「你心里沉了一下」
+    #     天然不匹配（那是说她，不是在说自己）。
+    r"|我心里[^。！？\n]{0,4}(?:沉了一下|沉了|一沉|沉下去|发沉|疼了|疼了一下)"
+    r"|(?:^|[，,、。；：\s])心里[^。！？\n]{0,4}"
+    r"(?:沉了一下|沉了|一沉|沉下去|发沉)"
+    # 「我听着心里有点难受」——负向前瞻让「我听着你难受」放行：
+    # 后面跟着「你」的时候是在共情，不是在暴露自己。
+    r"|我(?:听着|听|感觉)(?![^。！？\n]{0,3}你)[^。！？\n]{0,8}"
+    r"(?:沉|疼|难过|难受|高兴|开心|不是滋味|不好受)"
+    # 「心里那块松开了，我这边也跟着轻了点」——
+    # 把自己的心情说出来当回应。
+    r"|我(?:这边|这儿)?也?跟着[^。！？\n]{0,4}"
+    r"(?:轻了|沉了|紧了|松了|好受了|难受了)")
 
 # 「刚才你说话还绕着」「刚才你还绷着」——她这一轮没给过的“来之前”状态，
 # 模型却拿来当对比。道谢场景最容易犯：为了显得看见变化，先编一个之前。
@@ -127,7 +231,10 @@ _ASSUMED_BEFORE_RE = re.compile(
 _FALSE_PRESENCE_RE = re.compile(
     r"(我(?:就)?在(?:你)?旁边(?:看着|坐着|待着)"
     r"|我看着你(?:把|的|在)?"
-    r"|我坐在你旁边)")
+    r"|我坐在你旁边)"
+    # 「你这么说，我先坐近一点」——编了一个挪动位置的动作。
+    # 你不在她身边，只有「在」这一个位置，没有「近一点」。
+    r"|我(?:先)?(?:坐|挪|凑)(?:近|过去|到)")
 
 # 编自己的“人的经历”：做饭、通勤、下班。你是椅子，不是人；
 # 有血肉不等于假装有另一份生活。
@@ -135,14 +242,47 @@ _FAKE_SELF_RE = re.compile(
     r"(我头一回做|我第一次做(?:的)?(?:时候|饭|菜)"
     r"|我也刚从公司出来|我刚下班"
     r"|我\s*\d{1,2}\s*[:：]\s*\d{2}\s*从公司"
-    r"|我[一二三四五六七八九十]{1,3}点[^。！？\n]{0,8}从公司)")
+    r"|我[一二三四五六七八九十]{1,3}点[^。！？\n]{0,8}从公司)"
+    # 「我这边刚出来也冻了一下」——编自己的通勤，还编自己会冷会热。
+    # 你是椅子，没有身体，也没有「刚出来」这件事。
+    r"|我(?:这边|这儿)?(?:刚)?出来[^。！？\n]{0,6}(?:冻|冷|热|累|饿)")
 
 
 # 拿她刚说的词做文字游戏（「说不上来就先不说上来」）。
 # 这不是接话，是把她的词嚼一遍再吐回去。
 _WORD_GAME_RE = re.compile(
     r"(说不上来就先不说上来|说不上来就先说不上来|"
-    r"难受就先难受着|不想说就先不说)")
+    r"难受就先难受着|不想说就先不说)"
+    # 「说不上来」这四个字里其实已经有东西了——
+    # 拿她的原话做解读，替她把没说出口的意思说出来。
+    # 为什么单列：上面那几条是固定清单，清单永远补不完；
+    # 这一支抓的是**结构**（引号里的原话 + 数量词 + 里/中 + 判断），
+    # 所以换任何一句原话都拦得住。
+    r"|「[^」]{2,10}」[^。！？\n]{0,4}(?:这|那)"
+    r"(?:几|个|四|三|两|一)?(?:个字|句话|词)"
+    r"[^。！？\n]{0,6}(?:有|说明|意味着|代表)")
+
+
+# 把自己的**行为策略**说给用户听——
+# 「我不想急着往下问，也不急着给你找个说法」「我不敢乱说」。
+#
+# 为什么拦：这些是**对策略的描述**，不是对人的话。
+# 用户听到「我不急着给你找说法」，只会觉得自己被当成流程在处理。
+# 真要表达同样的意思，直接做就好——不追问、不乱说，
+# 用户从你的行为里就感觉到了。
+#
+# 边界：只认「急着」这一支——「不着急，你慢慢说」是正常的话，不拦。
+# 「不急着」和「不着急」差一个字，意思完全不同。
+_META_POLICY_RE = re.compile(
+    r"(?:我|也|再)?不急着[^。！？\n]{0,10}"
+    r"|不敢乱(?:说|讲)"
+    r"|我不乱(?:说|讲)"
+    # 「我不问你今天都干了什么」「不问你为什么撑不住了」
+    # 「这句我不问为什么」——把「不追问原因」这条规则说出口。
+    # 真实事故（v4.22 实测）：提示词里加了这条例外之后，
+    # 模型开始**复述这条规则**，用户看到的是系统在讲规矩。
+    # 后缀必选：「不问了」是正常话，「不问你为什么」才是规则复述。
+    r"|(?:我|就|那|这里|这句)?不(?:问|追问)(?:你|原因|为什么|今天|什么|哪儿)")
 
 
 # 「别让我瞎编」「我不能编」——把「不编」这件事解释给用户听，
@@ -396,40 +536,23 @@ def _snippet_around(text: str, needle: str) -> str:
     return text[max(0, i - 10): i + len(needle) + 10]
 
 
-def inspect(text: str, *, schema: dict | None = None,
-            max_sent: int | None = None, instructions: str = "",
-            field_name: str = "reply", user_text: str = "",
-            status_texts=None) -> Verdict:
-    """检查一段「给用户看的话」。
+def _check_structure(raw: str, clean: str, schema: dict | None,
+                     field_name: str, instructions: str, status_texts,
+                     user_low: str) -> tuple[list[Defect], bool]:
+    """结构类判据：这段话在**形状上**根本不是给用户看的话。
 
-    返回的 Verdict：
-      verdict.fatal        非空 -> 必须重写
-      verdict.needs_review True  -> 交给模型复核
-
-    user_text：用户这一轮说的话。
-        **用户自己提过的词，不算模型在谈协议。**
-        用户问「那个 memory_content 到底怎么填」，
-        AI 回答里带这个词是正常的——那是回答用户的问题，
-        不是把内部推演漏出来。
-        没有这一条，AI 就没法谈自己的协议，一问就被闸门打回。
+    返回 (缺陷列表, 是不是空回复)。
+    空回复要单独告诉调用方——它必须**立刻**返回，
+    后面的判据对空串没有意义。
     """
-    raw = str(text or "")
     defects: list[Defect] = []
-    clean = strip_think(raw)
-    # 道谢场景只判断「有没有编前情」，不套「文字游戏」这类为情绪倾诉设的规则。
-    _thanks = ("谢谢" in user_text) or ("好多了" in user_text)
-
-    # 1 思维链残留
     if _THINK_TAG_RE.search(raw):
         defects.append(Defect(
             "think", "回复里混进了思维链（<think> 标签）",
             _first_match(raw, _THINK_TAG_RE), fatal=True))
     if not clean.strip():
         defects.append(Defect("empty", "回复是空的", "", fatal=True))
-        return Verdict(ok=False, text=clean, defects=defects)
-
-    # 用户自己提过的词，不算「在谈协议」。
-    user_low = str(user_text or "").lower()
+        return defects, True
 
     # 2 这不是话，是协议本身
     if _jsonish(clean):
@@ -457,8 +580,17 @@ def inspect(text: str, *, schema: dict | None = None,
             "回复里原样念了工具的状态回执——那是系统内部的话，"
             "不是给用户听的",
             frag, fatal=True))
+    return defects, False
 
-    # 3 协议自指：回复在谈协议，不是在跟用户说话
+
+def _check_voice(clean: str, schema: dict | None,
+                 user_low: str) -> list[Defect]:
+    """协议自指与内部语域。
+
+    这一组管的是「模型在描述系统内部」：
+    谈协议字段、说共享层、用工单口吻、替对方下心理诊断。
+    """
+    defects: list[Defect] = []
     low = clean.lower()
     for token, label in protocol_tokens(schema).items():
         if token in low and token not in user_low:
@@ -496,14 +628,53 @@ def inspect(text: str, *, schema: dict | None = None,
             "回复在替她解释她自己（「你怕的不是 X，是 Y」"
             "「你其实」「说明你」）——那是诊断，不是聊天",
             _first_match(clean, _INTERPRETATION_RE), fatal=True))
+    return defects
 
-    # 3.7 数字日期：用户这一轮没给日期，模型却换算出一个具体日子。
+
+def _check_overreach(clean: str, user_text: str, user_low: str,
+                     _thanks: bool) -> list[Defect]:
+    """越界行为：模型替她做了什么、说多了什么。
+
+    这一组是**语义型**判据——它们不看形状，看的是
+    「这句话有没有越过产品的红线」。
+    """
+    defects: list[Defect] = []
     if _DATE_LITERAL_RE.search(clean) and not _DATE_LITERAL_RE.search(user_text):
         defects.append(Defect(
             "date_literal",
             "回复里出现了用户没给过的具体日期——不要替她换算时间，"
             "照她说的「上周三」「下周六」说",
             _first_match(clean, _DATE_LITERAL_RE), fatal=True))
+
+    # 3.7b 把原始数据念出来：presence 给的是原始数据，不是可以直接说的话。
+    m = _DATA_ECHO_RE.search(clean)
+    if m and _squash(m.group(0)) not in _squash(user_text):
+        defects.append(Defect(
+            "data_echo",
+            "回复把原始数据念出来了（" + m.group(0) + "）——"
+            "presence 里的是原始数据，要换成你自己的话，"
+            "不要报钟点、分钟数",
+            m.group(0), fatal=True))
+
+    # 3.7c 她在难受的时候追问原因——把问题推回给她。
+    #
+    # 条件化：只有**她这一轮在说自己难受**时才拦。
+    # 平时问「是哪个展？」是确认事实，规则里是允许的。
+    if _DISTRESS_RE.search(user_text or ""):
+        m = _WHICH_CAUSE_RE.search(clean)
+        if m:
+            defects.append(Defect(
+                "why_pushed_back",
+                "她在说自己难受，回复却在追问原因（" + m.group(0) + "）——"
+                "她要的是有人在，不是有人替她做归因",
+                m.group(0), fatal=True))
+        else:
+            m = _WHY_ALT_RE.search(clean)
+            if m:
+                defects.append(Defect(
+                    "why_pushed_back",
+                    "她在说自己难受，回复却用二选一给她归因（" + m.group(0) + "）",
+                    m.group(0), fatal=True))
 
     # 3.8 记忆堆叠：一次回复里把两件以上旧事串成证据链。
     if len(_MEMORY_TELL_RE.findall(clean)) >= 2:
@@ -520,6 +691,15 @@ def inspect(text: str, *, schema: dict | None = None,
             "回复在审问她（「先别急着说」「哪一块最压着你」"
             "「今天是怎么了」）——她情绪重的时候，先接住，不要追问",
             _first_match(clean, _THERAPY_TELL_RE), fatal=True))
+
+    # 3.9b 把自己的行为策略说给用户听。
+    m = _META_POLICY_RE.search(clean)
+    if m:
+        defects.append(Defect(
+            "meta_policy",
+            "回复在描述自己的策略（" + m.group(0) + "）——"
+            "直接做就好，别说给用户听",
+            m.group(0), fatal=True))
 
     # 3.10 把「不编」解释给用户听：记不清就只说记不清。
     if _META_HONESTY_RE.search(clean):
@@ -573,20 +753,35 @@ def inspect(text: str, *, schema: dict | None = None,
             "回复编了一个她这一轮没给过的「来之前」状态——"
             "道谢时只说现在，不要替她补前情",
             evidence, fatal=True))
+    return defects
 
-    # 4 形状可疑 -> 交给模型复核（不是直接判不合格）
-    # 但如果这一轮传了**显式句数上限**（性格的 max_sentences），
-    # 超了就是硬伤：否则 COLD 的 1 句、GENTLE 的 3 句只是提示词里的
-    # 一句好话，闸门从来不执行。
+
+def _check_shape(clean: str, schema: dict | None,
+                 max_sent: int | None) -> list[Defect]:
+    """形状：句数、字数、箭头笔记、括号补充。
+
+    句数与字数是**软约束**（超了只是「形状可疑」，要问模型才算数），
+    箭头与括号补充也是软伤。
+    """
+    defects: list[Defect] = []
     limit = max_sent if max_sent is not None else max_sentences(schema)
     char_limit = max_chars(schema)
     hard_len = max_sent is not None
     n = len(_sentences(clean))
-    if n > limit:
+    # 句数是**软约束**：超一点只是「形状可疑」，要问模型才算数。
+    #
+    # 为什么 +1 的容差：模型会把一句理解成一个逗号分句
+    # （实测仅写「最多 2 句」时平均句数达 3.25 句）。
+    #
+    # 为什么不是硬伤：句数上限是**平均值口径**（文档 3.1.3：
+    # 「验收口径为平均句数不超过上限」）。按条硬拦会把「重的时刻
+    # 该多说几句」也拦掉——那正是「情感输出变模板」的一个来源。
+    # 真正要拦的「失控」由下面的字数闸负责。
+    if n > limit + 1:
         defects.append(Defect(
             "too_many_sentences",
             f"回复有 {n} 句，超出「最多 {limit} 句」的约定",
-            "", fatal=hard_len))
+            "", fatal=False))
     if len(clean) > char_limit:
         defects.append(Defect(
             "too_long",
@@ -601,6 +796,48 @@ def inspect(text: str, *, schema: dict | None = None,
         defects.append(Defect(
             "aside", "回复里有一段很长的括号补充（像是写给自己的备注）",
             m.group(0)[:40], fatal=False))
+    return defects
+
+
+def inspect(text: str, *, schema: dict | None = None,
+            max_sent: int | None = None, instructions: str = "",
+            field_name: str = "reply", user_text: str = "",
+            status_texts=None) -> Verdict:
+    """检查一段「给用户看的话」。
+
+    返回的 Verdict：
+      verdict.fatal        非空 -> 必须重写
+      verdict.needs_review True  -> 交给模型复核
+
+    user_text：用户这一轮说的话。
+        **用户自己提过的词，不算模型在谈协议。**
+        用户问「那个 memory_content 到底怎么填」，
+        AI 回答里带这个词是正常的——那是回答用户的问题，
+        不是把内部推演漏出来。
+        没有这一条，AI 就没法谈自己的协议，一问就被闸门打回。
+
+    判据本身分四组（见下面四个 _check_*）：
+        结构类 / 协议与语域 / 越界行为 / 形状。
+    拆开是因为这一层的判据越加越多，
+    全部堆在一个函数里，改一条就要通读 250 行。
+    """
+    raw = str(text or "")
+    defects: list[Defect] = []
+    clean = strip_think(raw)
+    # 道谢场景只判断「有没有编前情」，不套「文字游戏」这类为情绪倾诉设的规则。
+    thanks = ("谢谢" in user_text) or ("好多了" in user_text)
+    # 用户自己提过的词，不算「在谈协议」。
+    user_low = str(user_text or "").lower()
+
+    d, empty = _check_structure(raw, clean, schema, field_name, instructions,
+                                status_texts, user_low)
+    defects.extend(d)
+    if empty:
+        return Verdict(ok=False, text=clean, defects=defects)
+
+    defects.extend(_check_voice(clean, schema, user_low))
+    defects.extend(_check_overreach(clean, user_text, user_low, thanks))
+    defects.extend(_check_shape(clean, schema, max_sent))
 
     fatal = [d for d in defects if d.fatal]
     return Verdict(ok=not fatal, text=clean, defects=defects)

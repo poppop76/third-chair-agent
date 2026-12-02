@@ -66,7 +66,7 @@ reply = await chair.chat("今天做了红烧肉")
 
 ## 2.5  终端是这个插件的第一个用户
 
-这不是修辞——`tc/cli.py`（终端）**只调用本文件列出的公开 API**，
+这不是修辞——宿主应用**只调用本文件列出的公开 API**，
 不直接碰引擎内部（`orchestrator` / `mediation` / `memory` / `proactive`）。
 项目自己的 `tc/app.py` 也从「自己装配一套引擎」改成了
 「读 config.toml → 构造一个 `ThirdChair`」。
@@ -79,7 +79,7 @@ reply = await chair.chat("今天做了红烧肉")
   终端那侧的翻译正文就一次都没显示出来。
 - **终端验证的就是插件用户拿到的东西。** 终端跑通了，插件才算跑通；
   不需要再问「终端能跑是不是就等于插件能跑」。
-- **不靠自觉，靠守卫。** `tests/test_plugin.py` 里有三条用例扫源码：
+- **不靠自觉，靠守卫。** 开发仓库的测试里有三条用例扫源码：
   终端只许 import `app` / `config` / `plugin`；
   终端不许出现 `app.orchestrator` 这类属性访问；
   `App` 不许自己 `new` `Orchestrator` / `Client` / `VectorIndex` 等引擎对象。
@@ -121,6 +121,13 @@ reply = await chair.chat("今天做了红烧肉")
 | `chair.critique_reply(user_message, reply, *, mood)` | 审一段陪伴回复 | 返回 `CritiqueResult` |
 | `chair.critique(system, payload)` | 通用审稿 | 返回 `CritiqueResult` |
 | `chair.memory.*` | 记忆能力 | 见 4.3 |
+| `chair.relation_status()` | 关系绑定状态 | 宿主据此显示「邀请 TA」还是「已绑定」 |
+| `chair.invite_peer()` | 生成邀请码 + 二维码内容 | 见 4.2e |
+| `chair.join_by_code(code)` | 对方那一步：发起绑定 | 见 4.2e |
+| `chair.confirm_peer()` | 我方确认 -> 绑定成立 | 见 4.2e |
+| `chair.reject_peer()` | 拒绝绑定请求 | |
+| `chair.unbind_peer()` | 解除绑定 | **不删记忆** |
+| `chair.upload_image(data, ...)` | 上传图片 | 已缩放、已剥 EXIF；见 4.2f |
 | `chair.mediation.*` | 调解会话 | 见 4.4 |
 | `chair.proactive.*` | 门控主动消息 | 见 4.5 |
 | `chair.persona` | 当前用户的性格 | 返回 `Personality` |
@@ -257,6 +264,53 @@ chair.set_persona("my_sharp")
 新增预设时记得同时给 `max_sentences` / `ask_followup` / `emoji` /
 `proactive_mult` / `guard` 定值——
 只写 `tone` 的话，这个性格和 `default` 几乎没区别。
+### 4.2e 关系匹配绑定 `chair.invite_peer` 等
+
+两个伴侣之间靠**邀请码或二维码**连上，不需要任何一方在界面上选
+「我是 A 方还是 B 方」。
+
+```python
+# 我这边：生成邀请
+info = chair.invite_peer()
+info["code"]        # "YZYNSUTN"          —— 微信里发这串字
+info["uri"]         # "thirdchair://join?code=YZYNSUTN"  —— 二维码里放这个
+info["expires_at"]  # 过期时刻
+
+# 对方那边：输入/扫码后发起绑定
+chair.join_by_code(code)
+
+# 我这边：确认（**必须双方确认**，否则任何人都能冒充 TA）
+chair.confirm_peer()
+```
+
+| 方法 | 作用 | 返回 |
+|---|---|---|
+| `relation_status()` | 当前状态、成员标识、对方标识、关系 id | `dict` |
+| `invite_peer(ttl_s=0)` | 生成邀请码与二维码内容 | `dict` |
+| `join_by_code(code)` | 发起绑定 | `dict`（`ok` 与 `message`） |
+| `confirm_peer()` | 确认 -> 绑定成立 | `dict` |
+| `reject_peer()` | 拒绝 | `dict` |
+| `unbind_peer()` | 解绑（**不删记忆**） | `dict` |
+
+邀请码明文**不落盘**（状态文件里只存摘要），
+默认 24 小时过期，同机尝试 10 次后作废。
+详见 [relation-binding.md](relation-binding.md)。
+
+### 4.2f 图片 `chair.upload_image`
+
+```python
+item = chair.upload_image(data, filename="a.png", mime="image/png",
+                           caption="她发的猫")
+reply = chair.chat("你看看这张图", image_ids=[item.id])
+```
+
+- 原图留在本机（**永不外发**），送模型的是**另一份**：
+  长边 ≤ 1024、JPEG q80、**EXIF（含 GPS）全部剥掉**。
+- `image_ids` 里的图会作为多模态 part 进这一轮的消息。
+- 支持视觉的模型才看得见（实测 `deepseek-flash` 支持，
+  `deepseek-chat` / `deepseek-v4-pro` 不支持）。
+- 策略依据见 [media-strategy.md](media-strategy.md)。
+
 ### 4.2d 会话与对话历史 `chair.log`
 
 AI 在终端里记得你刚才说了什么——这一段对话会带着走。
@@ -468,7 +522,7 @@ for h in hits:
 | 7 | **惰性依赖**——只用翻译时不需要 numpy | 让"只要一句话翻译"的主机也得装 numpy 是没必要的硬依赖 |
 | 8 | **契约稳定**——公开类型集中在 `results.py`，`__all__` 明确列出 | 宿主项目升级时不知道什么会坏 |
 
-前七条都有对应的单元测试（`tests/test_plugin.py`），
+前七条都有对应的单元测试（开发仓库），
 第八条由 `docs/plugin-api.md` 这份文档 + `__all__` 共同保证。
 
 ---
@@ -489,9 +543,8 @@ for h in hits:
 root/
   memories/
     shared/*.md          双方可见
-    p_A/*.md             A 私密
-    p_B/*.md             B 私密
-    index/*.npy          向量分片（派生，可随时重建）
+    private/*.md          本机用户自己的私密层（唯一）
+    index/*.sqlite       向量索引（派生，可随时重建）
   state/users/*.json     主动消息状态
   .mediation/*.json      调解会话
 ```
@@ -669,24 +722,18 @@ iOS 走服务端 AI（记忆要上云）、iOS 调用户自己电脑上的 AI（
 
 ## 12. 验证
 
+测试与评测**不随仓库分发**（它们是开发留痕，不是产品的一部分）。
+接入方在自己的环境里跑下面两件事就够了：
+
 ```bash
-# 267 个单元测试（含插件层的嵌入契约、隔离、硬门、性格注入）
-python -m unittest discover -s tests -t tests
+# 1) 隔离与隐私的静态审计（14 条路径，仓库自带）
+python -m tc.audit.leak_test --root .
 
-# 端到端：真起进程、真的敲命令（对着真实模型）
-python tools/terminal_test.py
-
-# 全场景语义实测
-python tools/scenario_test.py
+# 2) 开工前自检（依赖、端点、嵌入器、目录、索引、凭证）
+python -m tc.tools.selfcheck --root .
 ```
 
-`tests/test_plugin.py` 里最要紧的几条：
-
-- `test_import_plugin_does_not_pull_numpy` —— 惰性依赖；
-- `test_construction_does_not_mutate_environ` —— 零全局副作用；
-- `test_construction_does_not_write_to_cwd` —— 零工作目录写入；
-- `test_plugin_never_reads_config_toml` —— 零布局依赖（扫源码）；
-- `test_private_layer_is_invisible_to_the_other_side` —— 隔离；
-- `test_cannot_translate_before_both_submitted` —— 调解硬门；
-- `test_cli_only_imports_public_layers` —— 终端只走公开 API；
+> 需要单元测试的话，从开发仓库取 `tests/` 目录：
+> 它含插件层的嵌入契约、隔离、硬门、性格注入等用例，
+> 标准库 `unittest`，不需要 pytest。
 - `test_app_assembles_through_the_plugin` —— 装配只有一条路径。

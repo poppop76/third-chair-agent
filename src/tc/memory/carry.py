@@ -54,7 +54,7 @@ class Carry:
 
     id: str = ""
     kind: str = KIND_RELAY
-    sender: str = "A"
+    sender: str = ""
     recipient: str = "B"
     text: str = ""            # 可送达的文本（审稿通过的那一版）
     shared_key: str = ""      # 推一把时指向共享层条目；带一句时为空

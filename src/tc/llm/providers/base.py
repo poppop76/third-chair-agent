@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import random
 import re
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
@@ -31,6 +32,9 @@ def _retryable(exc: Exception) -> bool:
     if isinstance(exc, TargetError):
         return bool(exc.retryable)
     return False
+
+
+from ..usage import Usage, normalize_usage  # noqa: E402
 
 
 class TargetError(RuntimeError):
@@ -70,15 +74,27 @@ class BaseTarget:
 
     def _record(self, purpose: str, payload: dict, elapsed_ms: float,
                 status: str = "ok") -> None:
+        """把这次调用的用量记进 span。
+
+        缓存字段也在里面（cache_hit_tokens / cache_miss_tokens /
+        cache_hit_ratio）——**不记的话没人知道缓存有没有命中**，
+        而提示词一改前缀就可能悄悄掉到 0。
+        """
         if self.span_log is None:
             return
+        u = Usage.from_payload(payload.get("usage", {}),
+                               purpose=purpose, target=self.name,
+                               model=payload.get("model", ""))
         self.span_log.write(Span(
             name="generate",
             attributes={
                 "target": self.name, "purpose": purpose,
                 "model": payload.get("model", ""),
-                "in_tokens": payload.get("usage", {}).get("prompt_tokens"),
-                "out_tokens": payload.get("usage", {}).get("completion_tokens"),
+                "in_tokens": u.prompt_tokens,
+                "out_tokens": u.completion_tokens,
+                "cache_hit_tokens": u.cache_hit_tokens,
+                "cache_miss_tokens": u.cache_miss_tokens,
+                "cache_hit_ratio": round(u.cache_hit_ratio, 4),
             },
             status=status, duration_ms=elapsed_ms,
         ))
@@ -141,7 +157,7 @@ class OllamaTarget(BaseTarget):
                      (time.perf_counter() - t0) * 1000)
         return {
             "content": (data.get("message") or {}).get("content", ""),
-            "usage": data.get("usage", {}),
+            "usage": normalize_usage(data.get("usage", {})),
             "raw": data,
         }
 
@@ -151,6 +167,21 @@ class OllamaTarget(BaseTarget):
         for chunk in post_stream(f"{self.base_url}/api/chat", payload,
                                  timeout=timeout_s or self.timeout_s):
             yield chunk
+
+
+def _has_image(messages) -> bool:
+    """这一轮的消息里有没有图片。
+
+    只看 OpenAI 兼容的多模态形状：
+        {"type": "image_url", ...}
+    """
+    for m in messages or []:
+        content = m.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "image_url":
+                    return True
+    return False
 
 
 class OpenAICompatibleTarget(BaseTarget):
@@ -163,11 +194,16 @@ class OpenAICompatibleTarget(BaseTarget):
     def __init__(self, base_url: str, model: str, api_key: str, *,
                  span_log=None, supports_json_schema: bool = True,
                  timeout_s: float = 30.0, max_output_tokens: int = 2000,
-                 extra_headers: dict[str, str] | None = None) -> None:
+                 extra_headers: dict[str, str] | None = None,
+                 include_stream_usage: bool = True,
+                 fast_model: str = "") -> None:
         super().__init__(name=f"remote:{model}", is_local=False,
                          supports_json_schema=supports_json_schema)
         self.base_url = base_url.rstrip("/")
         self.model = model
+        # 快模型（可选）：这一轮没有图片时用它。
+        # 同一个端点、同一个 key —— 只是一个更快的档位。
+        self.fast_model = fast_model or ""
         self.api_key = api_key
         self.span_log = span_log
         self.timeout_s = timeout_s
@@ -175,18 +211,48 @@ class OpenAICompatibleTarget(BaseTarget):
         # 有些 OpenAI 兼容端点要求额外的头（如组织标识、网关签名）。
         # 插件化之后宿主项目一定会遇到这个需求，所以这里留口子。
         self.extra_headers = dict(extra_headers or {})
+        # 流式要不要带 usage。
+        #
+        # 为什么需要显式要：**OpenAI 兼容的流式默认不返回 usage**，
+        # 不显式带上 stream_options.include_usage 的话，
+        # 流式这一路的 token 与缓存命中全是黑的——
+        # 而流式恰恰是陪伴对话的主路径（回复走的那次调用）。
+        # 端点不认这个参数时把它关掉（见 config: llm_remote.include_stream_usage）。
+        self.include_stream_usage = bool(include_stream_usage)
 
     def _headers(self) -> dict[str, str]:
         h = {"Authorization": f"Bearer {self.api_key}"}
         h.update(self.extra_headers)
         return h
 
+    def _model_for(self, messages) -> str:
+        """这一轮用哪个模型。
+
+        为什么要有 fast_model：
+            deepseek-flash **支持视觉**（能真的看见用户发来的图），
+            但它是**推理模型**——思维链占时间，
+            实测首字延迟中位 5.4 秒，而 deepseek-chat 只要 1.4 秒。
+            而**大部分轮次没有图**。
+
+            所以：有图 -> 视觉模型（必须）；
+                 没图 -> 快模型（同样的 API key，同样的端点）。
+            代价是两个模型两个缓存池，命中率会摊薄一点。
+
+        没配 fast_model 时一律用主模型。
+        """
+        fast = getattr(self, "fast_model", "") or ""
+        if not fast:
+            return self.model
+        if _has_image(messages):
+            return self.model
+        return fast
+
     def _payload(self, messages, schema, temperature, max_tokens,
                  tools=None, tool_choice=None):
         # 推理模型（MiniMax-M3 / DeepSeek-R1 一类）的思维链也算在 max_tokens 里，
         # 给小了会出现 finish_reason=length，内容被截断。
         p: dict[str, Any] = {
-            "model": self.model,
+            "model": self._model_for(messages),
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
@@ -226,9 +292,13 @@ class OpenAICompatibleTarget(BaseTarget):
         payload = self._payload(messages, schema, temperature, max_tokens,
                                 tools, tool_choice)
         payload["stream"] = True
+        # 要 usage（token 数与缓存命中都在里面）。
+        if self.include_stream_usage:
+            payload["stream_options"] = {"include_usage": True}
         # 同一句话连续问三次，模型很容易给出逐字相同的回复；
         # 每次给一个随机 seed，至少让「同输入复现」不再必然发生。
         # 只加在流式回复上；工具/判定调用仍保持确定性。
+        # （非流式的 chat() 也加了，同样只限 purpose="chat"。）
         payload["seed"] = random.randrange(1, 2**31 - 1)
         chunks: list[str] = []
         tool_calls: list[dict[str, Any]] = []
@@ -288,7 +358,8 @@ class OpenAICompatibleTarget(BaseTarget):
         total_ms = (time.perf_counter() - t0) * 1000
         self._record(purpose, {**payload, "usage": usage}, total_ms)
         content = "".join(chunks)
-        return {"content": content, "usage": usage, "tool_calls": tool_calls,
+        return {"content": content, "usage": normalize_usage(usage),
+                "tool_calls": tool_calls,
                 "finish_reason": finish_reason, "raw": {}}
 
 
@@ -298,6 +369,19 @@ class OpenAICompatibleTarget(BaseTarget):
         t0 = time.perf_counter()
         payload = self._payload(messages, schema, temperature, max_tokens,
                                 tools, tool_choice)
+        # 生成回复这一路要**每次都不一样**。
+        #
+        # 为什么：同一句话问两次，非流式路径原本必然逐字相同
+        # （供应商在参数相同、输入相同时是确定性的）——
+        # 实测「私密倾诉」三次一模一样，三次走的都是非流式。
+        # 流式那一路早就加了随机 seed，非流式漏了。
+        #
+        # 为什么只对 purpose="chat" 加：判定、提取、审稿要的是
+        # **稳定**——同样的话该得出同样的结论，
+        # 随机化会让「这轮判 withdrawn、下轮判 neutral」这种
+        # 摇摆混进产品行为里。
+        if purpose == "chat" and temperature > 0.3:
+            payload["seed"] = random.randrange(1, 2**31 - 1)
         try:
             data = post_json(f"{self.base_url}/chat/completions", payload,
                              timeout=timeout_s or self.timeout_s, headers=self._headers())
@@ -330,7 +414,7 @@ class OpenAICompatibleTarget(BaseTarget):
         # finish_reason == "length" 意味着输出被截断——
         # 对推理模型来说，截断往往发生在思维链里，结果是**根本没提交**。
         # 不看这个字段，会把「没提交」误当成「提交了空结果」。
-        return {"content": content, "usage": data.get("usage", {}),
+        return {"content": content, "usage": normalize_usage(data.get("usage", {})),
                 "tool_calls": tool_calls, "finish_reason": finish_reason,
                 "raw": data}
 

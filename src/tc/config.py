@@ -22,17 +22,11 @@ else:  # pragma: no cover
 @dataclass
 class AppCfg:
     mode: str = "chat"
-    user: str = "A"
-
-
-@dataclass
-class LlmCfg:
-    base_url: str = "http://127.0.0.1:11434"
-    model: str = "qwen2.5:3b"
-    num_ctx: int = 8192
-    temperature: float = 0.35
-    timeout_s: float = 30.0
-    keep_alive: str = "10m"
+    # 本机用户是谁。
+    #
+    # 这**不是**「A 方 / B 方」——两个伴侣之间靠邀请码或二维码匹配绑定
+    # （见 core/relation.py），绑定后各自拿到自己的成员标识。
+    user: str = "u_dev"
 
 
 @dataclass
@@ -48,6 +42,24 @@ class RemoteCfg:
     supports_json_schema: bool = True
     env_file: str = ".env"
     keyring_service: str = ""     # DPAPI 保管库里的条目名；空则用 "remote"
+    # 流式调用要不要向供应商索取 usage。
+    #
+    # 为什么默认开：**OpenAI 兼容的流式默认不返回 usage**，
+    # 不显式要的话，流式这一路（也就是陪伴对话的主路径）
+    # 的 token 数与缓存命中率全是黑的。
+    # 端点不认 stream_options 这个参数时置 false。
+    include_stream_usage: bool = True
+    # 快模型（可选）：**这一轮没有图片时**用它。
+    #
+    # 为什么要有这一档：
+    #     deepseek-flash 支持视觉（能真的看见用户发来的图），
+    #     但它是**推理模型**——思维链占时间，
+    #     实测首字延迟中位 5.4 秒；deepseek-chat 只要 1.4 秒。
+    #     而大部分轮次没有图。
+    #
+    # 同一个端点、同一个 key，只是另一个档位。
+    # 留空 = 一律用主模型。
+    fast_model: str = ""
 
 
 @dataclass
@@ -112,31 +124,15 @@ class PathsCfg:
 
 
 @dataclass
-class UiCfg:
-    """终端界面的开关。
-
-    **只影响终端，不影响引擎。**
-    关掉之后 UI 模块一行都不执行、一点输出都没有——
-    这也是「把 UI 剥离掉」的第一步：先关，再删。
-    """
-
-    enabled: bool = True       # 像素动效
-    fps: float = 14.0          # 动效帧率（横扫速度）
-    color: bool = True         # 光带渐变配色
-
-
-@dataclass
 class Config:
     root: Path
     app: AppCfg = field(default_factory=AppCfg)
-    llm: LlmCfg = field(default_factory=LlmCfg)
     remote: RemoteCfg = field(default_factory=RemoteCfg)
     embedder: EmbedderCfg = field(default_factory=EmbedderCfg)
     memory: MemoryCfg = field(default_factory=MemoryCfg)
     budget: BudgetCfg = field(default_factory=BudgetCfg)
     logging: LoggingCfg = field(default_factory=LoggingCfg)
     paths: PathsCfg = field(default_factory=PathsCfg)
-    ui: UiCfg = field(default_factory=UiCfg)
 
     def path(self, name: str) -> Path:
         return self.root / name
@@ -158,14 +154,12 @@ def load_config(root: Path | None = None, path: Path | None = None) -> Config:
             data = tomllib.load(f)
     cfg = Config(root=root)
     cfg.app = _section(AppCfg, data.get("app"))
-    cfg.llm = _section(LlmCfg, data.get("llm"))
     cfg.remote = _section(RemoteCfg, data.get("llm_remote"))
     cfg.embedder = _section(EmbedderCfg, data.get("embedder"))
     cfg.memory = _section(MemoryCfg, data.get("memory"))
     cfg.budget = _section(BudgetCfg, data.get("budget"))
     cfg.logging = _section(LoggingCfg, data.get("logging"))
     cfg.paths = _section(PathsCfg, data.get("paths"))
-    cfg.ui = _section(UiCfg, data.get("ui"))
     _apply_env(cfg)
     return cfg
 

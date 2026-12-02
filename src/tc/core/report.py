@@ -72,7 +72,7 @@ class Route:
     """一条去向：某个东西去了哪儿，去了没有，为什么。"""
 
     target: str = ""          # TARGET_* 之一
-    scope: str = ""           # shared / p_A / p_B / peer / ""
+    scope: str = ""           # shared / private / peer / ""
     status: str = ROUTE_ACCEPTED
     count: int = 1
     reason: str = ""          # 人话说明（不含私密原文）

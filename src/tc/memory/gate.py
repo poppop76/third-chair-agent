@@ -47,9 +47,10 @@ def decide_scope(fact: FactLike, ctx, *, confirmed: bool = False) -> str:
         return private_scope(ctx.user)
 
     # chat 形态
+    #
+    # 私密层只有**一个**：本机用户自己的私密内容。
+    # 所以「这条记忆的主体是 A 还是 B」不影响它去哪一层——
+    # 主体是「关于谁」，层是「归谁看」，两件事本来就不该混。
     if fact.type in JOINT_TYPES:
         return SHARED if confirmed else private_scope(ctx.user)
-    subject = fact.subject or ctx.user
-    if subject in ("A", "B"):
-        return private_scope(subject)
     return private_scope(ctx.user)

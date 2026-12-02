@@ -118,8 +118,9 @@ def store_key(root: Path, service: str, secret: str, *, quiet: bool = False) -> 
     """把密钥存进保管库（加密）。
 
     同一个 service 重复存会覆盖旧的；其它 service 保留。
-    传空 secret 等价于删除这个 service，这样 --remove 不会再
-    用「覆盖整个文件」的方式误伤别的密钥。
+    空密钥**直接报错**——存一把空钥匙等于没存，
+    静默吞掉会让调用方以为「已经配好了」。
+    删除请用 delete_key()：那是另一件事，不该借用「传空」来表达。
     """
     if not IS_WINDOWS:
         raise RuntimeError(
@@ -129,12 +130,20 @@ def store_key(root: Path, service: str, secret: str, *, quiet: bool = False) -> 
     service = (service or "").strip()
     if not service:
         raise ValueError("service 为空")
-    keys = _read_store(root)
     secret = (secret or "").strip()
-    if secret:
-        keys[service] = secret
-    else:
-        keys.pop(service, None)
+    if not secret:
+        raise ValueError("密钥为空")
+    keys = _read_store(root)
+    keys[service] = secret
+    return _write_keys(root, keys, quiet=quiet)
+
+
+def _write_keys(root: Path, keys: dict[str, str], *, quiet: bool = False) -> Path:
+    """把整份密钥表加密写盘。
+
+    单独抽出来是因为「存一个」和「删一个」都要走同一套
+    加密 + 写盘 + 收紧权限的流程，写两遍就会漏掉其中一处。
+    """
     payload = json.dumps({"v": 2, "keys": keys}, ensure_ascii=False).encode("utf-8")
     blob = _dpapi_protect(payload)
     p = keyring_path(root)
@@ -156,11 +165,17 @@ def list_services(root: Path) -> list[str]:
 
 
 def delete_key(root: Path, service: str) -> bool:
-    """删除一个 service；不存在返回 False。"""
+    """删除一个 service；不存在返回 False。
+
+    删除是**改写整张表**（剩下的密钥原样保留），
+    不走 store_key —— 那条路是「存」，传空是错误，不是删除。
+    """
+    service = (service or "").strip()
     keys = _read_store(root)
-    if (service or "").strip() not in keys:
+    if service not in keys:
         return False
-    store_key(root, service, "", quiet=True)
+    keys.pop(service)
+    _write_keys(root, keys, quiet=True)
     return True
 
 

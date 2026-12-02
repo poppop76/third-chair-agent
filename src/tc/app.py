@@ -25,7 +25,7 @@ from pathlib import Path
 
 from .config import Config, load_config, remote_api_key
 from .core.protocol import Context
-from .events import EventBus
+from .events import Event, EventBus
 from .infra.atomicio import cleanup_tmp
 from .infra.dotenv import load_env
 from .infra.embedder import load_embedder
@@ -56,7 +56,8 @@ class App:
         for d in (self.memories, self.state_dir, self.logs_dir):
             d.mkdir(parents=True, exist_ok=True)
 
-        self.span_log = SpanLog(self.logs_dir, enabled=cfg.logging.enabled)
+        self.span_log = SpanLog(self.logs_dir, enabled=cfg.logging.enabled,
+                                 retention_days=cfg.logging.retention_days)
         self.budget = Budget(self.state_dir / "budget.json",
                              daily_calls=cfg.budget.daily_remote_calls,
                              monthly_usd=cfg.budget.monthly_usd)
@@ -114,6 +115,19 @@ class App:
         self.impressions = getattr(self.storage, "impressions", None)
         self.output = self.chair.output
         self.client = self.chair.client
+        # 进度转发：引擎发 progress 事件 -> 这里转成总线事件，
+        # 宿主项目订阅 "progress" 就能实时显示「正在思考…」这类状态。
+        self.chair.progress_tracker.subscribe(
+            lambda ev: self.bus.publish(
+                Event(kind="progress", payload=ev.to_dict())))
+        # 用量观测：账本装在 client 上（模型层的唯一出口），
+        # 每次调用记一笔；这里再挂一个回调，把每笔账发到事件总线，
+        # 宿主项目订阅 "usage" 事件就能实时拿到 token 与缓存命中。
+        from .llm.usage import UsageMeter
+        self.client.usage_meter = UsageMeter(
+            on_record=lambda u: self.bus.publish(
+                Event(kind="usage", payload=u.to_dict())))
+        self._usage_meter = self.client.usage_meter
         self.judge = self.chair.judge
         self.critic = self.chair.critic
         self.decider = self.chair.decider
@@ -149,7 +163,8 @@ class App:
         return OpenAICompatibleTarget(
             cfg.base_url, cfg.model, key, span_log=self.span_log,
             supports_json_schema=cfg.supports_json_schema,
-            timeout_s=cfg.timeout_s, max_output_tokens=cfg.max_output_tokens)
+            timeout_s=cfg.timeout_s, max_output_tokens=cfg.max_output_tokens,
+            fast_model=cfg.fast_model)
 
     def _probe_local(self) -> bool:
         """探测本地模型是否可用。
@@ -170,6 +185,24 @@ class App:
         """释放资源。memmap 句柄必须显式关闭，否则 Windows 上删不掉目录。"""
         self.chair.close()
 
+    def usage(self):
+        """用量快照：调用次数、token、缓存命中率。
+
+        宿主项目接监控的入口。
+        """
+        return self.client.usage_snapshot()
+
+    def progress(self):
+        """当前进度：「正在思考…」「查看 TA 的位置…」。
+
+        也可以订阅总线上的 "progress" 事件拿实时推送。
+        """
+        return self.chair.progress()
+
+    def progress_history(self):
+        """进度流水（最近若干条）。"""
+        return self.chair.progress_history()
+
     def context(self) -> Context:
         return make_context(self.mode, self.user)
 
@@ -189,7 +222,7 @@ class App:
         if scope:
             return self.index.rebuild_scope(scope)
         n = 0
-        for s in ("shared", "p_A", "p_B"):
+        for s in ("shared", "private"):
             n += self.index.rebuild_scope(s)
         return n
 

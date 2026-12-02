@@ -64,6 +64,48 @@ class Client:
     # 本地模型是否可用。启动时探测一次。
     # 不可用时，非私密的任务会退到远端——本地是「首选」不是「前提」。
     local_available: bool = True
+    # 用量账本。
+    #
+    # 为什么放在 client 上：它是**模型层的唯一出口**，
+    # 每一笔账都在这里记，调用方不会漏记也不会重记。
+    # 宿主项目要接监控，问它要一个快照就行（usage_snapshot()）。
+    usage_meter: Any = None
+
+    def __post_init__(self) -> None:
+        if self.usage_meter is None:
+            from .usage import UsageMeter
+            self.usage_meter = UsageMeter()
+
+    # ---------- 用量观测 ----------
+    def usage_snapshot(self):
+        """用量快照：调用次数、token、缓存命中率、按用途分的次数。
+
+        宿主项目接监控的入口就是这里——
+        不需要碰内部的 provider 或 span。
+        """
+        meter = self.usage_meter
+        if meter is None:
+            from .usage import UsageSnapshot
+            return UsageSnapshot()
+        return meter.snapshot()
+
+    def record_usage(self, res, purpose: str, target) -> None:
+        """记一次模型调用的用量。
+
+        记的是**实际发生**的调用——重试、修复回合各算各的。
+
+        为什么是公开的：结构化调用（情绪判定 / 记忆提取 / 审稿）
+        走的是 target 直连，不经过 client.chat，
+        Channel 那边要自己来记一笔（见 agent/channel.py）。
+        """
+        meter = self.usage_meter
+        if meter is None or not isinstance(res, dict):
+            return
+        from .usage import Usage
+        meter.record(Usage.from_payload(
+            res.get("usage", {}), purpose=purpose,
+            target=str(getattr(target, "name", "") or ""),
+            model=str(getattr(target, "model", "") or "")))
 
     # ---------- 路由与闸门 ----------
     def target_for(self, purpose: str, ctx: Context | None) -> Target:
@@ -167,6 +209,7 @@ class Client:
             res = target.chat(messages, schema=schema, temperature=temperature,
                               max_tokens=max_tokens, timeout_s=timeout_s,
                               purpose=purpose, tools=tools, tool_choice=tool_choice)
+            self.record_usage(res, purpose, target)
             if schema is not None and not tools:
                 parsed = self._parse(res.get("content", ""), schema)
                 if parsed is None:
@@ -207,10 +250,12 @@ class Client:
         self._guard(target, ctx)
         if not hasattr(target, "chat_streaming"):
             raise TargetError(f"{target.name} 不支持流式")
-        return target.chat_streaming(
+        res = target.chat_streaming(
             messages, schema=schema, temperature=temperature,
             max_tokens=max_tokens, timeout_s=timeout_s, purpose=purpose,
             tools=tools, tool_choice=tool_choice, on_delta=on_delta)
+        self.record_usage(res, purpose, target)
+        return res
 
     @staticmethod
     def _with_format_hint(messages: list[dict], schema: dict) -> list[dict]:
@@ -299,6 +344,9 @@ class Client:
                               timeout_s=timeout_s, purpose=purpose)
         except Exception:
             return {"content": "", "usage": {}, "parsed": None}
+        # 重试也是一次真实调用，也要记账——
+        # 否则「一次用户输入花了多少钱」会算少一半。
+        self.record_usage(res, purpose + ":retry", target)
         res["parsed"] = self._parse(res.get("content", ""), schema)
         return res
 

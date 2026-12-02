@@ -18,7 +18,7 @@
     两者回答的是不同问题，生命周期也不同。
 
 可见性：话题段是**谁和 AI 的对话**，就归谁。
-    只有 p_A / p_B，**没有 shared**——
+    只有私密层，**没有 shared**——
     A 和 AI 私下说的话，B 不该因为「B 也在跟 AI 聊」就看到。
 
 分段判据（三条，任一满足就封段）：
@@ -52,7 +52,7 @@ REASON_IDLE = "idle_timeout"      # 空闲太久
 REASON_EXPLICIT = "explicit_end"   # 用户说了结束
 REASON_OPEN = ""                  # 还没封
 
-SCOPES = ("p_A", "p_B")
+SCOPES = ("private",)
 
 
 @dataclass
@@ -74,7 +74,7 @@ class Episode:
     """一个话题段。"""
 
     id: str = ""
-    scope: str = "p_A"
+    scope: str = "private"
     topic: str = ""
     session_id: str = ""
     started_at: str = ""
@@ -120,7 +120,7 @@ class EpisodeHit:
     这样下钻控制器与工具渲染不用关心它来自哪一层。
     """
 
-    scope: str = "p_A"
+    scope: str = "private"
     file: str = ""
     text: str = ""
     fact_type: str = "情景"
@@ -221,7 +221,7 @@ class BaseEpisodeStore:
         写完就封段。
         """
         if scope not in SCOPES:
-            raise ValueError(f"话题段只归个人：{scope!r}（可用 p_A / p_B）")
+            raise ValueError(f"话题段只归私密层：{scope!r}（可用 private）")
         now = now or datetime.now(timezone.utc)
         topic = (topic or "").strip()
         ep = self._current(scope)
@@ -301,7 +301,20 @@ class BaseEpisodeStore:
     def read(self, scope: str, episode_id: str) -> Episode | None:
         return self._load(scope, episode_id)
 
+    def _check_scope(self, scope: str) -> str:
+        """层名校验。
+
+        话题段只归私密层（没有 shared，也没有按人分的层）。
+        未知层名一律拒绝——静默地返回空列表会让人以为
+        「查不到」其实是「写错了层名」。
+        """
+        if scope not in SCOPES:
+            raise ValueError(f"话题段只归私密层：{scope!r}（可用 private）")
+        return scope
+
     def list_episodes(self, scope: str | None = None) -> list[Episode]:
+        if scope is not None:
+            self._check_scope(scope)
         out = self._all(scope)
         out.sort(key=lambda e: e.started_at or "")
         return out
@@ -312,6 +325,7 @@ class BaseEpisodeStore:
 
         返回 [(话题段, 命中度)]，命中度高的在前。
         """
+        self._check_scope(scope)
         q = (query or "").strip()
         if not q:
             return []
@@ -341,8 +355,8 @@ class EpisodeStore(BaseEpisodeStore):
     """文件版话题段（MD 真相源）。
 
     目录：
-        memories/episodes/p_A/<episode_id>.md
-        memories/episodes/p_B/<episode_id>.md
+        memories/episodes/private/A/<episode_id>.md
+        memories/episodes/private/B/<episode_id>.md
     """
 
     def __init__(self, root: Path | str) -> None:
@@ -352,9 +366,10 @@ class EpisodeStore(BaseEpisodeStore):
 
     # ---- 路径 ----
     def _scope_dir(self, scope: str) -> Path:
+        # 私密层只有一个：private/（本机用户自己的对话）。
         if scope not in SCOPES:
-            raise ValueError(f"话题段只归个人：{scope!r}")
-        return self.root / scope
+            raise ValueError(f"话题段只归私密层：{scope!r}")
+        return self.root / "private"
 
     def _path(self, scope: str, episode_id: str) -> Path:
         return self._scope_dir(scope) / f"{episode_id}.md"
@@ -518,4 +533,11 @@ def _parse(raw: str, scope: str, episode_id: str) -> Episode | None:
 
 
 def _new_id(now: datetime) -> str:
-    return f"ep_{now.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4]}"
+    # 命名规范：**日期-时分秒-短哈希**，全部用 `-` 分隔，日期可读。
+    #
+    # 为什么去掉 `ep_` 前缀：目录名 `episodes/` 已经说明了这是什么，
+    # 文件名里再带一遍是冗余——而冗余前缀会让「按名字排序」
+    # 和「按时间排序」对不上。
+    # 为什么短哈希留 4 位：同一秒内封两段的话题是有可能的，
+    # 4 位十六进制（65536 种）足够撞不出来。
+    return f"{now.strftime('%Y-%m-%d-%H%M%S')}-{uuid.uuid4().hex[:4]}"

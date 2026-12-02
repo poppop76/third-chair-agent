@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from ..core.observe import ObserveStore
-from ..core.protocol import Context
+from ..core.protocol import Context, PRIVATE
 from ..core.report import ReportLog
 from ..memory.carry import CarryLedger, InMemoryCarryLedger
 from ..memory.channel import HintChannel
@@ -48,8 +48,12 @@ class Storage(Protocol):
         ...
 
     def search(self, query: str, ctx: Context,
-               top_k: int | None = None) -> list[Any]:
-        """检索。**必须**只返回 ctx.allowed_scopes 里的层。"""
+               top_k: int | None = None,
+               layers: tuple[str, ...] = ("L1",)) -> list[Any]:
+        """检索。**必须**只返回 ctx.allowed_scopes 里的层。
+
+        layers 决定查哪一层记忆（见 FileStorage.search）。
+        """
         ...
 
     def list_scope_entries(self, scope: str) -> list[Any]:
@@ -76,9 +80,9 @@ class FileStorage:
 
     目录结构（全部在 root 下面，**不碰工作目录**）：
         root/memories/shared/*.md      双方可见
-        root/memories/p_A/*.md         A 私密
-        root/memories/p_B/*.md         B 私密
-        root/memories/index/*.npy      向量分片（可随时重建）
+        root/memories/private/A/*.md   A 私密
+        root/memories/private/B/*.md   B 私密
+        root/memories/index/*.sqlite   向量索引（可随时重建）
         root/state/users/*.json        用户状态（当前性格）
     """
 
@@ -94,6 +98,7 @@ class FileStorage:
         from ..memory.episode import EpisodeStore
         from ..memory.impression import ImpressionStore
         from ..memory.index import VectorIndex
+        from ..memory.media import MediaStore
         from ..memory.retrieve import Retriever
         from ..memory.store import MemoryStore
 
@@ -113,7 +118,7 @@ class FileStorage:
             else self.root / "models" / "embedder")
         self.index = VectorIndex(self.store, self.embedder)
         # L2 印象层（v4.8）：关于人的**可变**判断。
-        # 按**观察者**分目录（p_A / p_B），没有 shared——
+        # 按**观察者**分目录（private/<owner>），没有 shared——
         # 「B 不喜欢被追问」是 A 的观察，B 不该看到。
         self.impressions = ImpressionStore(self.memories / "impressions")
         # 提示池：对方那边「有一件想让你知道、但不想明说」的事。
@@ -132,8 +137,10 @@ class FileStorage:
         from ..memory.observation import ObservationStore
         self.observations = ObservationStore(self.memories / "observations")
         # L3 情景层：一整件事的原文（按话题切）。
-        # 话题段是**谁和 AI 的对话**就归谁，所以只有 p_A / p_B，没有 shared。
+        # 话题段是**谁和 AI 的对话**就归谁，所以只有私密层，没有 shared。
         self.episodes = EpisodeStore(self.memories / "episodes")
+        # 图片：和记忆同一个真相源目录，scope 分层 + 月份分目录。
+        self.media = MediaStore(self.memories / "media")
         self.retriever = Retriever(self.store, self.index, self.embedder,
                                    floor=cosine_floor, top_k=top_k,
                                    strong_floor=strong_floor,
@@ -147,10 +154,17 @@ class FileStorage:
 
     # ---- 存储协议 ----
     def append(self, scope: str, fact_type: str, text: str,
-               *, topic: list[str] | None = None,
+               *, owner: str | None = None,
+               topic: list[str] | None = None,
                confirmed: bool = False) -> MemoryItem:
-        entry = self.store.append(scope, fact_type, text, topic=topic,
-                                  confirmed=confirmed)
+        """写一条记忆。
+
+        owner 是**条目的属性**（这条是谁的）：
+            私密层只有**一个**（private），scope 字符串里没有身份信息，
+            所以「这条是谁的」必须由调用方明确告诉存储层。
+        """
+        entry = self.store.append(scope, fact_type, text, owner=owner,
+                                  topic=topic, confirmed=confirmed)
         # 写完立刻重算这一层的索引。
         # 否则「刚记下的事马上问」会查不到——记忆写入与可检索之间
         # 不该有时间差。
@@ -166,7 +180,8 @@ class FileStorage:
     def search(self, query: str, ctx: Context,
                top_k: int | None = None,
                floor: float | None = None,
-               expand: bool = False) -> list[MemoryItem]:
+               expand: bool = False,
+               layers: tuple[str, ...] = ("L1",)) -> list[MemoryItem]:
         # **floor / expand 必须在这里也接受**（v4.8）。
         #
         # 记忆工具调用的是 retriever.search(query, ctx, floor=..., expand=True)。
@@ -179,7 +194,8 @@ class FileStorage:
         #     然后自动改用另一个能用的工具，于是**功能降级但看起来正常**。
         # 所以存储层的 search 必须与检索器**同签名**。
         hits = self.retriever.search(query, ctx, top_k=top_k,
-                                     floor=floor, expand=expand)
+                                     floor=floor, expand=expand,
+                                     layers=layers)
         out: list[MemoryItem] = []
         for h in hits:
             out.append(MemoryItem(
@@ -187,6 +203,7 @@ class FileStorage:
                 content_hash=h.content_hash, scope=h.scope, file=h.file,
                 key=f"{h.file}#{h.content_hash}", score=float(h.score),
                 line_start=h.line_start,
+                owner=getattr(h, "owner", "") or None,
                 mentions=h.mentions,
                 mentioned_at=list(h.mentioned_at),
                 created_at=h.created_at,
@@ -208,14 +225,26 @@ class FileStorage:
         """
         return float(getattr(self.retriever, "strong_floor", 0.52))
 
-    def list_scope_entries(self, scope: str) -> list[Any]:
-        return self.store.list_scope_entries(scope)
+    def list_scope_entries(self, scope: str,
+                           *, owner: str | None = None) -> list[Any]:
+        return self.store.list_scope_entries(scope, owner=owner)
 
-    def list_scope_items(self, scope: str) -> list[MemoryItem]:
-        return self.store.list_scope_items(scope)
+    def list_scope_items(self, scope: str,
+                         *, owner: str | None = None) -> list[MemoryItem]:
+        return self.store.list_scope_items(scope, owner=owner)
 
     def sync(self) -> dict:
-        return self.index.sync_all()
+        """把派生索引与真相源对齐。
+
+        顺序不能换：
+            1. 重建 —— 把非 IN_SYNC 的文件重新入索引；
+            2. 对账 —— 账本说的块数与向量表实际行数对不上就重建账本；
+            3. 清理 —— 旧载体（.npy/.meta.json）在新库建好之后就是冗余。
+        """
+        stats = dict(self.index.sync_all())
+        stats.update(self.index.reconcile())
+        stats["legacy_removed"] = self.index.cleanup_legacy()
+        return stats
 
     def close(self) -> None:
         # Windows 上 memmap 句柄不释放会导致目录删不掉。
@@ -300,12 +329,13 @@ class InMemoryStorage:
         self.date_mode = DateModeStore()
 
     def append(self, scope: str, fact_type: str, text: str,
-               *, topic: list[str] | None = None,
+               *, owner: str | None = None,
+               topic: list[str] | None = None,
                confirmed: bool = False) -> MemoryItem:
         h = content_hash(text)
         item = MemoryItem(text=text, fact_type=fact_type, content_hash=h,
                           scope=scope, file="memory", key=f"memory#{h}",
-                          owner=None if scope == "shared" else scope[-1],
+                          owner=owner,
                           topic=list(topic or []),
                           confirmed=confirmed)
         self._scopes.setdefault(scope, []).append(item)
@@ -320,7 +350,8 @@ class InMemoryStorage:
     def search(self, query: str, ctx: Context,
                top_k: int | None = None,
                floor: float | None = None,
-               expand: bool = False) -> list[MemoryItem]:
+               expand: bool = False,
+               layers: tuple[str, ...] = ("L1",)) -> list[MemoryItem]:
         # floor / expand 与文件后端**同签名**（v4.8）。
         # 记忆工具是按统一签名调用的，签名少一个可选参数就是
         # 「工具每次调用都失败」——而失败被吞掉，看起来只是效果差一点。
@@ -333,7 +364,12 @@ class InMemoryStorage:
         floor = self.floor if floor is None else floor
         out: list[MemoryItem] = []
         for scope in sorted(ctx.allowed_scopes):
+            # 私密层只有一个 -> 隔离靠**行级归属**：
+            #     只取 owner 是「我」的那些条目。
+            owner = ctx.user if scope == PRIVATE else None
             for item in self._scopes.get(scope, []):
+                if owner and item.owner and item.owner != owner:
+                    continue
                 # 类型名也算进可检索文本（与文件后端一致）：
                 # 「我们有哪些纪念日」这类按类型问的查询，
                 # 目标记忆的正文里往往没有「纪念日」三个字。
@@ -351,7 +387,7 @@ class InMemoryStorage:
         #      （调解形态下 allowed_scopes 只有 shared，于是没有印象）；
         #   2. 状态——只有 active 的（证据够、没过期、没被否认）。
         # 印象不参与事实的 floor 线：它有自己的相关度门槛。
-        scope = f"p_{ctx.user}"
+        scope = PRIVATE
         if scope in ctx.allowed_scopes:
             try:
                 matches = self.impressions.match(query, ctx.user)
@@ -373,11 +409,25 @@ class InMemoryStorage:
                 ))
         return out
 
-    def list_scope_entries(self, scope: str) -> list[Any]:
-        return list(self._scopes.get(scope, []))
+    def list_scope_entries(self, scope: str,
+                           *, owner: str | None = None) -> list[Any]:
+        return self._filtered(scope, owner)
 
-    def list_scope_items(self, scope: str) -> list[MemoryItem]:
-        return list(self._scopes.get(scope, []))
+    def list_scope_items(self, scope: str,
+                         *, owner: str | None = None) -> list[MemoryItem]:
+        return self._filtered(scope, owner)
+
+    def _filtered(self, scope: str, owner: str | None) -> list:
+        """按 owner 过滤。
+
+        私密层只有一个，隔离靠**行级归属**——
+        空的 owner 一律放行（宁可多给，也不因缺字段丢记忆）。
+        """
+        items = list(self._scopes.get(scope, []))
+        if not owner:
+            return items
+        return [i for i in items if not getattr(i, "owner", None)
+                or getattr(i, "owner", None) == owner]
 
     def sync(self) -> dict:
         return {"rebuilt": 0, "skipped": len(self._all())}

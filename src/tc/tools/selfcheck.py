@@ -24,7 +24,6 @@ def _check(name: str, consequence: str):
 def run(root: Path) -> tuple[list[dict], bool]:
     from ..app import App
     from ..config import load_config
-    from ..infra.http import get_json
 
     results: list[dict] = []
 
@@ -42,17 +41,19 @@ def run(root: Path) -> tuple[list[dict], bool]:
     cfg = load_config(root)
     app = App(cfg)
 
-    # 2 Ollama
-    try:
-        data = get_json(f"{cfg.llm.base_url}/api/tags", timeout=3)
-        names = [m.get("name", "") for m in data.get("models", [])]
-        ok = any(cfg.llm.model in n for n in names)
-        add("Ollama 常驻可用", ok,
-            f"{cfg.llm.base_url} · 已装 {names or '无'}",
-            "每次首次回答多等 10 秒")
-    except Exception as e:
-        add("Ollama 常驻可用", False, f"{cfg.llm.base_url} 不可达（{e}）",
-            "每次首次回答多等 10 秒")
+    # 2 模型端点
+    #
+    # v4.9 起只用 API 模型，Ollama 已经不参与推理了（App._build_local 恒返回 None）。
+    # 所以这里查的是「远端端点配好了没有」，
+    # 而不是「Ollama 是不是开着」——后者会一直误报成阻塞项。
+    if cfg.remote.enabled and cfg.remote.base_url:
+        add("模型端点已配置", True,
+            f"{cfg.remote.provider} · {cfg.remote.base_url} · {cfg.remote.model}",
+            "没有端点就没有回复")
+    else:
+        add("模型端点已配置", False,
+            f"[llm_remote] 未启用（enabled={cfg.remote.enabled}）",
+            "没有端点就没有回复")
 
     # 3/4 嵌入器
     add("嵌入器就位", True, f"{app.embedder.name}（dim={app.embedder.dim}）",
@@ -62,7 +63,6 @@ def run(root: Path) -> tuple[list[dict], bool]:
 
     # 5/6/7 待填项
     filled = {
-        "Ollama 版本号已记录": bool(cfg.llm.model),
         "代码托管位置已定": True,
         "提示词评审人已定": True,
     }
@@ -81,37 +81,66 @@ def run(root: Path) -> tuple[list[dict], bool]:
         f"重建 {info.get('rebuilt', 0)} 个文件，跳过 {info.get('skipped', 0)} 个",
         "环境问题拖到第 3 天才暴露")
 
-    # 10 评测集
-    eval_path = root / "bench" / "eval_set.toml"
-    n = 0
-    if eval_path.exists():
-        try:
-            import tomllib
-            with open(eval_path, "rb") as f:
-                n = len(tomllib.load(f).get("group") or [])
-        except Exception:
-            n = eval_path.read_text(encoding="utf-8").count("[[group]]")
-    add("评测集就绪", n >= 20, f"bench/eval_set.toml 有 {n} 组（需要 ≥ 20）",
-        "下周评测要现写语料，评测被压缩成一小时赶工")
+    # 10 评测集与供应商清单
+    #
+    # 为什么这两项不再检查：
+    #     评测资产（bench/）**不进版本库**——它包含模型输出原文，
+    #     属于评测留痕，不是产品运行的一部分。
+    #     仓库里没有评测集是**正常状态**，把它当阻塞项是误报。
+    #     要跑评测的人自己准备语料即可（见 docs/memory-design.md）。
+    if (root / "bench").exists():
+        eval_path = root / "bench" / "eval_set.toml"
+        n = 0
+        if eval_path.exists():
+            try:
+                import tomllib
+                with open(eval_path, "rb") as f:
+                    n = len(tomllib.load(f).get("group") or [])
+            except Exception:
+                n = eval_path.read_text(encoding="utf-8").count("[[group]]")
+        add("评测集就绪", n >= 20, f"bench/eval_set.toml 有 {n} 组（需要 ≥ 20）",
+            "下周评测要现写语料，评测被压缩成一小时赶工")
 
-    # 10b 供应商清单
-    vendor_path = root / "bench" / "vendors.toml"
-    nv = 0
-    if vendor_path.exists():
-        try:
-            import tomllib
-            with open(vendor_path, "rb") as f:
-                nv = len(tomllib.load(f).get("vendor") or [])
-        except Exception:
-            nv = 0
-    add("供应商清单就绪", nv >= 1, f"bench/vendors.toml 有 {nv} 家", "评测无从下手")
+    # 10c 凭证扫描
+    #
+    # 为什么放在开工检查里：
+    #     凭证一旦进了版本库就等于公开了——
+    #     删文件不算数，Git 历史还在，而且那份历史可以被克隆。
+    #     开工前扫一次，成本是几秒，代价是一次泄露是没有上限的。
+    try:
+        import subprocess
+        import sys as _sys
+        scan = root / "tools" / "scan_secrets.py"
+        if not scan.exists():
+            add("仓库无明文凭证", True, "未安装扫描器（跳过）", "凭证进版本库 = 公开")
+        else:
+            proc = subprocess.run(
+                [_sys.executable, str(scan), "--no-history"],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", cwd=str(root))
+            clean = proc.returncode == 0
+            detail = "扫描通过" if clean else "**发现疑似凭证**，见 docs/secret-handling.md"
+            add("仓库无明文凭证", clean, detail,
+                "凭证进版本库 = 公开；删文件不算数，Git 历史还在")
+    except Exception as e:
+        add("仓库无明文凭证", False, f"{type(e).__name__}: {e}",
+            "凭证进版本库 = 公开；删文件不算数，Git 历史还在")
 
     # 11/12 审计与 CI
-    from ..audit.leak_test import audit_leak
-    report = audit_leak(app)
-    add("泄露审计可跑", report.passed,
-        f"{report.passed_count}/{report.total} 条通过",
-        "隔离没有回归保护，一次重构就能击穿")
+    #
+    # 审计要**写**合成探针才能测「写进去的东西会不会泄出去」，
+    # 所以它必须跑在沙箱里——直接跑在真实 app 上，
+    # 每做一次开工检查，用户的真实记忆里就多一批假数据。
+    from ..audit.leak_test import audit_leak, sandbox_app
+    try:
+        with sandbox_app(root) as sandbox:
+            report = audit_leak(sandbox)
+        add("泄露审计可跑", report.passed,
+            f"{report.passed_count}/{report.total} 条通过",
+            "隔离没有回归保护，一次重构就能击穿")
+    except Exception as e:
+        add("泄露审计可跑", False, f"{type(e).__name__}: {e}",
+            "隔离没有回归保护，一次重构就能击穿")
 
     return results, all(r["ok"] for r in results)
 
