@@ -1,0 +1,1983 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://third-chair.local/contract/tc-account-v1.schema.json",
+  "title": "第三把椅子 · 账号域契约 v1",
+  "description": "账号域 = 身份与关系 + 只投递不存储的中转。\n\n**这里没有记忆。** 记忆、聊天、日记、调用链、观察数据\n一行都不进这个域——它们只在设备上。\n\n设备域的契约是另一份（tc-api-v1），跑在 127.0.0.1 上。\n\n四条硬规矩：\n1. 只用能跨语言序列化的类型（请求与响应都是 JSON）；\n2. 可见性用字符串枚举；\n3. 错误分类用固定枚举；\n4. 每轮一个 trace_id。\n\n另外：**服务器不知道迁移包的口令**，也**不存匹配码明文**。",
+  "type": "object",
+  "$defs": {
+    "ErrorCode": {
+      "type": "string",
+      "enum": [
+        "degraded",
+        "timeout",
+        "budget",
+        "privacy",
+        "provider",
+        "internal",
+        "protocol",
+        "quality",
+        "truncated",
+        "empty",
+        "unauthorized",
+        "conflict",
+        "not_found",
+        "expired"
+      ],
+      "description": "错误分类。宿主照着分支显示即可。\nunauthorized = 令牌不对 / 过期；conflict = 状态冲突（比如已有绑定又要匹配）；expired = 码或邀请过期。"
+    },
+    "TraceId": {
+      "type": "string"
+    },
+    "MemberId": {
+      "type": "string",
+      "pattern": "^u_[0-9a-f]{10}$",
+      "description": "成员标识。设备级——每个安装一个，与账号是多对一。"
+    },
+    "Platform": {
+      "type": "string",
+      "enum": [
+        "android",
+        "ios",
+        "harmony"
+      ]
+    },
+    "Account": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "acc_ + 12 hex。"
+        },
+        "phone": {
+          "type": "string",
+          "description": "登录名。"
+        },
+        "created_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "phone"
+      ]
+    },
+    "Device": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "member_id": {
+          "$ref": "#/$defs/MemberId"
+        },
+        "platform": {
+          "$ref": "#/$defs/Platform"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "last_seen_at": {
+          "type": "string"
+        },
+        "display_name": {
+          "type": "string",
+          "description": "对方看到的名字。**设备级**——一个账号多台设备，各自定义。"
+        }
+      },
+      "required": [
+        "id",
+        "member_id",
+        "platform"
+      ]
+    },
+    "AuthReply": {
+      "type": "object",
+      "description": "注册 / 登录的结果。\n\naccess 短期（小时级），refresh 长期（30~90 天）——**登录一次，长期不用重登**。\nrefresh 每次刷新都会轮换，旧的作废。",
+      "properties": {
+        "access_token": {
+          "type": "string",
+          "description": "JWT。"
+        },
+        "refresh_token": {
+          "type": "string",
+          "description": "长期令牌。存设备安全存储。"
+        },
+        "expires_in": {
+          "type": "integer",
+          "description": "access 还有多久过期（秒）。"
+        },
+        "account": {
+          "$ref": "#/$defs/Account"
+        },
+        "device": {
+          "$ref": "#/$defs/Device"
+        }
+      },
+      "required": [
+        "access_token",
+        "refresh_token",
+        "account",
+        "device"
+      ]
+    },
+    "RefreshReply": {
+      "type": "object",
+      "properties": {
+        "access_token": {
+          "type": "string"
+        },
+        "refresh_token": {
+          "type": "string",
+          "description": "轮换后的新令牌。旧的**立刻作废**——\n\n只有一条例外：**宽限期（约 60 秒）内**旧令牌还能再用一次。\n这是给「服务已经把新令牌发出去了、响应却丢在半路」准备的保险；\n超出宽限期，旧令牌就彻底废了。\n\n（注销的会话不受这条例外保护：revoked 就是 revoked。）"
+        },
+        "expires_in": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "access_token",
+        "refresh_token"
+      ],
+      "description": "刷新结果。**refresh 每次都轮换**——旧的立刻作废（宽限期除外，见下）。"
+    },
+    "BindingView": {
+      "type": "object",
+      "description": "当前的绑定关系。",
+      "properties": {
+        "bound": {
+          "type": "boolean"
+        },
+        "peer": {
+          "type": "object",
+          "description": "对方。**只有双方都同意之后才有。**",
+          "properties": {
+            "account_id": {
+              "type": "string"
+            },
+            "member_id": {
+              "$ref": "#/$defs/MemberId"
+            },
+            "name": {
+              "type": "string",
+              "description": "对方给自己起的名字。"
+            }
+          }
+        },
+        "relation_id": {
+          "type": "string",
+          "description": "关系 id。**双方各自派生**（sha256(sorted([my_id, peer_id]))[:16]），服务端只存一份好查。"
+        },
+        "bound_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "bound"
+      ]
+    },
+    "BindRequestView": {
+      "type": "object",
+      "description": "一个匹配请求。",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "issued",
+            "redeemed",
+            "accepted",
+            "declined",
+            "expired"
+          ]
+        },
+        "peer_name": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "expires_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "state"
+      ]
+    },
+    "InviteCode": {
+      "type": "object",
+      "description": "匹配码。\n\n**明文只返回这一次**——之后服务器只有摘要。\n**所有用户的码不得重复。**\n\n码会**定期轮换**：\n- 用户重新签发时，**之前那个码立刻失效**；\n- 到期（24 小时）也自动失效。\n\n（已被人用掉的码不能被第二个人再用——否则先来的那个人会被静默覆盖。）",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "8 位，31 个字符的字符集（去掉了容易读错的 0 O 1 I L）。**大小写不敏感**。"
+        },
+        "uri": {
+          "type": "string",
+          "description": "二维码内容：thirdchair://join?code=XXXXXXXX"
+        },
+        "expires_at": {
+          "type": "string",
+          "description": "这个码什么时候失效（24 小时后）。"
+        }
+      },
+      "required": [
+        "code",
+        "uri",
+        "expires_at"
+      ]
+    },
+    "ShareSettings": {
+      "type": "object",
+      "description": "共享设置。**权限设置，跟账号绑定**——换设备不丢。\n\n行程的**原始数据**（坐标、锚点）仍然只在设备上。",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "大开关。默认**关**。"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "mileage",
+              "stays",
+              "schedule",
+              "places"
+            ]
+          },
+          "description": "开着的小权限。places（地点锚点）默认关。"
+        }
+      },
+      "required": [
+        "enabled",
+        "fields"
+      ]
+    },
+    "ShareRequestView": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "from_name": {
+          "type": "string",
+          "description": "谁请求的。"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "approved",
+            "declined",
+            "expired",
+            "revoked"
+          ]
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "expires_at": {
+          "type": "string"
+        },
+        "to_name": {
+          "type": "string",
+          "description": "发给谁。**只在「我发出的」列表里有。**"
+        }
+      },
+      "required": [
+        "id",
+        "state"
+      ]
+    },
+    "DateInviteView": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "from_name": {
+          "type": "string"
+        },
+        "minutes": {
+          "type": "integer"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "accepted",
+            "declined",
+            "expired"
+          ]
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "expires_at": {
+          "type": "string"
+        },
+        "start_at": {
+          "type": "string",
+          "description": "约会开始时刻。"
+        },
+        "to_name": {
+          "type": "string",
+          "description": "发给谁。**只在「我发出的」列表里有。**"
+        },
+        "session_expires_at": {
+          "type": "string",
+          "description": "约会窗口什么时候结束（= start_at + minutes）。\n**只在已答应的邀请里有。**"
+        },
+        "accepted_at": {
+          "type": "string",
+          "description": "什么时候被答应的。**只在已答应的邀请里有。**"
+        }
+      },
+      "required": [
+        "id",
+        "state"
+      ]
+    },
+    "RelayItemView": {
+      "type": "object",
+      "description": "信箱里的一件。**取走即删**。",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "hint",
+            "notice",
+            "match_request",
+            "share_request",
+            "date_invite"
+          ],
+          "description": "这一件是什么。**五种，够覆盖所有场景**：\n\n- `hint` —— AI 生成的隐蔽提示（**用户内容**，最敏感的一种）\n- `notice` —— 状态变化通知（绑定/共享/约会的结果；具体看 payload.event）\n- `match_request` —— 有人用我的匹配码（等我确认）\n- `share_request` —— 共享请求（等我同意）\n- `date_invite` —— 约会邀请（等我答应）"
+        },
+        "payload": {
+          "type": "object",
+          "description": "内容。**形状由 kind 决定**：\n\n- `hint`：{ text, label? }\n- `notice`：{ event, message?, ... }（event 说明是什么事）\n- `match_request`：{ request_id, from_name? }\n- `share_request`：{ request_id, fields, from_name? }\n- `date_invite`：{ invite_id, start_at, minutes, from_name? }"
+        },
+        "created_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "payload"
+      ]
+    },
+    "MigrationPackageView": {
+      "type": "object",
+      "description": "一个迁移包。**服务器只见密文。**",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "mig_ + 16 hex，不可枚举。"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "包里有什么。"
+        },
+        "size_bytes": {
+          "type": "integer"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "expires_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "items",
+        "expires_at"
+      ]
+    },
+    "ErrorReply": {
+      "type": "object",
+      "properties": {
+        "error_code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "error_detail": {
+          "type": "string"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        }
+      },
+      "required": [
+        "error_code"
+      ]
+    },
+    "LivePosition": {
+      "type": "object",
+      "description": "一个位置点。\n\n**约会模式**用的——比共享行程的聚合值敏感得多。\n\n**服务端会把坐标降精度**（默认保留 3 位小数，约 100 米）：\n对方能看到「他在公司附近」，但看不到「他在 XX 路 23 号」。\n降精度是**服务端**做的，不指望客户端。",
+      "properties": {
+        "lat": {
+          "type": "number",
+          "description": "纬度。"
+        },
+        "lng": {
+          "type": "number",
+          "description": "经度。"
+        },
+        "accuracy": {
+          "type": "number",
+          "description": "定位精度（米）。**服务端会把它抬到不低于降精度后的量级**——\n报一个 5 米但实际只给 100 米，是误导。"
+        },
+        "at": {
+          "type": "string",
+          "description": "采集时刻。"
+        }
+      },
+      "required": [
+        "lat",
+        "lng",
+        "at"
+      ]
+    },
+    "LivePositionView": {
+      "type": "object",
+      "description": "对方当前位置。**取最新一条**——服务器不留历史。",
+      "properties": {
+        "peer": {
+          "type": "object",
+          "properties": {
+            "account_id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string",
+              "description": "对方给自己起的名字。"
+            }
+          }
+        },
+        "position": {
+          "$ref": "#/$defs/LivePosition"
+        },
+        "expires_at": {
+          "type": "string",
+          "description": "这一条什么时候失效（短 TTL）。"
+        }
+      }
+    },
+    "BlockedList": {
+      "type": "object",
+      "description": "我拉黑的人。**拉黑是双向生效的**——拉黑之后双方都不能再发起匹配。",
+      "properties": {
+        "blocked": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "account_id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "required": [
+        "blocked"
+      ]
+    },
+    "SharePayload": {
+      "type": "object",
+      "description": "共享出去的行程**聚合值**。\n\n**只有聚合值，没有坐标、没有起终点。**\nplaces 只有用户自己开了才带，而且只能是**语义锚点**（「家」「公司」），不是坐标。\n\n**这个 schema 带 additionalProperties: false 是故意的——它是隐私护栏。**\n多一个字段（比如 lat / lng / 坐标数组）整条请求就被拒。\n没有它的话，一个坏掉的（或被攻陷的）客户端就能把原始坐标传上我们的服务器，\n而「记忆和坐标不上云」这条承诺就破了。\n（另外服务端还会按授权交集**再裁剪一次**——不指望客户端只传该传的。）",
+      "properties": {
+        "mileage": {
+          "type": "number",
+          "description": "总里程（公里）。**聚合值**，不是路径。"
+        },
+        "stays": {
+          "type": "number",
+          "description": "停留总时长（分钟）。"
+        },
+        "schedule": {
+          "type": "array",
+          "description": "作息概览。**时段 + 场所锚点**，没有坐标。\n不写 day = 每天都这样。",
+          "items": {
+            "type": "object",
+            "properties": {
+              "day": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 6,
+                "description": "星期几（0=周一）。不填 = 每天都这样。"
+              },
+              "from": {
+                "type": "string",
+                "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+                "description": "开始时刻 HH:MM。"
+              },
+              "to": {
+                "type": "string",
+                "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+                "description": "结束时刻 HH:MM。"
+              },
+              "place": {
+                "type": "string",
+                "maxLength": 32,
+                "description": "场所**锚点**（「家」「公司」），**不是坐标**。"
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "places": {
+          "type": "array",
+          "description": "地点**锚点**（语义标签，比如「家」「公司」），**不是坐标**。\n默认关——它比里程敏感得多（它等于告诉对方你住哪）。",
+          "items": {
+            "type": "string",
+            "maxLength": 32
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "paths": {
+    "/v1/health": {
+      "get": {
+        "summary": "版本握手",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "contract_version": {
+                      "type": "string",
+                      "const": "v1"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "contract_version"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/register": {
+      "post": {
+        "summary": "注册（手机号 + 密码，无短信验证码）",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "phone": {
+                    "type": "string",
+                    "description": "登录名。"
+                  },
+                  "password": {
+                    "type": "string",
+                    "description": "明文只在这一刻出现，服务器只存 scrypt 哈希。"
+                  },
+                  "member_id": {
+                    "$ref": "#/$defs/MemberId"
+                  },
+                  "platform": {
+                    "$ref": "#/$defs/Platform"
+                  },
+                  "push_token": {
+                    "type": "string",
+                    "description": "推送令牌，可空。"
+                  }
+                },
+                "required": [
+                  "phone",
+                  "password",
+                  "member_id",
+                  "platform"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/AuthReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/login": {
+      "post": {
+        "summary": "登录",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "phone": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  },
+                  "member_id": {
+                    "$ref": "#/$defs/MemberId"
+                  },
+                  "platform": {
+                    "$ref": "#/$defs/Platform"
+                  },
+                  "push_token": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "phone",
+                  "password",
+                  "member_id",
+                  "platform"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/AuthReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/refresh": {
+      "post": {
+        "summary": "换 access token（refresh 轮换）",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "refresh_token": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "refresh_token"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/RefreshReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/logout": {
+      "post": {
+        "summary": "注销（吊销该设备的全部会话）",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "refresh_token": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "refresh_token"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/me": {
+      "get": {
+        "summary": "我：账号 + 设备 + 绑定状态",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "account": {
+                      "$ref": "#/$defs/Account"
+                    },
+                    "devices": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/Device"
+                      }
+                    },
+                    "binding": {
+                      "$ref": "#/$defs/BindingView"
+                    },
+                    "share_settings": {
+                      "$ref": "#/$defs/ShareSettings"
+                    }
+                  },
+                  "required": [
+                    "account",
+                    "devices",
+                    "binding"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/bind": {
+      "get": {
+        "summary": "当前的绑定关系",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/BindingView"
+                }
+              }
+            }
+          }
+        },
+        "description": "当前的绑定关系。没有绑定就是 {\"bound\": false}。"
+      },
+      "delete": {
+        "summary": "解除绑定（不删记忆）",
+        "description": "解除绑定。**双方同时解除**——绑定是两行，只解一边就是单边状态。\n**不删记忆**（记忆在用户设备上，服务器管不着）。\n**幂等**：本来就没绑也回 ok。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/bind/request": {
+      "post": {
+        "summary": "申请一个匹配码",
+        "description": "签发一个匹配码。**明文只返回这一次**——之后服务器只有摘要。\n\n重新签发会**立刻作废**之前那个码（这就是「定期轮换」）。\n已经在等我确认的请求**不受影响**。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/InviteCode"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/bind/redeem": {
+      "post": {
+        "summary": "用对方的匹配码发起匹配",
+        "description": "用对方的匹配码发起匹配。\n\n返回「等待对方确认」——**单向不算匹配**。\n**幂等**：同一个码重复提交不会产生第二个请求（移动端网络重试是常态）。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "description": "对方给你的 8 位码。"
+                  }
+                },
+                "required": [
+                  "code"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/bind/pending": {
+      "get": {
+        "summary": "待我确认的匹配请求",
+        "description": "待我确认的匹配请求。\n\n对方 App 拿这个接口轮询；收到后弹窗提醒。\n每一项带**对方的昵称**——这是发起方认出「是不是 TA」的唯一依据。",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "requests": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/BindRequestView"
+                      }
+                    }
+                  },
+                  "required": [
+                    "requests"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/bind/respond": {
+      "post": {
+        "summary": "确认 / 拒绝匹配请求",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "accept": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "request_id",
+                  "accept"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "relation_id": {
+                      "type": "string"
+                    },
+                    "peer": {
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "确认 / 拒绝匹配请求。\n\n**只有发起方能拍板**。\n确认后双方各自拿到同一个关系 id（由双方成员标识派生，服务器不参与）。\n**幂等**：重复提交返回同一个结果。"
+      }
+    },
+    "/v1/share/settings": {
+      "get": {
+        "summary": "共享设置（权限，跟账号绑定）",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/ShareSettings"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "改共享设置",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean",
+                    "description": "大开关。**关掉 = 撤销授权**：\n已经共享出去的快照**立刻删掉**，不是留着不给了。"
+                  },
+                  "fields": {
+                    "type": "array",
+                    "description": "我愿意共享哪些项。**这是最终裁决**——\n实际共享的 = 这里 ∩ 对方请求的。\n去掉某一项之后，已经共享出去的那部分也会被裁掉。",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "mileage",
+                        "stays",
+                        "schedule",
+                        "places"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "enabled"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/ShareSettings"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/share/request": {
+      "post": {
+        "summary": "请求对方共享行程数据",
+        "description": "请求对方共享行程数据。\n\n**必须对方同意**——不是单方面开关。\n对方同意后，实际共享的项 = 我的设置 ∩ 这次请求的项。\n**幂等**：同一个人重复请求同一个对象，不会产生第二个待办。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "target_account_id": {
+                    "type": "string"
+                  },
+                  "fields": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "mileage",
+                        "stays",
+                        "schedule",
+                        "places"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "target_account_id",
+                  "fields"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "request_id"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/share/inbox": {
+      "get": {
+        "summary": "我收到的共享请求",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "requests": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/ShareRequestView"
+                      }
+                    }
+                  },
+                  "required": [
+                    "requests"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/share/outbox": {
+      "get": {
+        "summary": "我发出的共享请求",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "requests": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/ShareRequestView"
+                      }
+                    }
+                  },
+                  "required": [
+                    "requests"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/share/respond": {
+      "post": {
+        "summary": "同意 / 拒绝共享请求",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "accept": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "request_id",
+                  "accept"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "state": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "同意 / 拒绝共享请求。\n\n**只有被请求方能拍板。**\n同意 = 打开我的共享大开关，并把**这次请求的项**并进我的可共享项。\n**幂等**。"
+      }
+    },
+    "/v1/share/snapshot": {
+      "get": {
+        "summary": "对方共享给我的行程聚合值",
+        "description": "对方共享给我的行程聚合值。\n\n**只有聚合值，没有坐标、没有起终点。**\n服务端会按**授权交集裁剪**——对方没开的那项，你看不到。\n还没有共享数据时，payload 是**空对象**。",
+        "parameters": [
+          {
+            "name": "peer_account_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "payload": {
+                      "type": "object"
+                    },
+                    "updated_at": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "payload"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "上传我的行程聚合值（设备域算好，App 传上来）",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "peer_account_id": {
+                    "type": "string",
+                    "description": "共享给谁。**必须是我已经批准过的对方**。"
+                  },
+                  "payload": {
+                    "$ref": "#/$defs/SharePayload"
+                  }
+                },
+                "required": [
+                  "peer_account_id",
+                  "payload"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "上传我的行程聚合值（设备域算好，App 传上来）。\n\n**服务端会按授权交集裁剪一遍**——不指望客户端只传该传的。\n覆盖式写入：每次覆盖，只留最新一份。"
+      }
+    },
+    "/v1/date-invite": {
+      "post": {
+        "summary": "发起约会邀请",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "target_account_id": {
+                    "type": "string",
+                    "description": "约谁。"
+                  },
+                  "start_at": {
+                    "type": "string",
+                    "description": "约会**开始时刻**（ISO 8601）。\n\n必须有：一个没有开始时刻的约会是没法执行的。\n（App 那边给个默认值，比如「今晚 8 点」。）\n\n**必须还在未来**——约一个已经过去的时间没有意义。"
+                  },
+                  "minutes": {
+                    "type": "integer",
+                    "minimum": 30,
+                    "maximum": 1440,
+                    "description": "约会**持续多少分钟**。默认 180（3 小时）。\n\n它决定**约会窗口**的长短：\n    窗口 = [start_at - 30 分钟, start_at + minutes]\n约会窗口内才允许共享实时位置。"
+                  }
+                },
+                "required": [
+                  "target_account_id",
+                  "start_at"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "invite_id": {
+                      "type": "string"
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "invite_id"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "发起约会邀请。\n\n对方答应之后**约会窗口**打开：\n    窗口 = [start_at - 30 分钟, start_at + minutes]\n**只有窗口内才允许共享实时位置**——这是整个约会模式的地基。\n**幂等**：同一个人对同一个对象的待处理邀请不会产生第二条。"
+      }
+    },
+    "/v1/date-invites": {
+      "get": {
+        "summary": "约会邀请（收 / 发）",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "inbox": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/DateInviteView"
+                      }
+                    },
+                    "outbox": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/DateInviteView"
+                      }
+                    }
+                  },
+                  "required": [
+                    "inbox",
+                    "outbox"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/date-invite/respond": {
+      "post": {
+        "summary": "答应 / 拒绝约会邀请",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "invite_id": {
+                    "type": "string"
+                  },
+                  "accept": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "invite_id",
+                  "accept"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "state": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "答应 / 拒绝约会邀请。\n\n**只有被邀请方能拍板。**\n答应 = 约会成立，会话窗口从 start_at 前 30 分钟开始。\n如果答复的时候约会时间已经过去了，就过期了（不能答应一个已经过去的约会）。\n**幂等**。"
+      }
+    },
+    "/v1/relay/push": {
+      "post": {
+        "summary": "投递一件东西（只传递不存储）",
+        "description": "投递一件东西（只传递不存储）。\n\n**只能投给你的绑定对象**（伴侣之间）——否则这个端点就是个陌生人传消息的入口。\n服务器**只是过手**：对方取走（确认消费）之后就没了，不留历史。\nTTL 很短（分钟级）——它是「此刻」的东西。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "to_account_id": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "hint",
+                      "notice",
+                      "match_request",
+                      "share_request",
+                      "date_invite"
+                    ]
+                  },
+                  "payload": {
+                    "type": "object",
+                    "description": "内容。形状由 kind 决定。**有大小上限**（防滥用）。"
+                  }
+                },
+                "required": [
+                  "to_account_id",
+                  "kind",
+                  "payload"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "delivered": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "delivered"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/relay/inbox": {
+      "get": {
+        "summary": "取信箱里的东西（**取走即删**）",
+        "description": "取信箱里的东西。\n\n**取出即标记**（不再出现），客户端落本地之后用\n`DELETE /v1/relay/{id}` **确认消费**（那时才真的删掉）。\n为什么不是「取走就删」：那样客户端取到一半崩了，那几条就**永远丢了**。\n服务器不留历史这条承诺，靠**分钟级清理**兑现（被取走的行一两分钟内就没了）。",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/RelayItemView"
+                      },
+                      "description": "还没被取走的那些。"
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/relay/{id}": {
+      "delete": {
+        "summary": "撤回一件还没被取走的东西",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "删掉一件东西。**两种语义，看我是谁**：\n\n- 我是**收件人** -> 确认消费（我取走了，请删）\n- 我是**发送人**且它还没被取走 -> 撤回\n- 我是**发送人**但它已经被取走了 -> 冲突（给出去的东西要不回来）",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/migration/upload": {
+      "post": {
+        "summary": "上传迁移包（**密文**）",
+        "description": "服务器只见密文。**服务器不知道口令**——所以没有口令哈希，\n也没有口令可被离线爆破。验证完全在客户端做。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "包里有什么（记忆 / 聊天 / 日记 / 观察 / 提示词 / 权限）。"
+                  },
+                  "salt": {
+                    "type": "string",
+                    "description": "加密盐（scrypt 用）。"
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "description": "AES-GCM nonce。"
+                  },
+                  "size_bytes": {
+                    "type": "integer"
+                  },
+                  "content_base64": {
+                    "type": "string",
+                    "description": "密文（base64）。"
+                  }
+                },
+                "required": [
+                  "items",
+                  "salt",
+                  "nonce",
+                  "size_bytes",
+                  "content_base64"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "package_id": {
+                      "type": "string"
+                    },
+                    "expires_at": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "package_id",
+                    "expires_at"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/migration/{id}": {
+      "get": {
+        "summary": "迁移包的信息",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/MigrationPackageView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "删掉迁移包",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/migration/{id}/download": {
+      "get": {
+        "summary": "下载迁移包的密文",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "salt": {
+                      "type": "string"
+                    },
+                    "nonce": {
+                      "type": "string"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "content_base64": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "salt",
+                    "nonce",
+                    "items",
+                    "content_base64"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/me/profile": {
+      "put": {
+        "summary": "改个人资料（昵称）",
+        "description": "**昵称是给对方看的。** 存在 device.display_name（**设备级**）——\n一个账号多台设备，各自的昵称独立，互不影响。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "display_name": {
+                    "type": "string",
+                    "maxLength": 64
+                  }
+                },
+                "required": [
+                  "display_name"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/Device"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/bind/block": {
+      "get": {
+        "summary": "我拉黑的人",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/BlockedList"
+                }
+              }
+            }
+          }
+        },
+        "description": "我拉黑的人。"
+      },
+      "post": {
+        "summary": "拉黑（同时解除绑定）",
+        "description": "拉黑。\n\n**双向生效**：拉黑之后，双方都不能再发起匹配。\n同时把当前绑定解掉（双向），并作废对方发来的、还在等我确认的请求。\n**幂等**。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "peer_account_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "peer_account_id"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "取消拉黑",
+        "description": "取消拉黑。取消后**可以再匹配**。**幂等**。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "peer_account_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "peer_account_id"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/live-location": {
+      "get": {
+        "summary": "取对方当前位置（约会模式）",
+        "description": "取对方当前位置（约会模式）。\n\n**必须现在处于约会窗口里**（[start_at 提前 30 分钟, start_at + minutes]）。\n不在窗口里 -> 拒绝。\n\n取**最新一条**。没有、或已过 TTL，就返回空 position——**服务器不留历史**。",
+        "parameters": [
+          {
+            "name": "peer_account_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/LivePositionView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "上传我的当前位置（约会模式）",
+        "description": "上传我的当前位置（约会模式）。\n\n**覆盖式**：主键 (owner, viewer)，这一对**永远只有一行**——\n轨迹在结构上就存不下来。\n\n**必须有开着的约会窗口**，否则 privacy。\n**坐标会被服务端降精度**。\n短 TTL：过期即失效。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "peer_account_id": {
+                    "type": "string"
+                  },
+                  "position": {
+                    "$ref": "#/$defs/LivePosition"
+                  }
+                },
+                "required": [
+                  "peer_account_id",
+                  "position"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "expires_at": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

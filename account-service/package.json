@@ -1,0 +1,23 @@
+{
+  "name": "third-chair-account-service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "第三把椅子 · 账号域服务（服务器侧）。身份与关系 + 只投递不存储的中转。",
+  "engines": {
+    "node": ">=22.6.0"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "dev": "node --watch src/server.ts",
+    "test": "node --test --experimental-test-isolation=none \"test/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "mysql2": "^3.14.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0",
+    "@types/node": "^22.0.0"
+  }
+}
