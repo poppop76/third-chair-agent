@@ -167,7 +167,25 @@ class VectorIndex:
         self.embedder = embedder
         self.index_root = Path(store.root) / "index"
         self.index_root.mkdir(parents=True, exist_ok=True)
-        self._conns: dict[str, sqlite3.Connection] = {}
+        # 连接按**线程**隔离。
+        #
+        # 为什么不能是「全局一个连接」：
+        #     sqlite3 的连接对象默认 check_same_thread=True——
+        #     在 A 线程建的连接，拿到 B 线程用会抛
+        #     ProgrammingError: SQLite objects created in a thread
+        #     can only be used in that same thread.
+        #     而早先这里正是「锁内惰性创建 + 全局缓存」，
+        #     于是第二个并发线程拿到的是别人建的连接 -> 直接崩。
+        #     （实测：4 个并发线程，3 个 ProgrammingError。）
+        #
+        # 库文件本身的并发安全由 WAL + timeout=15.0 保证，
+        # 这里只解决「连接对象不能跨线程」这一层。
+        self._local = threading.local()
+        # 所有线程建过的连接，close() 时统一收。
+        self._all_conns: list[sqlite3.Connection] = []
+        # schema 初始化（建表 / 补列 / 版本号）只做一次，跨线程串行。
+        self._schema_lock = threading.Lock()
+        self._schema_ready: set[str] = set()
         # 这些 scope 的索引库结构是旧的 -> 打开时整体重建一次。
         self._needs_rebuild: set[str] = set()
         self._lock = threading.Lock()
@@ -177,14 +195,53 @@ class VectorIndex:
         """一个 scope 一个库文件。"""
         return self.index_root / f"{scope}.sqlite"
 
+    def _thread_conns(self) -> dict[str, sqlite3.Connection]:
+        """这个线程的连接表。没有就建一张。"""
+        conns = getattr(self._local, "conns", None)
+        if conns is None:
+            conns = {}
+            self._local.conns = conns
+        return conns
+
     def _conn(self, scope: str) -> sqlite3.Connection:
+        """取「这个线程」在这个 scope 上的连接。
+
+        每线程一个连接，所以 sqlite3 的连接对象永远不跨线程。
+        """
+        conns = self._thread_conns()
+        conn = conns.get(scope)
+        if conn is not None:
+            return conn
+
+        p = self.db_path(scope)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        # schema 初始化只做一次，且跨线程串行——
+        # 两个线程同时 ALTER TABLE 会撞「duplicate column name」。
+        with self._schema_lock:
+            if scope not in self._schema_ready:
+                self._init_schema(scope)
+                self._schema_ready.add(scope)
+
+        conn = sqlite3.connect(str(p), timeout=15.0)
+        conn.row_factory = sqlite3.Row
+        conns[scope] = conn
         with self._lock:
-            conn = self._conns.get(scope)
-            if conn is not None:
-                return conn
-            p = self.db_path(scope)
-            p.parent.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(str(p), timeout=15.0)
+            self._all_conns.append(conn)
+        return conn
+
+    def _init_schema(self, scope: str) -> None:
+        """建表 / 补列 / 写版本号。用一条临时连接做完就关。
+
+        为什么单独拎出来：
+            以前这些 DDL 是搭在「建连接」那一步的，
+            而建连接只发生一次，所以 DDL 也只发生一次。
+            现在连接是每线程一份，DDL 跟着连接走就会做 N 次——
+            而 ALTER TABLE 做第二次会报错。
+            所以把「结构」和「连接」拆开：结构一次，连接每线程。
+        """
+        p = self.db_path(scope)
+        conn = sqlite3.connect(str(p), timeout=15.0)
+        try:
             conn.row_factory = sqlite3.Row
             conn.executescript(_SCHEMA)
             # ---- 结构升级 ----
@@ -213,8 +270,8 @@ class VectorIndex:
                     "INSERT OR REPLACE INTO index_meta (k, v) VALUES (?,?)",
                     ("schema_version", INDEX_SCHEMA_VERSION))
             conn.commit()
-            self._conns[scope] = conn
-            return conn
+        finally:
+            conn.close()
 
     def _schema_version(self, scope: str) -> str:
         """这个索引库的 schema 版本。读不到就当作「不匹配」。"""
@@ -612,11 +669,16 @@ class VectorIndex:
         return n
 
     def close(self) -> None:
-        """关闭所有连接。"""
+        """关闭所有连接。
+
+        连接是每线程一份，所以要收的是「所有线程建过的那些」，
+        而不是当前线程手上有的那些。
+        """
         with self._lock:
-            for conn in self._conns.values():
-                try:
-                    conn.close()
-                except sqlite3.Error:
-                    pass
-            self._conns.clear()
+            conns = list(self._all_conns)
+            self._all_conns.clear()
+        for conn in conns:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
