@@ -64,6 +64,7 @@ from ..util.clock import SystemClock
 from ..util.text import content_hash
 from .mention import Mention, MentionSpec
 from .provider import Provider
+from .cardstore import CardStore
 from .cards import (
     ACTION_CONFIRM, ACTION_DECLINE, CARD_HINT, CARD_MEMORY,
     Card, CardAction, CardField, card_to_pending_view,
@@ -230,6 +231,17 @@ class ThirdChair:
         # 无界的话长驻进程会把卡片全攒在内存里。
         self._cards: dict[str, Card] = {}
         self._card_order: list[str] = []
+        # 卡片落盘——**待办不能丢**。
+        #
+        # 原来卡片只在内存里，进程一死就没了。
+        # 而手机系统提示这个功能要求「应用被杀掉、
+        # 用户过一会儿才回来」也能继续确认。
+        self._card_store = CardStore(
+            (Path(_state_dir) / "pending_cards.json") if _state_dir else None,
+            limit=_CARD_LIMIT)
+        for c in self._card_store.load():
+            self._cards[c.id] = c
+            self._card_order.append(c.id)
 
         # 成员身份与关系绑定。
         #
@@ -1622,6 +1634,14 @@ class ThirdChair:
         while len(self._card_order) > _CARD_LIMIT:
             old = self._card_order.pop(0)
             self._cards.pop(old, None)
+        self._save_cards()
+
+    def _save_cards(self) -> None:
+        """把剩下的卡写回盘。"""
+        try:
+            self._card_store.save(self.cards())
+        except Exception:
+            pass
 
     # ---------- 数据迁移 ----------
 
@@ -1739,6 +1759,7 @@ class ThirdChair:
             self._cards.pop(card_id, None)
             if card_id in self._card_order:
                 self._card_order.remove(card_id)
+            self._save_cards()
             return {"type": card.type, "ok": True, "executed": False,
                     "action": action}
 
@@ -1763,6 +1784,7 @@ class ThirdChair:
         self._cards.pop(card.id, None)
         if card.id in self._card_order:
             self._card_order.remove(card.id)
+        self._save_cards()
         return {"type": card.type, "ok": True, "executed": bool(written),
                 "written": out}
 
@@ -1808,6 +1830,7 @@ class ThirdChair:
         self._cards.pop(card.id, None)
         if card.id in self._card_order:
             self._card_order.remove(card.id)
+        self._save_cards()
         return {"type": card.type, "ok": True, "executed": True,
                 "carry_id": rec.id, "delivered": delivered,
                 "text": text}

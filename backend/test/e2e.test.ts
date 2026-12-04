@@ -380,6 +380,39 @@ test("confirm：回执一张卡片 -> 落盘", async () => {
   assert.ok(Array.isArray(r.body["written"]));
 });
 
+test("cards：待确认的卡能重新拿到（应用被杀也要在）", async () => {
+  const chat = await req("POST", "/v1/chat", {
+    message: "今天做了红烤肉",
+    user: "u_62cd73a5e5",
+    mode: "chat",
+  });
+  assert.equal(chat.status, 200, JSON.stringify(chat.body));
+  const cards = chat.body["cards"] as Record<string, unknown>[];
+  const card = cards.find((c) => c["type"] === "memory");
+  assert.ok(card, "应该有一张记忆卡");
+
+  // 拉一次待确认的卡：应用被杀掉之后要能拿得到
+  const list = await req("GET", "/v1/cards");
+  assert.equal(list.status, 200, JSON.stringify(list.body));
+  const ids = (list.body["cards"] as Record<string, unknown>[]).map(
+    (c) => c["id"],
+  );
+  assert.ok(ids.includes(card!["id"]), "待确认的卡要能拿到");
+  assert.equal(list.body["count"], ids.length);
+
+  // 回执过的卡就不应该还在
+  const r = await req("POST", "/v1/confirm", {
+    id: card!["id"],
+    action: "decline",
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const list2 = await req("GET", "/v1/cards");
+  const ids2 = (list2.body["cards"] as Record<string, unknown>[]).map(
+    (c) => c["id"],
+  );
+  assert.ok(!ids2.includes(card!["id"]), "回执过的卡不该还在");
+});
+
 test("提醒卡：确认后写本地账本 + 投递对方提示池", async () => {
   // mock 只在消息里出现「陪 / 提醒」这类信号时给一句提醒
   const chat = await req("POST", "/v1/chat", {

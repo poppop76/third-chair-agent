@@ -202,12 +202,11 @@ def hint_card(text: str, *, basis: str = "", to_user: str = "",
         2) 投递到**对方那边**的提示池
     """
     if (kind or "").strip().lower() == "soft":
-        title = "让 TA 知道一点"
-        note = ("对方看到的是你们之间现在的样子，"
-                "不是你的原话。确认之后才会递过去。")
+        title = "偷偷告诉他"
+        note = "递过去，让他自己想到。"
     else:
-        title = "给 TA 捎一句"
-        note = "原话留在你这边，对方收到的是你改过的这一句。"
+        title = "让他知道"
+        note = "原话留在你这边。"
     return Card(
         type=CARD_HINT,
         title=title,

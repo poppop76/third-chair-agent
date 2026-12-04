@@ -27,6 +27,8 @@
 | `BatteryOptimizationGuide` | 国产 ROM 的后台保活引导 |
 | `KeepAliveWorker` | 15 分钟一次的服务存活兜底 |
 | `LocationUploader` | 把点送到设备域（127.0.0.1 的 Python 引擎） |
+| `CardNotificationManager` | **待确认的卡片 -> 手机系统提示**（`thirdchair-notify`） |
+| `CardConfirmReceiver` | 通知上直接回执卡片（不经过 JS 层） |
 
 ---
 
@@ -296,6 +298,35 @@ POST 到 `POST /v1/observation/points`（坐标已经是 GCJ-02）。
 
 ---
 
+## 6b. 手机系统提示（thirdchair-notify）
+
+卡片生在对话里，但对话结束后应用往后台一边，
+用户可能就去干别的事了。没有系统提示，
+那张卡就只能等下次打开 App 才看得到——而很多人不会再打开了。
+
+```kotlin
+val notify = CardNotificationManager(
+    context = this,
+    engineBaseUrl = "http://127.0.0.1:$port",
+    engineToken = token,
+    openAppIntent = Intent(this, MainActivity::class.java),
+)
+// 一轮对话结束后，把这一轮的卡发出去
+notify.notify(reply.cards.map { it.toPayload() })
+```
+
+**两个关键行为**：
+
+- **应用在前台时不发**（`ProcessLifecycleOwner` 判断）——
+  界面上就看得到的东西再发一条通知，就是往人眼前堆噪音。
+- **通知上的按钮直接回执**（`CardConfirmReceiver`）——
+  不经过 JS 层（应用可能已经被杀了），
+  直接请求设备域的 `POST /v1/confirm`。
+
+**它能成立的前提**：卡片必须落盘——
+`state/pending_cards.json`（已做）。否则 App 被杀之后卡也没了，
+通知就是一个指向空白的链接。
+
 ## 7. 已知缺口（**这一轮还没做**）
 
 这一轮**没有 Android SDK / Gradle 环境**，所以下面这些**没有编译过、没有真机跑过**：
@@ -305,6 +336,7 @@ POST 到 `POST /v1/observation/points`（坐标已经是 GCJ-02）。
 - [ ] Android 11+ 后台定位「跳设置页」的完整回路
 - [ ] 保活引导在各家 ROM 上的实际路径
 - [ ] RN 侧的桥接（本模块是纯 Android，RN 调用要再包一层 `ReactPackage`）
+- [ ] `thirdchair-notify` 同样没编译过（平台监控、通知点击、回执的实机路径）
 
 **先按 `src/test/.../CoordinatesTest.kt` 跑 JVM 单测**——
 坐标换算是纯函数，能在这一步就验掉。

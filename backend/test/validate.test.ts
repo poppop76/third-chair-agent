@@ -18,6 +18,7 @@ test("契约里声明的端点都能抽出 schema", () => {
   const specs = endpointSpecs(loadSchema(CONTRACT));
   const keys = specs.map((s) => `${s.method} ${s.path}`).sort();
   assert.deepEqual(keys, [
+    "GET /v1/cards",
     "GET /v1/date-mode",
     "GET /v1/date-mode/restore-pending",
     "GET /v1/device-share",

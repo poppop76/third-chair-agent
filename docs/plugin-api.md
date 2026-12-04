@@ -678,8 +678,15 @@ AI 层的价值全在 Python 生态（numpy、模型 SDK、评估工具），
 | `POST /v1/backup/import` | 把迁移包解出来落回本机 | `chair.import_encrypted()` |
 | `POST /v1/observation/points` | 上报一批原始定位点 -> 算停留 / 行程 | `chair.ingest_locations()` |
 | `POST /v1/observation/routes` | 回填路径规划的真实路网距离 | `chair.apply_routes()` |
+| `GET /v1/cards` | 还没确认的卡片（应用被杀也要拿得到） | `chair.cards()` |
 | `GET /v1/map-provider` | 地图供应商的选择与可用性 | `chair.map_provider()` |
 | `PUT /v1/map-provider` | 设置选择 / 报可用列表 | `chair.set_map_provider()` |
+
+**待确认卡片是「待办」，不是「消息」**
+
+卡片落在本机的 `state/pending_cards.json`（不进备份）。
+应用被系统杀掉之后再打开，卡仍在——
+所以 App 需要在恢复时拉一次 `GET /v1/cards`。
 
 **定位这四个端点**（Android 侧用，详见
 [`docs/android-location.md`](android-location.md)）：

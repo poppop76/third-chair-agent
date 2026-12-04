@@ -325,7 +325,7 @@ class Worker:
                 "translate", "cancel", "pending", "cards", "trace",
                 "memory.search", "memory.impressions", "memory.episodes",
                 "persona.get", "persona.set", "usage", "progress",
-                "observation", "observation.points", "observation.routes",
+                "cards", "observation", "observation.points", "observation.routes",
                 "map_provider.get", "map_provider.set",
                 "device_share.get", "device_share.set",
                 "relation.get", "relation.invite", "relation.join",
@@ -504,6 +504,15 @@ class Worker:
         return _plain(self.chair.observation_view(
             user=params.get("user") or None))
 
+    def _do_cards(self, params: dict) -> dict:
+        """还没确认的卡片。
+
+        用于「应用被杀掉之后用户再打开」——
+        卡片是**待办**，不能只留在进程的内存里。
+        """
+        cards = self.chair.cards()
+        return {"cards": [c.to_dict() for c in cards], "count": len(cards)}
+
     def _do_observation_points(self, params: dict) -> dict:
         """采集器上报一批原始定位点。"""
         points = params.get("points")
@@ -654,11 +663,6 @@ class Worker:
     def _do_relation_unbind(self, params: dict) -> dict:
         """解除绑定（不删记忆）。"""
         return _plain(self.chair.unbind_peer())
-
-    def _do_cards(self, params: dict) -> dict:
-        """还没确认的卡片（宿主重连后用来把卡片找回来）。"""
-        cards = self.chair.cards()
-        return {"items": [c.to_dict() for c in cards], "total": len(cards)}
 
     def _do_diary(self, params: dict) -> dict:
         limit = int(params.get("limit") or 50)
@@ -821,6 +825,8 @@ class Worker:
                     result = await asyncio.to_thread(self._do_progress, params)
                 elif method == "observation":
                     result = await asyncio.to_thread(self._do_observation, params)
+                elif method == "cards.get":
+                    result = await asyncio.to_thread(self._do_cards, params)
                 elif method == "observation.points":
                     result = await asyncio.to_thread(
                         self._do_observation_points, params)

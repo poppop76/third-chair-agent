@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Android 13 \u8d77\uff1a\u901a\u77e5\u8981\u7528\u6237\u540c\u610f -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application>
+        <receiver
+            android:name=".CardConfirmReceiver"
+            android:exported="false" />
+    </application>
+
+</manifest>

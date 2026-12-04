@@ -1531,6 +1531,24 @@
           ]
         }
       }
+    },
+    "CardListReply": {
+      "type": "object",
+      "description": "还没确认的卡片。\n\n用于**应用被杀掉之后用户再打开**：卡片是「待办」，不能进行体的进程。",
+      "properties": {
+        "cards": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Card"
+          }
+        },
+        "count": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "cards"
+      ]
     }
   },
   "paths": {
@@ -2763,6 +2781,24 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/$defs/MapProviderReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/cards": {
+      "get": {
+        "summary": "还没确认的卡片",
+        "description": "应用被杀掉、用户过一会儿回来的时候拉一次。\n\n卡片是**待办**：它们落在本机上，所以应用被杀也不丢。\n它们可以直接变成手机的**系统提示**（应用在后台时）——所以它们必须拿得到。",
+        "responses": {
+          "200": {
+            "description": "待确认的卡片",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/CardListReply"
                 }
               }
             }

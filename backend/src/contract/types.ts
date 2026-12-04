@@ -239,6 +239,12 @@ export interface HealthReply {
   member_id?: string;
 }
 
+/** 还没确认的卡片。应用被杀掉之后用户再打开时拉。 */
+export interface CardListReply {
+  cards: Card[];
+  count?: number;
+}
+
 /** 一个原始定位点。坐标必须带坐标系——引擎不猜。 */
 export interface LocationPoint {
   ts: string;

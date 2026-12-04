@@ -3,7 +3,7 @@
 import sys
 from pathlib import Path
 
-ROOT = Path("android/thirdchair-location/src")
+ROOT = Path("android")
 bad = 0
 for p in sorted(ROOT.rglob("*.kt")):
     text = p.read_text(encoding="utf-8")

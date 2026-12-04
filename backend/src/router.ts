@@ -220,6 +220,9 @@ export class Router {
             user: url.searchParams.get("user") ?? undefined,
           });
           return;
+        case "GET /v1/cards":
+          await this.#call(res, ctx, routeKey, "cards.get", {});
+          return;
         case "POST /v1/observation/points":
           await this.#call(res, ctx, routeKey, "observation.points", {
             points: (body as { points?: unknown }).points,
