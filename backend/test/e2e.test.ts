@@ -1,0 +1,482 @@
+// -*- coding: utf-8 -*-
+// 端到端：真的起服务、真的起 Python worker、真的打契约。
+//
+// 这条测试是整个基座的「合闸」——
+// 前面所有单元测试都可能在某处想当然，
+// 只有真跑一遍才知道这七个端点是不是真的通了。
+//
+// 用 mock 端点：不花模型钱，但走的是同一条链路
+// （编排 -> 提取 -> 审稿 -> 门禁 -> 落盘）。
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { startServer, type ServerHandle } from "../src/server.ts";
+
+const REPO_ROOT = fileURLToPath(new URL("../..", import.meta.url));
+
+// **测试根目录必须是隔离的。**
+//
+// 原来这里指仓库根，于是测试把记忆写进了 memories/private/、
+// 提示写进了 memories/hints/ 和 hint_channel/、
+// 转达账本写进了 state/carries.json ——
+// memories/ 是**真实数据**（README 明说），测试不能碰。
+//
+// 隔离怎么做，见 helpers/isolated-root.ts。
+import { makeIsolatedRoot, type IsolatedRoot } from "./helpers/isolated-root.ts";
+
+const isolated: IsolatedRoot = makeIsolatedRoot("e2e_root");
+const TEST_ROOT = isolated.root;
+
+process.env["TC_ROOT"] = TEST_ROOT;
+// 数据根是临时目录，但**代码**还在仓库里 ——
+// 这两个必须分开指定，否则 worker import 不到 tc 包。
+process.env["TC_PYTHONPATH"] = join(REPO_ROOT, "src");
+process.env["TC_MOCK"] = "1";
+process.env["TC_PYTHON"] = process.env["TC_PYTHON"] ?? "python";
+process.env["TC_API_TOKEN"] = "test-token";
+process.env["TC_LOG_LEVEL"] = "silent";
+process.env["TC_REQUEST_TIMEOUT_MS"] = "60000";
+
+let handle: ServerHandle;
+
+before(async () => {
+  handle = await startServer();
+});
+
+after(async () => {
+  await handle.close();
+  // 测试数据不留着——下一次跑是干净的。
+  isolated.dispose();
+});
+
+interface Res {
+  status: number;
+  body: Record<string, unknown>;
+}
+
+async function req(
+  method: string,
+  path: string,
+  body?: unknown,
+  token = "test-token",
+): Promise<Res> {
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+  };
+  if (token !== "") headers["authorization"] = `Bearer ${token}`;
+  const res = await fetch(`${handle.url}${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let parsed: Record<string, unknown> = {};
+  try {
+    parsed = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    parsed = { raw: text };
+  }
+  return { status: res.status, body: parsed };
+}
+
+test("health：版本握手", async () => {
+  const r = await req("GET", "/v1/health");
+  assert.equal(r.status, 200);
+  assert.equal(r.body["ok"], true);
+  assert.equal(r.body["contract_version"], "v1");
+});
+
+test("没有令牌 -> 401", async () => {
+  const r = await req("GET", "/v1/health", undefined, "");
+  assert.equal(r.status, 401);
+  assert.equal(r.body["error_code"], "privacy");
+});
+
+test("令牌不对 -> 401", async () => {
+  const r = await req("GET", "/v1/health", undefined, "wrong");
+  assert.equal(r.status, 401);
+});
+
+test("chat：一次陪伴对话", async () => {
+  const r = await req("POST", "/v1/chat", {
+    message: "今天做了红烧肉",
+    user: "u_62cd73a5e5",
+    mode: "chat",
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(typeof r.body["text"], "string");
+  assert.ok(Array.isArray(r.body["pending"]));
+  assert.ok(typeof r.body["trace_id"] === "string");
+});
+
+test("chat：成员标识格式不对 -> 400", async () => {
+  const r = await req("POST", "/v1/chat", {
+    message: "你好",
+    user: "A",
+  });
+  assert.equal(r.status, 400);
+  assert.equal(r.body["error_code"], "protocol");
+});
+
+test("chat：不带 user 也行（用引擎当前的成员标识）", async () => {
+  const r = await req("POST", "/v1/chat", { message: "不带 user" });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(typeof r.body["text"], "string");
+});
+
+test("health：报出本机成员标识", async () => {
+  const r = await req("GET", "/v1/health");
+  assert.equal(r.status, 200);
+  const mid = r.body["member_id"];
+  assert.equal(typeof mid, "string");
+  assert.match(String(mid), /^u_[0-9a-f]{10}$/);
+});
+
+test("chat：缺 message -> 400", async () => {
+  const r = await req("POST", "/v1/chat", { user: "u_dev" });
+  assert.equal(r.status, 400);
+});
+
+test("chat/stream：NDJSON，末行是 final", async () => {
+  const res = await fetch(`${handle.url}/v1/chat/stream`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: "Bearer test-token",
+    },
+    body: JSON.stringify({
+      message: "流式测试",
+      user: "u_62cd73a5e5",
+      mode: "chat",
+    }),
+  });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type") ?? "", /x-ndjson/);
+  const text = await res.text();
+  const lines = text.split("\n").filter((l) => l.trim());
+  assert.ok(lines.length > 0, "应该至少有一行");
+  const events = lines.map((l) => JSON.parse(l) as Record<string, unknown>);
+  const last = events[events.length - 1]!;
+  assert.equal(last["event"], "final", "末行必须是 final");
+  const names = events.map((e) => e["event"]);
+  assert.ok(
+    names.some((n) => n === "phase" || n === "tool" || n === "delta"),
+    `应该有中间事件，实际: ${JSON.stringify(names)}`,
+  );
+});
+
+test("数据端点：记忆页 / 我的页 / 地图页 / 匹配页都能拿到东西", async () => {
+  // 记忆页：检索
+  const s = await req("POST", "/v1/memory/search", {
+    query: "红烧肉",
+    layers: ["L1"],
+    user: "u_62cd73a5e5",
+    mode: "chat",
+  });
+  assert.equal(s.status, 200, JSON.stringify(s.body));
+  assert.ok(Array.isArray(s.body["items"]));
+
+  // 记忆页：印象（= 用户性格那一块）
+  const im = await req("GET", "/v1/memory/impressions?user=u_62cd73a5e5");
+  assert.equal(im.status, 200, JSON.stringify(im.body));
+  assert.ok(Array.isArray(im.body["items"]));
+
+  // 记忆页：话题段
+  const ep = await req("GET", "/v1/memory/episodes?user=u_62cd73a5e5");
+  assert.equal(ep.status, 200, JSON.stringify(ep.body));
+  assert.ok(Array.isArray(ep.body["items"]));
+
+  // 我的页：性格
+  const pe = await req("GET", "/v1/persona");
+  assert.equal(pe.status, 200, JSON.stringify(pe.body));
+  assert.equal(typeof pe.body["key"], "string");
+  assert.equal(typeof pe.body["tone"], "string");
+  // 安全边界不给看
+  assert.equal(pe.body["guard"], undefined);
+
+  // 我的页：切性格
+  const sw = await req("PUT", "/v1/persona", { key: "gentle" });
+  assert.equal(sw.status, 200, JSON.stringify(sw.body));
+  assert.equal(sw.body["key"], "gentle");
+
+  // 我的页：用量
+  const u = await req("GET", "/v1/usage");
+  assert.equal(u.status, 200, JSON.stringify(u.body));
+  assert.equal(typeof u.body["calls"], "number");
+
+  // 我的页：进度
+  const pr = await req("GET", "/v1/progress");
+  assert.equal(pr.status, 200, JSON.stringify(pr.body));
+
+  // 地图页：观察视图
+  const ob = await req("GET", "/v1/observation?user=u_62cd73a5e5");
+  assert.equal(ob.status, 200, JSON.stringify(ob.body));
+  assert.ok("mine" in ob.body, "应该有 mine");
+  assert.ok("shared_with_me" in ob.body, "应该有 shared_with_me");
+
+  // 地图页：共享开关（默认关）
+  const ds = await req("GET", "/v1/device-share?user=u_62cd73a5e5");
+  assert.equal(ds.status, 200, JSON.stringify(ds.body));
+  assert.equal(ds.body["enabled"], false, "大开关默认必须关");
+  assert.ok(Array.isArray(ds.body["fields"]));
+
+  // 匹配页：关系状态
+  const rel = await req("GET", "/v1/relation");
+  assert.equal(rel.status, 200, JSON.stringify(rel.body));
+  assert.equal(typeof rel.body["member_id"], "string");
+  assert.equal(rel.body["bound"], false);
+
+  // 匹配页：生成邀请码
+  const inv = await req("POST", "/v1/relation/invite", {});
+  assert.equal(inv.status, 200, JSON.stringify(inv.body));
+  assert.equal(typeof inv.body["code"], "string");
+  assert.match(String(inv.body["uri"]), /^thirdchair:\/\/join\?code=/);
+});
+
+test("批 A：约会模式 / 提示词编辑 / 解绑", async () => {
+  // 约会模式：先看当前状态（没有就是空对象）
+  const dm0 = await req("GET", "/v1/date-mode");
+  assert.equal(dm0.status, 200, JSON.stringify(dm0.body));
+  assert.equal(dm0.body["active"], false, "一开始没有进行中的约会模式");
+
+  // 开启（带权限快照——不记快照就还原不了）
+  const dm = await req("POST", "/v1/date-mode", {
+    minutes: 60,
+    baseline: { location: "while_in_use", motion: false },
+  });
+  assert.equal(dm.status, 200, JSON.stringify(dm.body));
+  assert.equal(dm.body["active"], true);
+  const session = dm.body["session"] as Record<string, unknown>;
+  assert.equal(session["state"], "active");
+  assert.equal(session["permissions"], "elevated");
+
+  // 结束 —— 结束不等于还原
+  const dmEnd = await req("POST", "/v1/date-mode/end", {});
+  assert.equal(dmEnd.status, 200, JSON.stringify(dmEnd.body));
+  const pending = await req("GET", "/v1/date-mode/restore-pending");
+  assert.equal(pending.status, 200, JSON.stringify(pending.body));
+  assert.ok(Array.isArray(pending.body["items"]));
+  assert.ok(pending.body["items"].length > 0, "权限还没还原，应该列出来");
+
+  // 系统回报已还原
+  const sid = (pending.body["items"][0] as Record<string, unknown>)["id"];
+  const done = await req("POST", "/v1/date-mode/restored", { session_id: sid });
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  const after = await req("GET", "/v1/date-mode/restore-pending");
+  assert.equal((after.body["items"] as unknown[]).length, 0);
+
+  // 提示词编辑：改 tone
+  const set = await req("PUT", "/v1/persona/prompt", { tone: "说话轻一点，别急着给建议。" });
+  assert.equal(set.status, 200, JSON.stringify(set.body));
+  assert.equal(set.body["tone"], "说话轻一点，别急着给建议。");
+
+  // 改完再读，认得出来
+  const got = await req("GET", "/v1/persona");
+  assert.equal(got.body["tone"], "说话轻一点，别急着给建议。");
+
+  // 解绑
+  const ub = await req("POST", "/v1/relation/unbind", {});
+  assert.equal(ub.status, 200, JSON.stringify(ub.body));
+  assert.equal(ub.body["ok"], true);
+});
+
+test("调用链：chat 返回 trace_id，能查到全过程", async () => {
+  const chat = await req("POST", "/v1/chat", {
+    message: "今天做了红烧肉",
+    user: "u_62cd73a5e5",
+    mode: "chat",
+  });
+  assert.equal(chat.status, 200, JSON.stringify(chat.body));
+  const traceId = chat.body["trace_id"];
+  assert.equal(typeof traceId, "string");
+  assert.ok(traceId.length > 0, "应该有 trace_id");
+
+  const tr = await req("GET", `/v1/trace/${traceId}`);
+  assert.equal(tr.status, 200, JSON.stringify(tr.body));
+  assert.equal(tr.body["trace_id"], traceId);
+  const rounds = tr.body["rounds"] as Record<string, unknown>[];
+  assert.ok(Array.isArray(rounds));
+  assert.ok(rounds.length > 0, "应该记到至少一次模型调用");
+  // 每一轮都要有用量
+  for (const r of rounds) {
+    const u = r["usage"] as Record<string, unknown>;
+    assert.ok(u, "每轮都要有用量");
+    assert.equal(typeof u["prompt_tokens"], "number");
+    assert.equal(typeof u["completion_tokens"], "number");
+  }
+  // 合计要对得上
+  const totals = tr.body["totals"] as Record<string, unknown>;
+  assert.equal(totals["calls"], rounds.length);
+  assert.equal(typeof totals["cost_usd"], "number");
+  // 没配价格时要标 priced=false，宿主才能显示「未配置价格」
+  assert.equal(typeof totals["priced"], "boolean");
+});
+
+test("调用链：查不到的 id 返回空轮次（不是错误）", async () => {
+  const r = await req("GET", "/v1/trace/t_nosuchtrace");
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(r.body["rounds"], []);
+});
+
+test("confirm：缺 action -> 400（契约要求 id + action）", async () => {
+  const r = await req("POST", "/v1/confirm", { confirmed: true });
+  assert.equal(r.status, 400);
+  assert.equal(r.body["error_code"], "protocol");
+});
+
+test("confirm：未知卡片 -> empty", async () => {
+  const r = await req("POST", "/v1/confirm", {
+    id: "nosuchcard",
+    action: "confirm",
+  });
+  assert.ok(r.status >= 400, `应该报错，实际 ${r.status}`);
+  assert.equal(r.body["error_code"], "empty");
+});
+
+test("chat：返回通用卡片（cards）", async () => {
+  const r = await req("POST", "/v1/chat", {
+    message: "今天做了红烧肉",
+    user: "u_62cd73a5e5",
+    mode: "chat",
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const cards = r.body["cards"];
+  assert.ok(Array.isArray(cards), "cards 必须是数组");
+  assert.ok(cards.length > 0, "这一轮应该产出至少一张卡片");
+  const c = cards[0] as Record<string, unknown>;
+  assert.equal(c["type"], "memory");
+  assert.equal(typeof c["id"], "string");
+  assert.ok(Array.isArray(c["fields"]));
+  assert.ok(Array.isArray(c["actions"]));
+  // 字段必须是「给用户看的名字」，不是内部名
+  const fields = c["fields"] as Record<string, unknown>[];
+  assert.ok(fields.some((f) => f["label"] === "描述"));
+  // 动作要标出哪个会真的执行
+  const actions = c["actions"] as Record<string, unknown>[];
+  assert.ok(actions.some((a) => a["executes"] === true));
+});
+
+test("confirm：回执一张卡片 -> 落盘", async () => {
+  // 先聊一句，拿到卡片
+  const chat = await req("POST", "/v1/chat", {
+    message: "今天做了红烧肉，还挺香的",
+    user: "u_62cd73a5e5",
+    mode: "chat",
+  });
+  assert.equal(chat.status, 200, JSON.stringify(chat.body));
+  const cards = chat.body["cards"] as Record<string, unknown>[];
+  const card = cards.find((c) => c["type"] === "memory");
+  assert.ok(card, "应该有一张记忆卡");
+
+  // 回执它
+  const r = await req("POST", "/v1/confirm", {
+    id: card!["id"],
+    action: "confirm",
+    values: { text: "今天做了红烧肉（用户改过）" },
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body["executed"], true);
+  assert.ok(Array.isArray(r.body["written"]));
+});
+
+test("提醒卡：确认后写本地账本 + 投递对方提示池", async () => {
+  // mock 只在消息里出现「陪 / 提醒」这类信号时给一句提醒
+  const chat = await req("POST", "/v1/chat", {
+    message: "最近有点想让他多陪陪我",
+    user: "u_62cd73a5e5",
+    mode: "chat",
+  });
+  assert.equal(chat.status, 200, JSON.stringify(chat.body));
+  const cards = (chat.body["cards"] ?? []) as Record<string, unknown>[];
+  const hint = cards.find((c) => c["type"] === "hint");
+  assert.ok(hint, `应该有一张提醒卡，实际: ${JSON.stringify(cards)}`);
+
+  // 卡片上应该写明「原话留在你这边」——这是这个功能的核心承诺
+  const note = String(hint!["note"] ?? "");
+  assert.match(note, /原话/);
+
+  // 用卡片自带的改写版回执（用户也可以改，改完仍然是改写版）
+  const r = await req("POST", "/v1/confirm", {
+    id: hint!["id"],
+    action: "confirm",
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body["executed"], true);
+  // 投递到对方提示池
+  assert.equal(r.body["delivered"], true, "应该投递到对方提示池");
+  // 自己也留了账（我传达了哪些提醒）
+  assert.ok(r.body["carry_id"], "应该写进自己的转达账本");
+});
+
+test("提醒卡：照抄原话会被泄露率守卫拒掉", async () => {
+  const chat = await req("POST", "/v1/chat", {
+    message: "最近有点想让他多陪陪我",
+    user: "u_62cd73a5e5",
+    mode: "chat",
+  });
+  const cards = (chat.body["cards"] ?? []) as Record<string, unknown>[];
+  const hint = cards.find((c) => c["type"] === "hint");
+  assert.ok(hint, "应该有一张提醒卡");
+
+  // 把文本改成原话本身 -> 必须被拒
+  // （这是产品承诺：递出去的那句不能是原话的复制）
+  const r = await req("POST", "/v1/confirm", {
+    id: hint!["id"],
+    action: "confirm",
+    values: { text: "最近有点想让他多陪陪我" },
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body["executed"], false);
+  assert.match(String(r.body["reason"] ?? ""), /太像原话|重合/);
+});
+
+test("confirm：decline 不执行", async () => {
+  const chat = await req("POST", "/v1/chat", {
+    message: "今天天气不错",
+    user: "u_62cd73a5e5",
+    mode: "chat",
+  });
+  const cards = (chat.body["cards"] ?? []) as Record<string, unknown>[];
+  if (cards.length === 0) return; // 这一轮没卡片就不测了
+  const r = await req("POST", "/v1/confirm", {
+    id: cards[0]!["id"],
+    action: "decline",
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body["executed"], false);
+});
+
+test("memory.list：当前可见的记忆", async () => {
+  const r = await req("GET", "/v1/memory/list?user=u_62cd73a5e5&mode=chat");
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.ok(Array.isArray(r.body["items"]));
+});
+
+test("memory.diary：我确认过的记录", async () => {
+  const r = await req("GET", "/v1/memory/diary?user=u_62cd73a5e5&mode=chat");
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.ok(Array.isArray(r.body["items"]));
+});
+
+test("translate：缺一边的话 -> 400", async () => {
+  const r = await req("POST", "/v1/translate", { a_said: "你每次都说下次" });
+  assert.equal(r.status, 400);
+  assert.equal(r.body["error_code"], "protocol");
+});
+
+test("translate：两边都在 -> 走通", async () => {
+  const r = await req("POST", "/v1/translate", {
+    a_said: "你每次都说下次，结果呢。",
+    b_said: "我最近真的很忙，不是不想回你。",
+    user: "u_62cd73a5e5",
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(typeof r.body["text_for_a"], "string");
+  assert.equal(typeof r.body["text_for_b"], "string");
+});
+
+test("未知端点 -> 404", async () => {
+  const r = await req("GET", "/v1/nope");
+  assert.equal(r.status, 404);
+});

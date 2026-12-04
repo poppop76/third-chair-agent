@@ -1,0 +1,6 @@
+{
+  "name": "@tc/shared",
+  "private": true,
+  "type": "module",
+  "description": "两个 TS 服务共用的东西（契约解析 / 校验器）。不放运行时依赖。"
+}

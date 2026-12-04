@@ -1,0 +1,22 @@
+{
+  "name": "third-chair-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "第三把椅子 · TypeScript 宿主侧服务（实现 tc-api-v1 契约，桥接 Python AI worker）",
+  "engines": {
+    "node": ">=22.6.0"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "dev": "node --watch src/server.ts",
+    "test": "node --test --experimental-test-isolation=none \"test/*.test.ts\"",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.json",
+    "sync:contract": "node tools/sync-contract.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  }
+}
