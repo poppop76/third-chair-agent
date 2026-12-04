@@ -330,6 +330,11 @@ class _Deps:
     drill: Any = None
     observations: Any = None
     date_mode: Any = None
+    # 本轮「给模型看了哪些记忆」的收集器。
+    #
+    # None = 不收集（默认，不给上层添负担）。
+    # 一轮一个，编排层建、用完取走。
+    citations: Any = None
 
 
 def _observation_tools(d: _Deps) -> list[ToolSpec]:
@@ -565,6 +570,25 @@ def _observation_tools(d: _Deps) -> list[ToolSpec]:
 ,
     ]
 
+def _record_citations(d: _Deps, hits) -> None:
+    """把这一批命中记进收集器。
+
+    去重按 (file, line_start)：同一条被检索到两次只算一次引用。
+    """
+    coll = getattr(d, "citations", None)
+    if coll is None:
+        return
+    seen = {(str(getattr(c, "file", "") or ""),
+             int(getattr(c, "line_start", 0) or 0)) for c in coll}
+    for h in hits or []:
+        key = (str(getattr(h, "file", "") or ""),
+               int(getattr(h, "line_start", 0) or 0))
+        if key in seen:
+            continue
+        seen.add(key)
+        coll.append(h)
+
+
 def _search_tools(d: _Deps) -> list[ToolSpec]:
     """构造检索类工具：按问题找结论（事实层 + 分级下钻）。"""
     drill = d.drill
@@ -646,6 +670,7 @@ def _search_tools(d: _Deps) -> list[ToolSpec]:
                     f"或者只接她现在的情绪。别编，也别从别的记忆里挑一条相近的凑。"
                     f"还可以再调一次 recall_episodes 且**不要传 query**，"
                     f"那里有她最近说过的原话。）")
+        _record_citations(d, hits)
         lines = []
         for h in hits:
             if _is_impression(h):
@@ -938,7 +963,8 @@ def _shared_tools(d: _Deps) -> list[ToolSpec]:
     ]
 
 def memory_tools(retriever, *, store=None, top_k: int = 6,
-                 drill=None, observations=None, date_mode=None) -> list[ToolSpec]:
+                 drill=None, observations=None, date_mode=None,
+                 citations=None) -> list[ToolSpec]:
     """构造记忆检索工具。
 
 retriever.search(query, ctx, top_k) 已经把 allowed_scopes 的过滤
@@ -953,6 +979,7 @@ drill：分级下钻的控制器（可选）。
     这里只负责把依赖收成一束、把工具装配出来。
     """
     d = _Deps(retriever=retriever, store=store, top_k=top_k, drill=drill,
-              observations=observations, date_mode=date_mode)
+              observations=observations, date_mode=date_mode,
+              citations=citations)
     return (_observation_tools(d) + _search_tools(d) + _episode_tools(d)
             + _shared_tools(d))
