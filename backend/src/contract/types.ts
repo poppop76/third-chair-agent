@@ -239,6 +239,76 @@ export interface HealthReply {
   member_id?: string;
 }
 
+/** 一个原始定位点。坐标必须带坐标系——引擎不猜。 */
+export interface LocationPoint {
+  ts: string;
+  lon: number;
+  lat: number;
+  accuracy_m?: number;
+  /** -1 = 未知。 */
+  speed_mps?: number;
+  /** -1 = 未知。 */
+  bearing?: number;
+  coord_system?: "gcj02" | "wgs84" | "bd09";
+  provider?: string;
+  /** 语义锚点（home / work / other…），宿主给的。 */
+  anchor?: string;
+}
+
+export interface LocationPointBatch {
+  points: LocationPoint[];
+  /** true = 采集到此为止，还开着的段落也结算掉。 */
+  flush?: boolean;
+}
+
+export interface LocationIngestReply {
+  accepted: number;
+  rejected: number;
+  pruned?: number;
+  buffered?: number;
+  /** 这一批新落盘的停留。 */
+  stays: Record<string, unknown>[];
+  /** 这一批新落盘的行程。 */
+  trips: Record<string, unknown>[];
+}
+
+/** 一段路的路径规划结果。用时间窗匹配，不用 id。 */
+export interface RouteSegment {
+  start: string;
+  end: string;
+  distance_km: number;
+  duration_min?: number;
+  /** route = 真实路网；estimate = 兜底估算。 */
+  source: "route" | "estimate";
+  provider?: string;
+}
+
+export interface RouteBatch {
+  segments: RouteSegment[];
+}
+
+export interface RouteApplyReply {
+  updated: number;
+  unmatched?: number;
+  invalid?: number;
+  pending?: number;
+}
+
+/** 地图供应商的选择与可用性。这里**没有 key**——key 在 APK 里。 */
+export interface MapProviderReply {
+  selected: "" | "amap" | "baidu" | "tencent";
+  available: ("amap" | "baidu" | "tencent")[];
+  route_provider?: "" | "amap" | "baidu" | "tencent";
+  native_coordinate_system?: "gcj02" | "bd09";
+  updated_at?: string;
+}
+
+export interface MapProviderSetRequest {
+  selected?: "" | "amap" | "baidu" | "tencent";
+  available?: ("amap" | "baidu" | "tencent")[];
+  route_provider?: "" | "amap" | "baidu" | "tencent";
+}
+
 export type StreamEventName = "phase" | "tool" | "delta" | "final" | "error";
 
 /** 一次模型调用的用量。 */

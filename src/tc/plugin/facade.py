@@ -312,6 +312,29 @@ class ThirdChair:
         self.traces = TraceStore(
             (Path(_state_dir) / "traces") if _state_dir else None)
 
+        # 地图供应商 + 定位采集器（设备域）。
+        #
+        # 为什么放在设备域而不是账号域：
+        #     地图 key 是**按安装**绑的（包名 + 签名 SHA1），
+        #     调试版和发布版的 SHA1 不一样 -> 换设备 key 就不成立。
+        #     所以「用哪家地图」是这台设备的事，不是这个账号的事。
+        from ..memory.collector import LocationCollector, PointBuffer
+        from ..memory.mapprovider import MapProviderStore
+        self.map_providers = MapProviderStore(
+            Path(_state_dir) if _state_dir else None)
+        # 采集器：原始点 -> 停留 / 行程。
+        # 没有观察层的宿主（内存后端）也能用：ObservationStore 本身
+        # 支持内存模式，所以这里只在**完全拿不到观察层**时才置空。
+        _observations = getattr(self.storage, "observations", None)
+        self.collector: "LocationCollector | None" = None
+        if _observations is not None:
+            _geo_root = (Path(_state_dir) / "geo") if _state_dir else None
+            self.collector = LocationCollector(
+                _observations,
+                PointBuffer(_geo_root),
+                ledger_root=_geo_root,
+            )
+
         self.orchestrator = Orchestrator(
             store=self.storage, retriever=retriever, client=self.client,
             output=self.output, span_log=span_log, clock=self.clock,
@@ -722,6 +745,58 @@ class ThirdChair:
     # ---------- 观察模式（v4.11） ----------
 
     # ---------- 给前端的数据视图 ----------
+
+    # ---------- 定位采集 ----------
+
+    def ingest_locations(self, points: list, *,
+                         flush: bool = False) -> dict:
+        """收一批原始定位点，算出停留与行程，落进观察层。
+
+        **不接 user 参数**：位置数据是**这台设备的主人**的，
+        不是「A 方 / B 方」的。设备上只有一个主人，
+        聊天里的 A/B 是关系里的两个角色，不是两个设备。
+
+        flush=True 表示「采集到此为止」——
+        还开着的段落（人还在那儿 / 还在路上）也结算掉。
+        """
+        if self.collector is None:
+            raise RuntimeError("当前存储没有观察层，采集器不可用")
+        return self.collector.ingest(points, user=self.user, flush=flush)
+
+    def apply_routes(self, segments: list) -> dict:
+        """把路径规划的结果回填到已经落盘的行程上。
+
+        宿主拿时间窗去问地图 API（真实路网距离），
+        回来按时间窗对上号，覆盖掉引擎算的估算值。
+        """
+        if self.collector is None:
+            raise RuntimeError("当前存储没有观察层，采集器不可用")
+        return self.collector.apply_routes(segments, user=self.user)
+
+    # ---------- 地图供应商 ----------
+
+    def map_provider(self) -> dict:
+        """当前选的地图供应商，和宿主探测到的可用列表。"""
+        return self.map_providers.get()
+
+    def set_map_provider(self, *, selected: str | None = None,
+                         available: list[str] | None = None,
+                         route_provider: str | None = None) -> dict:
+        """设置地图供应商。
+
+        selected    用户选了哪家
+        available   宿主探测到哪几家能用（key 配好了、SDK 初始化成功）
+        route_provider 路径规划用哪家（默认跟 selected 走）
+
+        **这里不存 key。** key 编译期就在 APK 里了，
+        这一层只存「哪几家能用」这个结论。
+        """
+        try:
+            return self.map_providers.set(
+                selected=selected, available=available,
+                route_provider=route_provider)
+        except KeyError as exc:
+            raise ValueError(str(exc)) from exc
 
     def observation_view(self, user: str | None = None) -> dict:
         """给前端渲染用的数据视图（**按权限裁剪**）。

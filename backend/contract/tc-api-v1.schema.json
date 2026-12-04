@@ -1245,6 +1245,292 @@
       "required": [
         "active"
       ]
+    },
+    "LocationPoint": {
+      "type": "object",
+      "description": "一个原始定位点。\n\n**坐标系必须带上**——不猜：猜错一次，后面全错，而且很难查（坐标偏几百米，停留判定就整个反过来）。\n引擎内部统一换算成 GCJ-02；落盘的只有语义，不留坐标。",
+      "properties": {
+        "ts": {
+          "type": "string",
+          "description": "ISO 8601 时间戳（带时区）。"
+        },
+        "lon": {
+          "type": "number",
+          "description": "经度。"
+        },
+        "lat": {
+          "type": "number",
+          "description": "纬度。"
+        },
+        "accuracy_m": {
+          "type": "number",
+          "minimum": 0,
+          "description": "定位精度半径（米）。没有就填 0。"
+        },
+        "speed_mps": {
+          "type": "number",
+          "description": "速度（米/秒）。-1 = 未知（SDK 没给）。"
+        },
+        "bearing": {
+          "type": "number",
+          "description": "方位角（度）。-1 = 未知。"
+        },
+        "coord_system": {
+          "type": "string",
+          "enum": [
+            "gcj02",
+            "wgs84",
+            "bd09"
+          ],
+          "description": "坐标系。默认 gcj02（高德 / 腾讯原生）。"
+        },
+        "provider": {
+          "type": "string",
+          "description": "采点来源：amap / baidu / tencent / system。"
+        },
+        "anchor": {
+          "type": "string",
+          "description": "语义锚点（home / work / other…），由宿主给出。"
+        }
+      },
+      "required": [
+        "ts",
+        "lon",
+        "lat"
+      ]
+    },
+    "LocationPointBatch": {
+      "type": "object",
+      "description": "一批原始定位点。\n\n**不用带 user**：位置数据是**这台设备的主人**的，不是「A 方 / B 方」的——A/B 是关系里的两个角色，不是两台设备。\n\n上报可以乱序、可以补传：引擎自己按时间排序，并且保证同一段路**不会**被记两遍。",
+      "properties": {
+        "points": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LocationPoint"
+          },
+          "minItems": 1,
+          "maxItems": 5000
+        },
+        "flush": {
+          "type": "boolean",
+          "description": "true = 采集到此为止，还开着的段落（人还在那儿 / 还在路上）也结算掉。\n宿主停止采集时传 true；平时不用传。"
+        }
+      },
+      "required": [
+        "points"
+      ]
+    },
+    "LocationIngestReply": {
+      "type": "object",
+      "description": "摄取结果。stays / trips 是**这一批新落盘**的段落。",
+      "properties": {
+        "accepted": {
+          "type": "integer",
+          "description": "收下的点数。"
+        },
+        "rejected": {
+          "type": "integer",
+          "description": "丢掉的点数（时间不合法、坐标越界……）。"
+        },
+        "pruned": {
+          "type": "integer",
+          "description": "清掉的过期点数（缓冲只留 48 小时）。"
+        },
+        "buffered": {
+          "type": "integer",
+          "description": "缓冲里现在有多少点。"
+        },
+        "stays": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "trips": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      },
+      "required": [
+        "accepted",
+        "rejected",
+        "stays",
+        "trips"
+      ]
+    },
+    "RouteSegment": {
+      "type": "object",
+      "description": "一段路的路径规划结果。\n\n**用时间窗匹配，不用 id**——id 是引擎生成的，宿主不认识；而「这段路从几点到几点」两边都知道。\n断网或 API 失败时宿主可以报 source=estimate，把「直线距离 × 系数」的结果也送回来，界面会标成「估算」。",
+      "properties": {
+        "start": {
+          "type": "string",
+          "description": "这一段的起点时间。"
+        },
+        "end": {
+          "type": "string",
+          "description": "这一段的终点时间。"
+        },
+        "distance_km": {
+          "type": "number",
+          "minimum": 0,
+          "description": "路程（公里）。"
+        },
+        "duration_min": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "耗时（分钟）。"
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "route",
+            "estimate"
+          ],
+          "description": "route = 真实路网距离；estimate = 兜底估算。"
+        },
+        "provider": {
+          "type": "string",
+          "description": "哪家地图算的（amap / baidu / tencent）。"
+        }
+      },
+      "required": [
+        "start",
+        "end",
+        "distance_km",
+        "source"
+      ]
+    },
+    "RouteBatch": {
+      "type": "object",
+      "description": "一批路径规划结果。",
+      "properties": {
+        "segments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RouteSegment"
+          },
+          "maxItems": 500
+        }
+      },
+      "required": [
+        "segments"
+      ]
+    },
+    "RouteApplyReply": {
+      "type": "object",
+      "description": "回填结果。",
+      "properties": {
+        "updated": {
+          "type": "integer",
+          "description": "覆盖了几段行程。"
+        },
+        "unmatched": {
+          "type": "integer",
+          "description": "没对上号的（时间窗对不上行程）。"
+        },
+        "invalid": {
+          "type": "integer",
+          "description": "格式不对被丢掉的。"
+        },
+        "pending": {
+          "type": "integer",
+          "description": "还差真实路网距离的行程数。"
+        }
+      },
+      "required": [
+        "updated"
+      ]
+    },
+    "MapProviderReply": {
+      "type": "object",
+      "description": "地图供应商的选择与可用性。\n\n**这里没有 key**：key 编译期就打进 APK 了（包名 + 签名 SHA1 绑定），这一层只存「哪几家能用」这个结论。",
+      "properties": {
+        "selected": {
+          "type": "string",
+          "enum": [
+            "",
+            "amap",
+            "baidu",
+            "tencent"
+          ],
+          "description": "用户选了哪家。空串 = 还没选。"
+        },
+        "available": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "amap",
+              "baidu",
+              "tencent"
+            ]
+          },
+          "description": "宿主探测到**能用**的（key 配好、SDK 初始化成功）。"
+        },
+        "route_provider": {
+          "type": "string",
+          "enum": [
+            "",
+            "amap",
+            "baidu",
+            "tencent"
+          ],
+          "description": "路径规划用哪家。默认跟 selected 走。"
+        },
+        "native_coordinate_system": {
+          "type": "string",
+          "enum": [
+            "gcj02",
+            "bd09"
+          ],
+          "description": "选中那家的**原生**坐标系（百度是 bd09，要转）。"
+        },
+        "updated_at": {
+          "type": "string",
+          "description": "上次改的时间。"
+        }
+      },
+      "required": [
+        "selected",
+        "available"
+      ]
+    },
+    "MapProviderSetRequest": {
+      "type": "object",
+      "description": "设置地图供应商。\n\n三个字段都是可选的，**没传的保持原样**——宿主只想报一次「可用列表」时，不该顺手把用户的选择抹掉。",
+      "properties": {
+        "selected": {
+          "type": "string",
+          "enum": [
+            "",
+            "amap",
+            "baidu",
+            "tencent"
+          ]
+        },
+        "available": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "amap",
+              "baidu",
+              "tencent"
+            ]
+          }
+        },
+        "route_provider": {
+          "type": "string",
+          "enum": [
+            "",
+            "amap",
+            "baidu",
+            "tencent"
+          ]
+        }
+      }
     }
   },
   "paths": {
@@ -2386,10 +2672,107 @@
           }
         }
       }
+    },
+    "/v1/observation/points": {
+      "post": {
+        "summary": "上报一批原始定位点",
+        "description": "采集器把点送上来，引擎算出**停留**与**行程**并落进观察层。\n\n幂等：同一批点报两次，不会多出一段行程。\n判定口径：150 米 + 8 分钟算一次停留；85 百分位速度分出行走 / 骑行 / 开车；\n点不够时降级成估算，并把置信度压在门槛以下（模型不会把估算当成事实说）。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/$defs/LocationPointBatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "摄取结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/LocationIngestReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/observation/routes": {
+      "post": {
+        "summary": "回填路径规划的结果",
+        "description": "宿主拿行程段的时间窗去问地图 API（真实路网距离），回来按时间窗对上号，**覆盖**掉引擎算的估算值。\n\n是覆盖不是相加——否则同一段路会被记两遍。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/$defs/RouteBatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "回填结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/RouteApplyReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/map-provider": {
+      "get": {
+        "summary": "地图供应商的选择与可用性",
+        "description": "「我装了哪几家地图的 key」「我选了哪家」都在这里。\n**不含 key 本身**。",
+        "responses": {
+          "200": {
+            "description": "当前状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/MapProviderReply"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "设置地图供应商",
+        "description": "宿主探测完 SDK，把「哪几家能用」报上来；用户换了家，也在这里写下来。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/$defs/MapProviderSetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "设置后的状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/MapProviderReply"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "x-errata": {
-    "date": "2026-12-03",
-    "note": "v1 尚未实现，此处为预发布勘误，不升主版本号。修订项：user 改为成员标识；/v1/translate 补陈述字段与响应 schema；/v1/confirm 补卡片 id；PendingMemory.id 改必填；/v1/memory/diary 补 limit。"
+    "date": "2026-12-04",
+    "note": "新增端点：POST /v1/observation/points（原始定位点上报）、POST /v1/observation/routes（路径规划回填）、GET+PUT /v1/map-provider（地图供应商选择与可用性）。全是新增，v1 的既有端点与字段没有变动，不升主版本号。"
   }
 }

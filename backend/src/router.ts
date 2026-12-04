@@ -220,6 +220,27 @@ export class Router {
             user: url.searchParams.get("user") ?? undefined,
           });
           return;
+        case "POST /v1/observation/points":
+          await this.#call(res, ctx, routeKey, "observation.points", {
+            points: (body as { points?: unknown }).points,
+            flush: (body as { flush?: boolean }).flush,
+          });
+          return;
+        case "POST /v1/observation/routes":
+          await this.#call(res, ctx, routeKey, "observation.routes", {
+            segments: (body as { segments?: unknown }).segments,
+          });
+          return;
+        case "GET /v1/map-provider":
+          await this.#call(res, ctx, routeKey, "map_provider.get", {});
+          return;
+        case "PUT /v1/map-provider":
+          await this.#call(res, ctx, routeKey, "map_provider.set", {
+            selected: (body as { selected?: string }).selected,
+            available: (body as { available?: string[] }).available,
+            route_provider: (body as { route_provider?: string }).route_provider,
+          });
+          return;
         case "GET /v1/device-share":
           await this.#call(res, ctx, routeKey, "device_share.get", {
             user: url.searchParams.get("user") ?? undefined,

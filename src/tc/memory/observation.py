@@ -148,6 +148,12 @@ class Trip:
     duration_min: int = 0
     mode: str = MODE_UNKNOWN
     mode_confidence: float = 0.0
+    # 距离是「算出来的」还是「问地图 API 问出来的」。
+    # 引擎算的是 GPS 折线（估算），真实路网距离只有路径规划知道。
+    distance_source: str = "estimate"
+    # 出行方式是**估**出来的（点不够 / 精度差）。
+    # 估算的结果一律压在置信度门槛以下，不许对外当成事实说。
+    estimated: bool = False
 
     @property
     def mode_known(self) -> bool:
@@ -172,6 +178,9 @@ class Trip:
             duration_min=int(d.get("duration_min", 0) or 0),
             mode=str(d.get("mode", MODE_UNKNOWN)),
             mode_confidence=float(d.get("mode_confidence", 0.0) or 0.0),
+            distance_source=str(d.get("distance_source", "estimate")
+                                or "estimate"),
+            estimated=bool(d.get("estimated", False)),
         )
 
 
@@ -203,6 +212,9 @@ class Stay:
     start: str = ""
     end: str = ""
     minutes: int = 0
+    # normal = 几何判定；low = 精度太差，只能靠速度阈值凑出来的。
+    # 「凑出来的」不等于「假的」，但界面和模型都要知道它弱。
+    confidence: str = "normal"
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -217,6 +229,7 @@ class Stay:
             start=str(d.get("start", "")),
             end=str(d.get("end", "")),
             minutes=int(d.get("minutes", 0) or 0),
+            confidence=str(d.get("confidence", "normal") or "normal"),
         )
 
 
@@ -403,6 +416,65 @@ class ObservationStore:
         # （实测踩到过：共享说 70 公里、本地说 128 公里，
         #  同一个人的两个视图数字不一致）。
         return trip
+
+    def update_trip(self, trip: Trip) -> Trip:
+        """按 id **覆盖**一段行程，并把差额并进当天的聚合。
+
+        为什么需要覆盖写：
+            行程先落盘的是「GPS 折线算出来的距离」（估算），
+            路径规划回来之后才知道真实路网距离。
+            这时候不能**再加**一段——那会变成「同一段路算了两遍」。
+            只能覆盖，然后把差额修正到当天的聚合里。
+
+        为什么不用「整天的聚合按行程重算」：
+            日聚合里有些字段（里程）来自行程，但**不是**行程的简单和
+            （实际开的车比折线里程长）。重算会把这些覆盖掉。
+            所以这里只修正**差额**——改动最小，也不会碰别人的数。
+        """
+        month = self._month_of(trip.date)
+        data = self._load(trip.user, month)
+        trips = list(data.get("trips") or [])
+        old: Trip | None = None
+        for i, raw in enumerate(trips):
+            if str(raw.get("id", "")) == trip.id:
+                old = Trip.from_json(raw)
+                trips[i] = trip.to_json()
+                break
+        if old is None:
+            data["trips"] = trips
+            self._save(trip.user, month, data)
+            return self.add_trip(trip)
+        data["trips"] = trips
+        self._save(trip.user, month, data)
+
+        day = self.daily(trip.user, trip.date) or Daily(
+            user=trip.user, date=trip.date)
+        old_km = old.distance_km if (old.mode_known
+                                     and old.mode == MODE_CAR) else 0.0
+        new_km = trip.distance_km if (trip.mode_known
+                                      and trip.mode == MODE_CAR) else 0.0
+        day.driving_km = round(max(0.0, day.driving_km - old_km + new_km), 1)
+        # 最长一段开车：按当天所有开车行程重算（新的可能更长也更短）
+        car_durations = [
+            t.duration_min for t in self._day_trips(trip.user, trip.date)
+            if t.mode_known and t.mode == MODE_CAR
+        ]
+        if car_durations:
+            day.longest_drive_min = max(car_durations)
+        self.set_daily(day)
+        if self.shared_user and SHARE_PLACES in self.shared_fields:
+            self._share_trip(trip)
+        return trip
+
+    def _day_trips(self, user: str, date: str) -> list[Trip]:
+        """某一天的行程（从月文件里直接取，不受「最近 N 天」限制）。"""
+        data = self._load(user, self._month_of(date))
+        out: list[Trip] = []
+        for raw in (data.get("trips") or []):
+            t = Trip.from_json(raw)
+            if t.date == date:
+                out.append(t)
+        return out
 
     def _roll_daily(self, trip: Trip) -> None:
         """把行程并进当天的聚合。"""

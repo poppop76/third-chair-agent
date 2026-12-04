@@ -676,8 +676,20 @@ AI 层的价值全在 Python 生态（numpy、模型 SDK、评估工具），
 | `GET /v1/health` | 版本握手 | — |
 | `POST /v1/backup/export` | 导出一个**加密的**迁移包 | `chair.export_encrypted()` |
 | `POST /v1/backup/import` | 把迁移包解出来落回本机 | `chair.import_encrypted()` |
+| `POST /v1/observation/points` | 上报一批原始定位点 -> 算停留 / 行程 | `chair.ingest_locations()` |
+| `POST /v1/observation/routes` | 回填路径规划的真实路网距离 | `chair.apply_routes()` |
+| `GET /v1/map-provider` | 地图供应商的选择与可用性 | `chair.map_provider()` |
+| `PUT /v1/map-provider` | 设置选择 / 报可用列表 | `chair.set_map_provider()` |
 
+**定位这四个端点**（Android 侧用，详见
+[`docs/android-location.md`](android-location.md)）：
 
+- 位置数据**不上云**。原始坐标只在本机的短期缓冲里（48 小时），
+  落盘的是**语义**（停在哪、走多远、怎么走的），只有锚点和数字。
+- 上报**幂等**：同一批点报两次不会多出一段行程；
+  引擎按时间戳去重 + 结算台账，两道保险。
+- 地图供应商的选择放**设备域**而不是账号域：
+  key 是按安装绑的（包名 + 签名 SHA1），换设备就不成立。
 
 **迁移的两个端点**（换设备用）：
 

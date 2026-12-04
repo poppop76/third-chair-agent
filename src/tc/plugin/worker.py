@@ -325,7 +325,9 @@ class Worker:
                 "translate", "cancel", "pending", "cards", "trace",
                 "memory.search", "memory.impressions", "memory.episodes",
                 "persona.get", "persona.set", "usage", "progress",
-                "observation", "device_share.get", "device_share.set",
+                "observation", "observation.points", "observation.routes",
+                "map_provider.get", "map_provider.set",
+                "device_share.get", "device_share.set",
                 "relation.get", "relation.invite", "relation.join",
                 "relation.confirm", "relation.unbind",
                 "date_mode.get", "date_mode.start", "date_mode.end",
@@ -501,6 +503,42 @@ class Worker:
         """设备观察的数据视图（按权限裁剪过）。"""
         return _plain(self.chair.observation_view(
             user=params.get("user") or None))
+
+    def _do_observation_points(self, params: dict) -> dict:
+        """采集器上报一批原始定位点。"""
+        points = params.get("points")
+        if not isinstance(points, list):
+            raise BadRequest("points 必须是数组")
+        return self.chair.ingest_locations(
+            points, flush=bool(params.get("flush", False)))
+
+    def _do_observation_routes(self, params: dict) -> dict:
+        """路径规划结果回填。"""
+        segments = params.get("segments")
+        if not isinstance(segments, list):
+            raise BadRequest("segments 必须是数组")
+        return self.chair.apply_routes(segments)
+
+    def _do_map_provider_get(self, params: dict) -> dict:
+        """地图供应商的选择与可用性。"""
+        return self.chair.map_provider()
+
+    def _do_map_provider_set(self, params: dict) -> dict:
+        """设置地图供应商。"""
+        available = params.get("available")
+        if available is not None and not isinstance(available, list):
+            raise BadRequest("available 必须是数组")
+        # 没传的字段是 None（= 不改），空串是「清掉选择」。
+        # 这两件事不能混：str(None) 会变成字符串 "None"。
+        selected = params.get("selected")
+        route_provider = params.get("route_provider")
+        return self.chair.set_map_provider(
+            selected=(str(selected) if selected is not None else None),
+            available=([str(x) for x in available]
+                       if isinstance(available, list) else None),
+            route_provider=(str(route_provider)
+                            if route_provider is not None else None),
+        )
 
     def _do_device_share(self, params: dict) -> dict:
         """行程数据的共享开关状态。"""
@@ -783,6 +821,18 @@ class Worker:
                     result = await asyncio.to_thread(self._do_progress, params)
                 elif method == "observation":
                     result = await asyncio.to_thread(self._do_observation, params)
+                elif method == "observation.points":
+                    result = await asyncio.to_thread(
+                        self._do_observation_points, params)
+                elif method == "observation.routes":
+                    result = await asyncio.to_thread(
+                        self._do_observation_routes, params)
+                elif method == "map_provider.get":
+                    result = await asyncio.to_thread(
+                        self._do_map_provider_get, params)
+                elif method == "map_provider.set":
+                    result = await asyncio.to_thread(
+                        self._do_map_provider_set, params)
                 elif method == "device_share.get":
                     result = await asyncio.to_thread(self._do_device_share, params)
                 elif method == "device_share.set":

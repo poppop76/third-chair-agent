@@ -529,6 +529,128 @@ test("数据迁移：缺口令 -> 400", async () => {
   assert.equal(r.status, 400);
 });
 
+// ---------- 地图供应商 ----------
+
+test("地图供应商：默认没选", async () => {
+  const r = await req("GET", "/v1/map-provider");
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body["selected"], "");
+  assert.deepEqual(r.body["available"], []);
+});
+
+test("地图供应商：宿主报可用列表 + 用户选一家", async () => {
+  let r = await req("PUT", "/v1/map-provider", {
+    available: ["amap", "baidu"],
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(r.body["available"], ["amap", "baidu"]);
+  assert.equal(r.body["selected"], "", "只报可用列表不该改选择");
+
+  r = await req("PUT", "/v1/map-provider", { selected: "baidu" });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body["selected"], "baidu");
+  // 百度原生是 BD-09，要转成 GCJ-02 才能跟别人对齐。
+  assert.equal(r.body["native_coordinate_system"], "bd09");
+  assert.equal(r.body["route_provider"], "baidu", "选了哪家，路径规划默认跟哪家");
+});
+
+test("地图供应商：不认识的厂商 -> 400", async () => {
+  const r = await req("PUT", "/v1/map-provider", { selected: "google" });
+  assert.equal(r.status, 400);
+});
+
+// ---------- 原始定位点 ----------
+
+/**
+ * 造一段「静止 -> 开车 -> 静止」的定位点。
+ *
+ * 时间用**过去**的：采集器会拿「现在」跟最后一个点比，
+ * 差太久就认为采集断了、把还开着的段落结算掉——
+ * 这样一段数据能一次落全，方便断言。
+ */
+const POINT_BASE = Date.now() - 60 * 60 * 1000;
+
+function makePoints(): unknown[] {
+  const base = POINT_BASE;
+  const lon0 = 116.397;
+  const lat0 = 39.908;
+  const mPerDegLon = 111320 * Math.cos((lat0 * Math.PI) / 180);
+  const mPerDegLat = 111320;
+  const out: unknown[] = [];
+  const push = (i: number, dist: number, speed: number) => {
+    out.push({
+      ts: new Date(base + i * 20_000).toISOString(),
+      lon: lon0 + dist / mPerDegLon,
+      lat: lat0,
+      accuracy_m: 10,
+      speed_mps: speed,
+      coord_system: "gcj02",
+      provider: "amap",
+    });
+  };
+  // 前 10 分钟：站着不动（只有一点抖动）
+  for (let i = 0; i < 30; i++) push(i, i * 0.2, 0);
+  // 中间 15 分钟：以 20 m/s 开出去
+  for (let i = 0; i < 45; i++) push(30 + i, 6 + (i * 20 * 20), 20);
+  // 后 10 分钟：又停住了
+  for (let i = 0; i < 30; i++) push(75 + i, 18006 + i * 0.2, 0);
+  return out;
+}
+
+test("原始定位点：上报一批，算出停留和行程", async () => {
+  const r = await req("POST", "/v1/observation/points", { points: makePoints() });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body["accepted"], 105);
+  assert.equal(r.body["rejected"], 0);
+  assert.ok(Array.isArray(r.body["stays"]));
+  assert.ok(Array.isArray(r.body["trips"]));
+  assert.ok((r.body["trips"] as unknown[]).length >= 1, "应该切出一段行程");
+  assert.ok((r.body["stays"] as unknown[]).length >= 1, "应该切出停留");
+});
+
+test("原始定位点：同一批再报一次 -> 不多出段落（幂等）", async () => {
+  const r = await req("POST", "/v1/observation/points", { points: makePoints() });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal((r.body["trips"] as unknown[]).length, 0);
+  assert.equal((r.body["stays"] as unknown[]).length, 0);
+});
+
+test("原始定位点：缺时间戳 -> 400", async () => {
+  const r = await req("POST", "/v1/observation/points", {
+    points: [{ lon: 116.4, lat: 39.9 }],
+  });
+  assert.equal(r.status, 400);
+});
+
+test("原始定位点：points 不是数组 -> 400", async () => {
+  const r = await req("POST", "/v1/observation/points", { points: "nope" });
+  assert.equal(r.status, 400);
+});
+
+test("路径规划：回填把估算距离换成真实路网距离", async () => {
+  const trips = await req("GET", "/v1/observation");
+  assert.equal(trips.status, 200);
+  const mine = trips.body["mine"] as { days?: { map?: { segments?: unknown[] } }[] };
+  const segs = (mine.days ?? [])
+    .flatMap((d) => d.map?.segments ?? [])
+    .filter((s) => s && typeof s === "object") as Record<string, unknown>[];
+  if (segs.length === 0) return;         // 这台机器没数据可回填，跳过
+  const seg = segs[0];
+  const r = await req("POST", "/v1/observation/routes", {
+    segments: [
+      {
+        start: seg["start"],
+        end: seg["end"],
+        distance_km: 33.3,
+        duration_min: 17,
+        source: "route",
+      },
+    ],
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body["updated"], 1, JSON.stringify(r.body));
+});
+
 test("未知端点 -> 404", async () => {
   const r = await req("GET", "/v1/nope");
   assert.equal(r.status, 404);
