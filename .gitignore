@@ -101,3 +101,17 @@ _build/旧版/
 # 会话运行痕迹（应该在 state/ 下，这里兜底）
 current_session.txt
 sessions/
+
+# TS 宿主侧服务（backend/）
+backend/node_modules/
+backend/dist/
+backend/*.tsbuildinfo
+
+# TS 账号域服务（account-service/）
+account-service/node_modules/
+account-service/dist/
+account-service/*.tsbuildinfo
+
+# 任何位置的 node_modules / dist
+node_modules/
+dist/

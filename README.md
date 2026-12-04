@@ -27,10 +27,45 @@
 | [relation-binding.md](docs/relation-binding.md) | 怎么连上：邀请码与二维码匹配绑定 |
 | [media-strategy.md](docs/media-strategy.md) | 图片怎么处理：参数依据与 EXIF/GPS 处理 |
 | [secret-handling.md](docs/secret-handling.md) | 凭证怎么管：三道防线与泄露处置 |
+| [backend-architecture.md](docs/backend-architecture.md) | 后端怎么分层：设备域 / 账号域 / 中转域 |
+| [data-model.md](docs/data-model.md) | 服务器上存什么：MySQL 的表和不变量 |
 
 
 
 
+
+## 后端（TypeScript）
+
+Python 那一层是**引擎**。产品真正要面对用户的那一面是 **TS 写的两个服务**：
+
+| 目录 | 是什么 | 跑在哪 | 契约 |
+|---|---|---|---|
+| `backend/` | **设备域**服务：记忆 / 聊天 / 日记 / 调用链 / AI 桥接 | **打包进 App**（手机里的进程） | `tc-api-v1` |
+| `account-service/` | **账号域**服务：账号 / 设备 / 会话 / 配对 / 共享 / 邀请 / 信箱 | **服务器** | `tc-account-v1` |
+| `shared/contract/` | 两个服务共用的契约解析与校验器 | 跟着仓库走 | — |
+
+一句话区分：
+
+> **设备域**记「我说了什么、我记得什么」，**只在设备上**；
+> **账号域**记「我是谁、我跟谁绑着、允许什么」，**在服务器上**。
+
+服务器**一行用户内容都不存**——记忆、聊天、日记、调用链、原始坐标全部不上云。
+唯一的例外是共享出去的行程**聚合值**（可撤销、只留最新一份、没有坐标）。
+
+跑起来：
+
+```powershell
+# 设备域（本地跑，带 Python AI）
+cd backend; npm install; node src/server.ts
+
+# 账号域（服务器）
+cd account-service; npm install; node src/server.ts
+```
+
+契约与数据库设计见 [`docs/backend-architecture.md`](docs/backend-architecture.md)
+和 [`docs/data-model.md`](docs/data-model.md)。
+
+---
 
 ## 快速开始
 
@@ -1734,14 +1769,15 @@ third-chair-agent/
 │  │  ├─ usage.py            用量与缓存命中观测
 │  │  ├─ router.py           按形态与私密层路由
 │  │  ├─ protocol.py         行式协议解析
-│  │  ├─ budget.py           预算熔断
 │  │  └─ providers/          供应商适配
 │  ├─ plugin/              对外插件层
 │  │  ├─ facade.py           公开 API 实现
 │  │  ├─ storage.py          存储后端（文件 / 内存）
 │  │  ├─ provider.py         跨语言宿主侧
-│  │  └─ results.py          返回类型
+│  │  ├─ results.py          返回类型
+│  │  └─ worker.py           stdio NDJSON worker（给非 Python 宿主用）
 │  ├─ orchestrator.py      九步主流程
+│  ├─ trace.py             调用链（这一轮的全过程，给用户看）
 │  ├─ personality.py       性格（措辞 + 行为参数）
 │  ├─ progress.py          进度状态（人话）
 │  ├─ app.py               装配入口
@@ -1752,13 +1788,18 @@ third-chair-agent/
 │  └─ reply.txt              行为规范层
 │
 ├─ pools/general.json     提示词池
+├─ backend/                ← TS 宿主侧服务（实现 tc-api-v1 契约）
+│  ├─ src/                   路由 / 契约校验 / worker 客户端 / 进程监管
+│  ├─ contract/              契约副本（真相源在 docs/contract/）
+│  └─ test/                  契约校验 + 端到端
 ├─ docs/                   ← 文档
 ├─ tools/                  ← 运行必需的工具
 │  ├─ set_key.py             密钥写入 DPAPI 保管库
 │  ├─ scan_secrets.py        凭证扫描（提交前用）
 │  ├─ install_hooks.py       装 pre-commit hook
 │  ├─ hooks/pre-commit       提交前扫暂存区
-│  └─ migrate_*.py           存储布局迁移
+│  ├─ migrate_*.py           存储布局迁移
+│  └─ probe_concurrency.py    索引层并发回归探针
 │
 ├─ config.toml            配置（密钥只写变量名）
 ├─ pyproject.toml

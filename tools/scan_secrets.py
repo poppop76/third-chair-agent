@@ -272,8 +272,12 @@ def iter_workspace_files() -> list[tuple[str, str]]:
             continue
         rel = p.relative_to(ROOT).as_posix()
         parts = Path(rel).parts
-        if parts and parts[0] in (".git", "node_modules", "__pycache__",
-                                  ".tmp_tests", "_tmp_run", ".venv"):
+        # 依赖目录要**整条路径**都跳掉，不能只看第一段——
+        #   否则 account-service/node_modules/... 会被扫进去，
+        #   第三方类型定义里的 "token"/"credentials" 全是误报。
+        if any(part in (".git", "node_modules", "__pycache__",
+                        ".tmp_tests", "_tmp_run", ".venv", "dist")
+               for part in parts):
             continue
         if any(fnmatch.fnmatch(rel, pat) or rel.startswith(pat.rstrip("/") + "/")
                for pat in ignores if not pat.startswith("!")):
