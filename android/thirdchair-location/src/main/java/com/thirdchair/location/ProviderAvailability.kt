@@ -132,6 +132,17 @@ object ProviderAvailability {
     fun routeAvailableIds(context: Context): List<String> =
         detect(context).filter { it.routeKeyConfigured }.map { it.id }
 
+    /**
+     * 至少有一家配了定位 key 吗。
+     *
+     * 没配的话「没有任何可用的定位来源」——
+     * 这是**开源项目的正常状态**（用户还没拿自己的 key），
+     * 不是崩溃。App 应该带他去「配置你的地图 key」那一页，
+     * 而不是报错。
+     */
+    fun anyConfigured(context: Context): Boolean =
+        detect(context).any { it.keyConfigured }
+
     /** 清缓存（改了 local.properties 重装 APK 后用不到，这里只是留个口子）。 */
     fun invalidateCache() {
         cached = null

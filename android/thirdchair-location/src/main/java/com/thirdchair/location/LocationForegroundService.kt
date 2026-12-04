@@ -88,7 +88,7 @@ class LocationForegroundService : Service() {
          * 起服务。
          *
          * 用 `startForegroundService`（不是 `startService`）：
-         * Android 8+ ���台启动的服务必须**在 5 秒内**调 `startForeground`，
+         * Android 8+ 后台启动的服务必须**在 5 秒内**调 `startForeground`，
          * 否则系统会判它「Anr」并杀掉，还弹一个「应用已在后台运行」的提示。
          */
         fun start(
@@ -198,6 +198,17 @@ class LocationForegroundService : Service() {
         }
         val mp = MapProvider.fromId(currentProviderId)
         if (mp != null) {
+            // 没配 key 就**不启动**——
+            // 启动了也取不到位置，只会在日志里留一堆
+            // 「KEY 错」。而且用户看到的必须是一句可执行的话：
+            // 「你还没配地图 key」。
+            if (ProviderAvailability.readKey(this, mp).isBlank()) {
+                stopProvider()
+                provider = null
+                updateNotification(extra = "还没配地图 key（"
+                    + "在「我的」里按提示配置）")
+                return
+            }
             val p = provider ?: LocationProviderFactory.create(mp, this).also {
                 it.setListener(listener)
                 provider = it
