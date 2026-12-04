@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from .facade import (
     AsyncThirdChair, InMemoryStateStore, MemoryAPI, MediationAPI, MemoryRejected,
-    PluginError, ThirdChair,
+    PendingNotFound, PluginError, ThirdChair,
 )
 from ..mediation.session import MediationProtocolError
 from .mention import Mention, MentionSpec
@@ -74,7 +74,7 @@ __all__ = [
     "LEVEL_PRIVATE", "LEVEL_SHARED", "LEVELS",
     "LEVEL_LABELS", "LEVEL_HINTS",
     # 错误
-    "PluginError", "MemoryRejected", "MediationProtocolError",
+    "PluginError", "MemoryRejected", "MediationProtocolError", "PendingNotFound",
 ]
 
 __version__ = "0.3.0"

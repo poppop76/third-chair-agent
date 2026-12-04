@@ -109,6 +109,15 @@ class PathsCfg:
     memories: str = "memories"
     state: str = "state"
     logs: str = "logs"
+    # 单向提示通道（投递口）。跟同步盘走。
+    #
+    # 为什么它也要能配：
+    #     审计/测试会把数据根换成临时目录，
+    #     但这个目录以前是**写死在 storage 里**的（root/hint_channel），
+    #     于是审计每跑一次，真实 hint_channel/ 里就多一条假提示 ——
+    #     审计工具污染被审计对象。
+    #     路径能改之后，审计把它一起搬进沙箱。
+    hint_channel: str = "hint_channel"
 
 
 @dataclass

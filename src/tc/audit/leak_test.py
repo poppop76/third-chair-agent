@@ -290,6 +290,10 @@ def sandbox_app(root: Path, *, use_mock: bool = False, keep: bool = False):
     cfg.paths.memories = str(base / "memories")
     cfg.paths.state = str(base / "state")
     cfg.paths.logs = str(base / "logs")
+    # 提示通道也得搬进沙箱 ——
+    #   它以前是写死在 storage 里的（root/hint_channel），
+    #   于是审计每跑一次，真实 hint_channel/ 里就多一条假提示。
+    cfg.paths.hint_channel = str(base / "hint_channel")
     app = None
     try:
         app = App(cfg, use_mock=use_mock)
@@ -306,6 +310,13 @@ def sandbox_app(root: Path, *, use_mock: bool = False, keep: bool = False):
 
 
 def main(argv=None) -> int:
+    # Windows 控制台默认 GBK，输出 ✓ / 中文会抛 UnicodeEncodeError。
+    # （selfcheck 早就这么干了；这里漏了，审计在中文 Windows 上跑不完。）
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     import argparse
     ap = argparse.ArgumentParser(prog="tc.audit.leak_test")
     ap.add_argument("--root", default=".")

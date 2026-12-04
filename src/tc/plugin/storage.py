@@ -21,6 +21,7 @@ from ..core.protocol import Context, PRIVATE
 from ..core.report import ReportLog
 from ..memory.carry import CarryLedger, InMemoryCarryLedger
 from ..memory.channel import HintChannel
+from ..memory.date_mode import DateModeStore
 from ..memory.hint import HintPool
 from ..memory.store import MemoryItem
 from ..util.text import content_hash, overlap_ratio
@@ -91,7 +92,8 @@ class FileStorage:
                  strong_floor: float = 0.52,
                  embedder_dir: str | Path | None = None,
                  memories_dir: str | Path | None = None,
-                 state_dir: str | Path | None = None) -> None:
+                 state_dir: str | Path | None = None,
+                 hint_channel_dir: str | Path | None = None) -> None:
         # 延迟导入：numpy 只在真的用文件后端时才加载。
         # 只要「翻译」能力的宿主项目不该被 numpy 拖住。
         from ..infra.embedder import HashEmbedder, OnnxEmbedder
@@ -130,8 +132,10 @@ class FileStorage:
         self.hints = HintPool(self.memories / "hints", embedder=self.embedder)
         # 单向通道：共享目录（同步盘）里的 inbox_A / inbox_B。
         # me 跟着当前用户走（切身份时要一起切）。
-        self.hint_channel = HintChannel(self.root / "hint_channel", me="A",
-                                        pool=self.hints)
+        self.hint_channel = HintChannel(
+            (Path(hint_channel_dir).resolve() if hint_channel_dir
+             else self.root / "hint_channel"),
+            me="A", pool=self.hints)
         # 设备观察层（v4.15）：行程 / 里程 / 作息。
         # **没有坐标**，只有语义锚点；**默认不出设备**（见第 16 章）。
         from ..memory.observation import ObservationStore
@@ -149,6 +153,10 @@ class FileStorage:
         self.carries = CarryLedger(self.state_dir / "carries.json")
         # 观察模式：先不真的发出去，给人看过再放行。
         self.observe_store = ObserveStore(self.state_dir)
+        # 约会模式：临时提权 -> 限时共享 -> 还原原本的设置。
+        # 内存后端有、文件后端原来没有 —— 于是生产用的那个后端
+        # 开不了约会模式（facade.start_date_mode 抛「当前环境没有启用约会模式」）。
+        self.date_mode = DateModeStore(self.state_dir / "date_mode")
         # 结构化报告：去向记录 + 六分类状态。
         self.reports = ReportLog(self.state_dir / "reports.jsonl")
 

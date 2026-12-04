@@ -29,6 +29,11 @@ class PendingMemory:
     text: str
     scope: str
     fact_type: str = "事件"
+    # 事件的经过（可选）。
+    #
+    # 契约里的 PendingMemory 有这一项，Python 侧原来没有——
+    # 两边对不齐，照契约反序列化会直接 TypeError。
+    detail: str = ""
     # 可见级别（卡片上的「级别」那一格）。
     #
     # None     = 用户还没选（用卡片上的默认提议）
@@ -43,6 +48,14 @@ class PendingMemory:
     # 确认后由 chair.confirm() 建转达账本。
     relay_text: str = ""
     _pending: Any = None       # 内部：门禁要用的原始对象
+    # 这张卡片的稳定标识。
+    #
+    # 为什么需要：跨进程时宿主不该持有引擎的内部对象，
+    # 只能拿着一个 id 回来回执。契约里的 /v1/confirm 就是这个形状。
+    id: str = ""
+    # 卡片产生的时间。契约里有这一项，Python 侧原来没有——
+    # 两边对不齐会直接 TypeError。
+    created_at: str = ""
 
 
 @dataclass
@@ -57,7 +70,15 @@ class ChatReply:
     addressing_partner: bool = False
     tools_used: list[str] = field(default_factory=list)
     wrote: list[MemoryItem] = field(default_factory=list)
+    # **通用卡片**（memory / hint / 以后更多）。
+    # 宿主按 fields[].editable 渲染，按 actions[].executes 决定按钮样式。
+    cards: list[Any] = field(default_factory=list)
+    # 兼容视图：只有记忆卡的老形状。宿主该读 cards。
     pending: list[PendingMemory] = field(default_factory=list)
+    # 这一轮引用了哪几条记忆（App 端渲染「引用 N 段记忆 · 展开」用）。
+    cited: list[MemoryItem] = field(default_factory=list)
+    # 这一轮的调用链 id。宿主拿它去 GET /v1/trace/{trace_id} 看全过程。
+    trace_id: str = ""
     degraded: bool = False
     elapsed_ms: float = 0.0
     # 锋芒闸门拦下了这一条（见 docs/plugin-api.md 4.2c）。
@@ -171,4 +192,4 @@ class CommandResult:
     data: Any = None
     addressed: bool = True
 
-
+

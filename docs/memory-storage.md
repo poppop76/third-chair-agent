@@ -54,7 +54,6 @@ state/                         运行态
 ├─ users/<用户>.json                   用户状态（性格、隐私档位）
 ├─ ledger/carries.jsonl                转达账本
 ├─ ambient.json                        此刻（天气/位置/约定）
-└─ budget.json                         预算计数
 
 logs/
 └─ session-<日期>.jsonl                观测 span（按日切分，超 retention_days 自动清）
@@ -96,7 +95,6 @@ state/ 里的报告：
 | `users/<用户>.json` | ✅ | 用户状态（当前性格、隐私档位） | 长期 | |
 | `carries.json` | ✅ | 转达账本（改写后递给对方的话） | 长期 | 与提示通道是**两个通道**：这边是「我说的话」，那边是「对方的话」 |
 | `ambient.json` | ✅ | 此刻：天气/位置/约定 | 瞬时 | 每轮变，所以它在 system 末尾、不影响缓存前缀 |
-| `budget.json` | ✅ | 调用计数 | 按天 | |
 | `reports.jsonl` | ✅ | 去向报告（这轮去哪了） | 长期 | 事后查「这句话到底有没有被记住」 |
 | `keyring.bin` | ✅ | DPAPI 加密的密钥保管库 | 长期 | **不进版本库**；换机要重设 |
 | `current_session.txt` `sessions/<用户>.current` | ❌ 派生 | 当前会话指针 | 瞬时 | 终端切会话用 |

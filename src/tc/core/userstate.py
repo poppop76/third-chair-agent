@@ -30,6 +30,11 @@ class UserState:
 
     user: str
     persona: str = "default"
+    # **自定义**性格提示词（措辞与口吻）。
+    #
+    # 空 = 用预设自带的。
+    # 用户可以改这一段——这是「性格提示词可编辑」那个功能的落点。
+    persona_tone: str = ""
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -39,6 +44,7 @@ class UserState:
         return UserState(
             user=d.get("user", ""),
             persona=str(d.get("persona") or "default"),
+            persona_tone=str(d.get("persona_tone") or ""),
         )
 
 

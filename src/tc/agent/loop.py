@@ -94,9 +94,15 @@ class LoopBudget:
     # 拿不到就拿不到，但**一定会回话**。
     # 最坏往返数因此从 4 降到 3。
     max_tool_turns: int = 2
-    # 一次调用失败后，原样再试几次。
-    # 只对「可重试」的失败有意义（网络抖 / 5xx / 限流）。
-    max_call_retries: int = 1
+    # 注意：这里**没有**「调用失败后重试几次」这一项。
+    # 传输层的重试在 infra/http.py（MAX_ATTEMPTS=4，带退避与总时限），
+    # 次数写在那儿，不在这里再叠一层——
+    #   · 叠乘会让实际尝试次数翻倍；
+    #   · 而且这里这层只盖 agent 回合，
+    #     提取记忆 / 冲突翻译 / 审稿这些直接调 client 的路径一次都不重试，
+    #     网络抖一下整个功能就废了。
+    # 「只要链路正确，就不会无限循环」——
+    # 链路由下面这几项封顶，传输由 http.py 封顶，各管一段。
     deadline_s: float = 45.0     # 总时限
     max_tokens: int = 1500       # 每次生成的 token 上限（含推理模型的思维链）
     # 截断后重试时的预算天花板。推理模型的思维链和最终结果共用 max_tokens，
@@ -396,7 +402,6 @@ class AgentLoop:
             # 只有真的被截断的那一轮多花。
             turn_tokens = budget.max_tokens
             truncated_retries = 0
-            call_retries = 0
             call_failed = False
             aborted = None
             cancelled = None
@@ -429,18 +434,10 @@ class AgentLoop:
                     aborted = e
                     break
                 except Exception as e:
-                    # 可重试的失败（网络抖了 / 5xx / 限流）：原样再试一次。
-                    #
-                    # 为什么不消耗回合预算：这次调用**根本没拿到结果**，
-                    # 它不是模型的一个决定，不该占掉一个回合。
-                    #
-                    # 为什么先把半截擦掉：用户不该先看一遍断掉的，
-                    # 再看一遍重试的——那是两段话，不是一段。
-                    if (call_retries < budget.max_call_retries
-                            and _retryable(e)):
-                        call_retries += 1
-                        _emit_event(on_event, {"kind": "reset"})
-                        continue
+                    # 传输失败不再在这里重试——
+                    # infra/http.py 已经按 MAX_ATTEMPTS 重试过了
+                    # （带退避、带总时限），到这一步说明它确实调不到。
+                    # 这里只负责停下来，并且说清楚为什么停。
                     result.stopped_because = f"调用失败: {e}"
                     result.ok = False
                     call_failed = True
@@ -899,16 +896,6 @@ def _same_search(prev_args: list, args: dict) -> bool:
                 if v.strip() in old or old.strip() in v:
                     return True
     return False
-
-
-def _retryable(exc: Exception) -> bool:
-    """这个失败值得**原样再试一次**吗？
-
-    网络抖了、服务端 5xx、限流——多半是暂时的；
-    请求本身有问题（4xx、参数错、预算熔断、隐私拦截）——再试一万次也一样。
-    标记由 provider 层打（见 TargetError.retryable）。
-    """
-    return bool(getattr(exc, "retryable", False))
 
 
 def _split_status(text: str) -> tuple[str, str]:

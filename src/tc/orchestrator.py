@@ -28,6 +28,7 @@ import re
 import threading
 from datetime import datetime
 from pathlib import Path
+import contextvars
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeout
 from dataclasses import dataclass, field, replace
@@ -54,6 +55,8 @@ from .core.hint_gate import (
     check_hint_text, check_reply, has_residue, texts_of,
 )
 from .core.observe import KIND_HINT, Observed
+from .trace import TraceRecorder
+from .llm.providers.base import TRACE_OBSERVER
 from .core.protocol import (
     DIARY_TYPES, LEVEL_HINTS, LEVEL_LABELS, LEVEL_PRIVATE, LEVEL_SHARED,
     PRIVATE, SHARED, Context, InjectionLog,
@@ -318,9 +321,9 @@ REPLY_SYSTEM = _load_reply_system()
 #
 # 顺序有意义：先匹配更具体的（私密、预算），再匹配泛的（调用失败）。
 _TECH_ERRORS: tuple[tuple[str, str, str], ...] = (
-    ("预算熔断", "budget", "今天的模型调用额度用完了"),
     ("私密", "privacy", "这一轮的内容不能发往云端模型"),
     ("隐私", "privacy", "这一轮的内容不能发往云端模型"),
+    ("HTTP 429", "budget", "上游模型服务限流了，等一会儿再试"),
     ("没有可用的模型端点", "provider", "没有可用的模型端点"),
     ("调用失败", "provider", "连不上模型服务"),
     ("输出被截断", "truncated", "模型这次没说完"),
@@ -382,7 +385,12 @@ class PendingFact:
 class Reply:
     text: str
     mood: Judgement | None = None
-    hits: list = field(default_factory=list)
+    # 这一轮给模型看了哪些记忆（引用）。
+    #
+    # 宿主端要渲染「引用 N 段记忆 · 展开」——
+    # 它得知道这一轮**真的**给了模型什么，
+    # 而不是「检索器本来能返回什么」。
+    cited: list = field(default_factory=list)
     wrote: list[Entry] = field(default_factory=list)
     pending: list[PendingFact] = field(default_factory=list)
     degraded: bool = False
@@ -441,6 +449,7 @@ class Orchestrator:
                  persona_of=None,
                  hints=None, hint_channel=None, hint_writer=None,
                  observe_store=None, reports=None,
+                 traces=None, pricing=None,
                  fact_timeout_s: float = 6.0,
                  max_tool_turns: int = 2) -> None:
         self.store = store
@@ -453,6 +462,10 @@ class Orchestrator:
         # 性格解析器：按用户取当前性格。
         # 编排层不自己读状态文件——状态由上层管，这里只拿结果。
         self.persona_of = persona_of
+        # 调用链的存放处（由 facade 建，它知道 state 目录在哪）。
+        self.traces = traces
+        # 模型价格表（用来算「这一轮花了多少钱」）。
+        self.pricing = pricing or {}
         self.judge = judge or Judge(client)
         self.critic = critic or Critic(client)
         self.decider = decider or MemoryDecider(client)
@@ -626,7 +639,37 @@ class Orchestrator:
                history: list[dict] | None = None,
                session_id: str = "",
                on_event=None,
-               should_stop=None) -> Reply:
+               should_stop=None,
+               trace_id: str = "") -> Reply:
+        """跑一轮，并把**调用链**记下来。
+
+        调用链是给用户看的：这一轮调了几次模型、每次多少 token、
+        思维链是什么、翻了哪些记忆、花了多少钱。
+
+        它跟日志不一样（日志不含原文），所以单独一套。
+        采集点挂在 target 层（唯一漏斗），
+        这里是负责开一段采集窗口、结束时收口。
+        """
+        recorder = TraceRecorder(trace_id=trace_id, message=message)
+        token = TRACE_OBSERVER.set(recorder.on_call)
+        try:
+            reply = self._handle_inner(message, ctx, history, session_id,
+                                       on_event, should_stop)
+            recorder.set_output(getattr(reply, "text", "") or "")
+            recorder.set_tools(list(getattr(reply, "tools_used", []) or []))
+            return reply
+        finally:
+            TRACE_OBSERVER.reset(token)
+            if self.traces is not None:
+                trace = recorder.finish(
+                    context={"turns": len(history or [])})
+                self.traces.put(trace)
+
+    def _handle_inner(self, message: str, ctx: Context,
+                      history: list[dict] | None = None,
+                      session_id: str = "",
+                      on_event=None,
+                      should_stop=None) -> Reply:
         # 1 形态与状态判定（由调用方解析 ctx）
         # 这一轮的原话要跟着上下文走：工具层靠它判断
         # 「这一轮有没有指向行程/位置」——
@@ -648,8 +691,12 @@ class Orchestrator:
         # 上下文压缩：历史太长时把旧的部分压成摘要，只带最近几轮。
         # 没超阈值就原样传——压缩是最后手段。
         history = self._compress_history(history, ctx, session_id=session_id)
+        # 引用收集器：这一轮给模型看了哪些记忆。
+        # 宿主端要渲染「引用 N 段记忆 · 展开」，得知道这个。
+        citations: list = []
         result, fact, hints, base_system, schema = self._run_agent(
-            message, ctx, history, on_event=on_event, should_stop=should_stop)
+            message, ctx, history, on_event=on_event, should_stop=should_stop,
+            citations=citations)
 
         data = result.data or {}
         mood = self._mood_from(data, result, message)
@@ -838,6 +885,7 @@ class Orchestrator:
                      intent=str(data.get("intent") or ""),
                      tools_used=[t["name"] for t in result.tool_calls],
                      wrote=wrote, pending=pending, degraded=degraded,
+                     cited=list(citations),
                      guarded=guarded, guard_reason=guard_reason,
                      report=report,
                      error_code=error_code, error_detail=error_detail)
@@ -915,7 +963,8 @@ class Orchestrator:
     def _run_agent(self, message: str, ctx: Context,
                    history: list[dict] | None,
                    on_event=None,
-                   should_stop=None):
+                   should_stop=None,
+                   citations=None):
         """跑一次 agent 回合。
 
         返回 (结果, 记忆判定, 这一轮用掉的提示)。
@@ -925,7 +974,7 @@ class Orchestrator:
             只有这一轮真的回出了话，才算用掉；
             模型降级的时候它根本没「用」——那种情况要留着。
         """
-        tools = self._memory_tools()
+        tools = self._memory_tools(citations)
         loop = AgentLoop(self.client)
 
         # 性格：措辞注入提示词，行为参数改写 schema 的句数上限。
@@ -986,8 +1035,14 @@ class Orchestrator:
         #     这是记忆可靠性的价钱——记忆是这个产品的命脉。
         pool = ThreadPoolExecutor(max_workers=2)
         try:
+            # copy_context()：**必须**。
+            # submit 出去的任务默认拿不到当前 ContextVar，
+            # 于是调用链的采集点在这些线程里是空的——
+            # 一轮对话只记到主线程那一次调用，另外几次全丢。
+            _ctx_reply = contextvars.copy_context()
+            _ctx_fact = contextvars.copy_context()
             f_reply = pool.submit(
-                loop.run, msgs,
+                _ctx_reply.run, loop.run, msgs,
                 tools=tools, ctx=ctx, submit_schema=schema,
                 on_event=on_event,
                 purpose="chat", temperature=0.8,
@@ -1004,7 +1059,7 @@ class Orchestrator:
             # 记忆提取与回复**并发**跑。给用户一个「整理记忆…」的提示，
             # 否则这一路是静默的——用户只看到"卡住了"。
             emit_progress(on_event, "extract")
-            f_fact = pool.submit(self.decider.decide, message,
+            f_fact = pool.submit(_ctx_fact.run, self.decider.decide, message,
                                  ctx=ctx, history=history)
             result = f_reply.result()
             # 提取器有超时：慢的那一次不该拖住整轮。
@@ -1425,17 +1480,20 @@ class Orchestrator:
 
     # ---------- 提示出口闸门 ----------
 
-    def _memory_tools(self):
+    def _memory_tools(self, citations=None):
         """这一轮可用的记忆工具。
 
         抽出来是因为「去掉提示重写」要用同一套工具——
         重写不是「换个提示词再跑一遍」，它是**同一轮**的第二次尝试。
+
+        citations 传一个列表进来，工具会把命中的条目记进去——
+        宿主端要渲染「引用 N 段记忆」，得知道这一轮给模型看了什么。
         """
         obs = getattr(self.store, "observations", None)
         dmode = getattr(self.store, "date_mode", None)
         return memory_tools(self.retriever, store=self.store,
                             drill=self.drill, observations=obs,
-                            date_mode=dmode)
+                            date_mode=dmode, citations=citations)
 
     def _presence_block(self, ctx: Context) -> str:
         """把「你现在记得的」放回常驻上下文。

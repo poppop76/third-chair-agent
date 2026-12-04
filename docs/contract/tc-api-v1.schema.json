@@ -52,7 +52,7 @@
         "truncated",
         "empty"
       ],
-      "description": "错误分类。空字符串表示不是技术故障，只是对话状态。"
+      "description": "错误分类。空字符串表示不是技术故障，只是对话状态。\n注意 `budget` 指的是**上游模型服务限流**（HTTP 429），不是「用户用超了额度」——本机自带 key 的形态下没有用户额度这回事。"
     },
     "TraceId": {
       "type": "string",
@@ -131,7 +131,8 @@
       "description": "一条等着用户点头的记忆（日记卡片）。宿主渲染它，用户选完交给 confirm。",
       "properties": {
         "id": {
-          "type": "string"
+          "type": "string",
+          "description": "卡片的稳定标识。宿主回执时带着它（见 ConfirmRequest.id），不用把 pending 对象传回引擎。"
         },
         "text": {
           "type": "string",
@@ -167,9 +168,10 @@
         }
       },
       "required": [
-        "text",
+        "fact_type",
+        "id",
         "scope",
-        "fact_type"
+        "text"
       ]
     },
     "ChatRequest": {
@@ -180,10 +182,8 @@
         },
         "user": {
           "type": "string",
-          "enum": [
-            "A",
-            "B"
-          ]
+          "pattern": "^u_[0-9a-f]{10}$",
+          "description": "成员标识。本机用户的稳定身份，不是「A 方 / B 方」——两个人之间靠邀请码匹配绑定，绑定后各拿各的成员标识。格式：u_ + 10 位 hex（CSPRNG 生成，见 docs/relation-binding.md）。这一层只做非空与格式校验，不参与可见性裁决。"
         },
         "mode": {
           "type": "string",
@@ -270,7 +270,8 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/PendingMemory"
-          }
+          },
+          "description": "兼容视图：只有记忆卡的老形状。**宿主该读 cards。**"
         },
         "degraded": {
           "type": "boolean",
@@ -303,56 +304,59 @@
         },
         "trace_id": {
           "$ref": "#/$defs/TraceId"
+        },
+        "cards": {
+          "type": "array",
+          "description": "这一轮产生的待确认卡片。宿主渲染它们，用户逐张确认。",
+          "items": {
+            "$ref": "#/$defs/Card"
+          }
+        },
+        "cited": {
+          "type": "array",
+          "description": "这一轮的回复引用了哪几条记忆。\n带 file + line_start，宿主可以渲染「引用 N 段记忆 · 展开」。",
+          "items": {
+            "$ref": "#/$defs/CitedRef"
+          }
         }
       },
       "required": [
-        "text",
+        "cards",
         "degraded",
-        "pending"
+        "pending",
+        "text"
       ]
     },
     "ConfirmRequest": {
       "type": "object",
-      "description": "日记卡片的回执。",
+      "description": "卡片的回执。一张卡一次回执。",
       "properties": {
-        "confirmed": {
-          "type": "boolean",
-          "description": "用户点了头。"
+        "id": {
+          "type": "string",
+          "description": "要回执的卡片 id（来自 ChatReply.cards[].id）。"
         },
-        "level": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/VisibilityLevel"
-            },
-            {
-              "type": "null"
-            }
+        "action": {
+          "type": "string",
+          "enum": [
+            "confirm",
+            "decline"
           ],
-          "description": "用户选的级别；null = 用卡片上的默认提议。"
+          "description": "执行还是不执行。取卡片自己的 action id。\nconfirm = 真的执行（落盘 / 传递）；decline = 不执行。"
         },
-        "text": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "用户改写后的事件描述。"
-        },
-        "fact_type": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/FactType"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "values": {
+          "type": "object",
+          "description": "用户改过的字段。只传改了的，没传的用卡片上的原值。\n键名取 CardField.key（text / fact_type / level / ...）。",
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
         },
         "user": {
           "type": "string",
-          "enum": [
-            "A",
-            "B"
-          ]
+          "pattern": "^u_[0-9a-f]{10}$",
+          "description": "成员标识。本机用户的稳定身份，不是「A 方 / B 方」——两个人之间靠邀请码或二维码匹配绑定，绑定后各拿各的成员标识。格式：u_ + 10 位 hex（CSPRNG 生成，见 docs/relation-binding.md）。这一层只做非空与格式校验，不参与可见性裁决。"
         },
         "mode": {
           "type": "string",
@@ -367,24 +371,44 @@
         }
       },
       "required": [
-        "confirmed"
+        "id",
+        "action"
       ]
     },
     "ConfirmReply": {
       "type": "object",
+      "description": "卡片的执行结果。",
       "properties": {
         "written": {
           "type": "array",
+          "description": "落盘的条目（记忆卡才有）。",
           "items": {
             "$ref": "#/$defs/MemoryItem"
           }
+        },
+        "executed": {
+          "type": "boolean",
+          "description": "有没有真的执行。"
+        },
+        "delivered": {
+          "type": "boolean",
+          "description": "有没有投递到对方那边（提醒卡才有）。"
+        },
+        "carry_id": {
+          "type": "string",
+          "description": "转达账本里的那条 id（提醒卡才有）。"
+        },
+        "reason": {
+          "type": "string",
+          "description": "没执行的原因（正常时为空）。"
         },
         "trace_id": {
           "$ref": "#/$defs/TraceId"
         }
       },
       "required": [
-        "written"
+        "written",
+        "executed"
       ]
     },
     "DiaryReply": {
@@ -471,11 +495,755 @@
           "items": {
             "type": "string"
           }
+        },
+        "member_id": {
+          "type": "string",
+          "pattern": "^u_[0-9a-f]{10}$",
+          "description": "本机的成员标识。宿主配对（邀请码 / 二维码）时要用它，关系 id 也由双方的成员标识派生。"
         }
       },
       "required": [
         "ok",
         "contract_version"
+      ]
+    },
+    "TranslateReply": {
+      "type": "object",
+      "description": "冲突翻译的结果。两边各拿一份改写过的说法。",
+      "properties": {
+        "text_for_a": {
+          "type": "string",
+          "description": "给 A 看的那一份。"
+        },
+        "text_for_b": {
+          "type": "string",
+          "description": "给 B 看的那一份。"
+        },
+        "degraded": {
+          "type": "boolean",
+          "description": "这次翻译没能按流程走完，用了保守措辞。"
+        },
+        "reason": {
+          "type": "string",
+          "description": "降级原因（正常时为空）。"
+        },
+        "attempts": {
+          "type": "integer",
+          "description": "生成 + 审稿一共试了几次。"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        }
+      },
+      "required": [
+        "text_for_a",
+        "text_for_b",
+        "degraded"
+      ]
+    },
+    "CardField": {
+      "type": "object",
+      "description": "卡片上的一个字段。宿主按 editable 决定要不要给输入框，有 options 就是选择器。",
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "程序用的名字。用户改完按这个名字回传。"
+        },
+        "label": {
+          "type": "string",
+          "description": "给用户看的名字（「谁能看到」而不是「level」）。"
+        },
+        "value": {
+          "type": "string",
+          "description": "当前值（AI 的提议，或用户改过的）。"
+        },
+        "editable": {
+          "type": "boolean",
+          "description": "用户能不能改。"
+        },
+        "options": {
+          "type": "array",
+          "description": "有值 = 这是个选择器，值从里面选。",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "value",
+        "editable"
+      ]
+    },
+    "CardAction": {
+      "type": "object",
+      "description": "卡片上的一个动作（按钮）。",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "动作 id。回执时原样带回。"
+        },
+        "label": {
+          "type": "string",
+          "description": "按钮上的字。"
+        },
+        "primary": {
+          "type": "boolean",
+          "description": "要不要高亮。"
+        },
+        "executes": {
+          "type": "boolean",
+          "description": "True = 点下去会真的执行；False = 只是不执行。宿主照着这个渲染：executes=false 的做成次要样式。"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "primary",
+        "executes"
+      ]
+    },
+    "Card": {
+      "type": "object",
+      "description": "一张待确认的卡。\n\n这个产品里「会改变状态」的动作只有两类：\n  memory  记一件事 -> 落盘到记忆层（层由 AI 侧裁决）\n  hint    给另一半的一句提醒 -> 写本地转达账本 + 投递到对方提示池\n两类都要人点头才执行，所以共用一套卡机制。\n\n以后加新卡型（日程 / 共享定位请求 / 约会邀请）只加服务端定义，契约和宿主都不用改。",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "这张卡的稳定标识。回执时带着它。"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "memory",
+            "hint"
+          ],
+          "description": "卡片类型。决定了确认后执行什么。"
+        },
+        "title": {
+          "type": "string",
+          "description": "卡片标题（「记下这件事」）。"
+        },
+        "summary": {
+          "type": "string",
+          "description": "一句话说明这条卡在说什么。"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CardField"
+          }
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CardAction"
+          }
+        },
+        "note": {
+          "type": "string",
+          "description": "给人看的补充说明，不进 AI 的上下文。\n「原话留在你这边」这类承诺要显示在卡片上——它是这个功能的核心，不写出来用户不敢按。"
+        },
+        "created_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "title",
+        "fields",
+        "actions"
+      ]
+    },
+    "CitedRef": {
+      "type": "object",
+      "description": "这一轮引用的一条记忆。",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "被引用的原文。"
+        },
+        "file": {
+          "type": "string",
+          "description": "真相源里的相对路径。"
+        },
+        "line_start": {
+          "type": "integer",
+          "description": "在文件里的行号（1 起）。"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        },
+        "score": {
+          "type": "number",
+          "description": "相关度。"
+        },
+        "confirmed": {
+          "type": "boolean",
+          "description": "用户确认过的那部分。"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "fact",
+            "impression",
+            "episode"
+          ],
+          "description": "fact = 事实层；impression = 印象层（模型归纳的软判断）；episode = 情景层（当时的原话）。\n三者呈现方式不同，原话和印象都要标出来，不然用户会把它们当成同一回事。"
+        },
+        "created_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "scope",
+        "kind"
+      ]
+    },
+    "TraceUsage": {
+      "type": "object",
+      "description": "一次模型调用的用量。",
+      "properties": {
+        "purpose": {
+          "type": "string",
+          "description": "这次调用干什么的：chat / extract / judge / critic / probe / translate …"
+        },
+        "model": {
+          "type": "string",
+          "description": "模型名。"
+        },
+        "prompt_tokens": {
+          "type": "integer",
+          "description": "上行 token。"
+        },
+        "completion_tokens": {
+          "type": "integer",
+          "description": "下行 token。"
+        },
+        "cache_hit_tokens": {
+          "type": "integer",
+          "description": "缓存命中的 token。"
+        },
+        "cost_usd": {
+          "type": "number",
+          "description": "这一次的费用（美元）。没配价格时算 0，看 totals.priced 判断能不能显示。"
+        }
+      }
+    },
+    "TraceRound": {
+      "type": "object",
+      "description": "一轮（一次模型调用 + 它调过的工具）。",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "description": "第几轮，从 1 起。"
+        },
+        "thinking": {
+          "type": "string",
+          "description": "推理模型的思维链。\n非推理模型是空串。\n思维链是模型的自言自语，可能含它自己的推断过程——要不要全给用户看，由产品决定；这里给全量。"
+        },
+        "output": {
+          "type": "string",
+          "description": "这一轮的输出。"
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "这一轮调过的工具。"
+        },
+        "usage": {
+          "$ref": "#/$defs/TraceUsage"
+        },
+        "duration_ms": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "degraded",
+            "error"
+          ]
+        }
+      },
+      "required": [
+        "index",
+        "usage"
+      ]
+    },
+    "TraceReply": {
+      "type": "object",
+      "description": "一轮用户输入的完整调用链。",
+      "properties": {
+        "trace_id": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string",
+          "description": "用户的这一句话。"
+        },
+        "rounds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TraceRound"
+          }
+        },
+        "context": {
+          "type": "object",
+          "description": "下次请求预计。",
+          "properties": {
+            "tokens": {
+              "type": "integer",
+              "description": "上下文 token 数。"
+            },
+            "turns": {
+              "type": "integer",
+              "description": "上下文轮数。"
+            }
+          }
+        },
+        "totals": {
+          "type": "object",
+          "description": "全轮合计。",
+          "properties": {
+            "prompt_tokens": {
+              "type": "integer"
+            },
+            "completion_tokens": {
+              "type": "integer"
+            },
+            "cache_hit_tokens": {
+              "type": "integer"
+            },
+            "calls": {
+              "type": "integer"
+            },
+            "cost_usd": {
+              "type": "number"
+            },
+            "priced": {
+              "type": "boolean",
+              "description": "费用算得出来吗？\n没配价格时是 false——宿主显示「未配置价格」，而不是显示一个假的 $0.00。"
+            }
+          }
+        }
+      },
+      "required": [
+        "trace_id",
+        "rounds"
+      ]
+    },
+    "ImpressionItem": {
+      "type": "object",
+      "description": "一条印象（模型对「关于某人的软判断」的归纳）。\n\n这是**用户性格**那一块：AI 自主归纳的，用户可以查看、也可以否认。",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string",
+          "description": "关于谁。"
+        },
+        "observer": {
+          "type": "string",
+          "description": "谁做的观察（决定可见性）。"
+        },
+        "key": {
+          "type": "string",
+          "description": "稳定主题词，如「不喜欢被追问」。"
+        },
+        "statement": {
+          "type": "string",
+          "description": "一句软判断。"
+        },
+        "status": {
+          "type": "string",
+          "description": "tentative / active / denied …"
+        },
+        "confidence": {
+          "type": "number"
+        },
+        "first_asserted": {
+          "type": "string"
+        },
+        "last_updated": {
+          "type": "string"
+        },
+        "versions": {
+          "type": "integer"
+        },
+        "evidence": {
+          "type": "array",
+          "description": "支撑这条印象的证据（指向记忆里的文件#行号）。",
+          "items": {
+            "type": "object",
+            "properties": {
+              "ref": {
+                "type": "string"
+              },
+              "observed_at": {
+                "type": "string"
+              },
+              "weight": {
+                "type": "number"
+              },
+              "mentions": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "required": [
+        "id",
+        "statement",
+        "status"
+      ]
+    },
+    "EpisodeItem": {
+      "type": "object",
+      "description": "一个话题段（一段对话的过程）。",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "topic": {
+          "type": "string",
+          "description": "话题标题。"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "started_at": {
+          "type": "string"
+        },
+        "ended_at": {
+          "type": "string"
+        },
+        "closed_reason": {
+          "type": "string"
+        },
+        "turns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "role": {
+                "type": "string",
+                "enum": [
+                  "user",
+                  "assistant"
+                ]
+              },
+              "text": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "required": [
+        "id",
+        "topic"
+      ]
+    },
+    "PersonaReply": {
+      "type": "object",
+      "description": "性格。\n\n**tone 是可编辑的那部分**（自定义性格提示词）。\n**guard 不在这里**——那是安全边界，不是提示词，不给看。",
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "预设 key：default / cold / gentle / energetic。"
+        },
+        "name": {
+          "type": "string"
+        },
+        "desc": {
+          "type": "string",
+          "description": "一句话说明这个性格。"
+        },
+        "tone": {
+          "type": "string",
+          "description": "措辞与口吻（自定义性格提示词）。"
+        },
+        "max_sentences": {
+          "type": "integer",
+          "description": "回复句数上限。"
+        },
+        "ask_followup": {
+          "type": "boolean",
+          "description": "能不能追问。"
+        },
+        "emoji": {
+          "type": "boolean"
+        },
+        "sharp": {
+          "type": "boolean",
+          "description": "是否带锋芒（会多走一道出口审稿）。"
+        }
+      },
+      "required": [
+        "key",
+        "name",
+        "tone"
+      ]
+    },
+    "UsageReply": {
+      "type": "object",
+      "description": "模型用量快照。",
+      "properties": {
+        "calls": {
+          "type": "integer"
+        },
+        "prompt_tokens": {
+          "type": "integer"
+        },
+        "completion_tokens": {
+          "type": "integer"
+        },
+        "total_tokens": {
+          "type": "integer"
+        },
+        "cache_hit_tokens": {
+          "type": "integer"
+        },
+        "cache_miss_tokens": {
+          "type": "integer"
+        },
+        "cache_hit_ratio": {
+          "type": "number"
+        },
+        "by_purpose": {
+          "type": "object",
+          "description": "按用途分的调用次数，如 {\"chat\": 12, \"extract\": 12}。",
+          "additionalProperties": {
+            "type": "integer"
+          }
+        }
+      },
+      "required": [
+        "calls",
+        "prompt_tokens",
+        "completion_tokens"
+      ]
+    },
+    "ProgressReply": {
+      "type": "object",
+      "description": "当前进度。没有进度时是空对象。",
+      "properties": {
+        "step": {
+          "type": "string",
+          "description": "机器可读的标识。"
+        },
+        "text": {
+          "type": "string",
+          "description": "给人看的话（「查看 TA 的位置…」）。"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "done": {
+          "type": "boolean"
+        }
+      }
+    },
+    "DeviceShareReply": {
+      "type": "object",
+      "description": "「我的行程数据让 TA 看到」的开关状态。",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "大开关。默认**关**——位置数据的敏感度决定这一项必须用户自己按，不能由产品替他决定。"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "开着的小权限：mileage / stays / schedule / places。"
+        },
+        "available": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "可开的小权限全集。"
+        }
+      },
+      "required": [
+        "enabled",
+        "fields"
+      ]
+    },
+    "RelationReply": {
+      "type": "object",
+      "description": "关系绑定状态。",
+      "properties": {
+        "member_id": {
+          "type": "string",
+          "description": "本机的成员标识。"
+        },
+        "state": {
+          "type": "string",
+          "description": "unbound / pending / bound …"
+        },
+        "peer_id": {
+          "type": "string"
+        },
+        "relation_id": {
+          "type": "string"
+        },
+        "bound": {
+          "type": "boolean"
+        },
+        "bound_at": {
+          "type": "integer"
+        },
+        "pending_peer": {
+          "type": "boolean",
+          "description": "有没有待确认的对方请求。"
+        },
+        "invite_active": {
+          "type": "boolean",
+          "description": "当前有没有有效的邀请码。"
+        }
+      },
+      "required": [
+        "member_id",
+        "state",
+        "bound"
+      ]
+    },
+    "InviteReply": {
+      "type": "object",
+      "description": "生成的邀请码。",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "8 位纯文本码（去掉易读错的 0 O 1 I L）。"
+        },
+        "uri": {
+          "type": "string",
+          "description": "二维码内容：thirdchair://join?code=XXX"
+        },
+        "member_id": {
+          "type": "string"
+        },
+        "expires_at": {
+          "type": "integer",
+          "description": "过期时间戳。默认 24 小时。"
+        }
+      },
+      "required": [
+        "code",
+        "uri",
+        "member_id"
+      ]
+    },
+    "RelationActionReply": {
+      "type": "object",
+      "description": "关系绑定的一个动作的结果。",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "message": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "relation_id": {
+          "type": "string"
+        },
+        "peer_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok"
+      ]
+    },
+    "DateModeSession": {
+      "type": "object",
+      "description": "一次约会模式的会话。\n\n约会模式是**临时提权 -> 限时共享 -> 还原原本的设置**。「还原」这一步最容易漏，所以会话里带着 baseline（原本的权限快照）。",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "initiator": {
+          "type": "string",
+          "description": "谁发起的。"
+        },
+        "partner": {
+          "type": "string",
+          "description": "对方。"
+        },
+        "started_at": {
+          "type": "string"
+        },
+        "expires_at": {
+          "type": "string"
+        },
+        "ended_at": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "description": "active / ended …"
+        },
+        "permissions": {
+          "type": "string",
+          "description": "elevated / restored。"
+        },
+        "restored_at": {
+          "type": "string",
+          "description": "系统确认权限已还原的时间。空 = 还没还原。"
+        },
+        "baseline": {
+          "type": "object",
+          "description": "用户原本的权限设置快照（由系统侧填）。**没有它就还原不了**。"
+        },
+        "needs_restore": {
+          "type": "boolean",
+          "description": "结束了但权限还没还原？"
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "state"
+      ]
+    },
+    "DateModeReply": {
+      "type": "object",
+      "description": "约会模式的状态。",
+      "properties": {
+        "active": {
+          "type": "boolean",
+          "description": "有没有进行中的约会模式。"
+        },
+        "session": {
+          "$ref": "#/$defs/DateModeSession"
+        }
+      },
+      "required": [
+        "active"
       ]
     }
   },
@@ -484,7 +1252,13 @@
       "post": {
         "summary": "一次陪伴对话",
         "requestBody": {
-          "$ref": "#/$defs/ChatRequest"
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/$defs/ChatRequest"
+              }
+            }
+          }
         },
         "responses": {
           "200": {
@@ -505,7 +1279,13 @@
         "summary": "同上，流式",
         "description": "NDJSON：每行一个事件对象，末行是 event=final。",
         "requestBody": {
-          "$ref": "#/$defs/ChatRequest"
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/$defs/ChatRequest"
+              }
+            }
+          }
         },
         "responses": {
           "200": {
@@ -525,7 +1305,13 @@
       "post": {
         "summary": "日记卡片：确认 / 拒绝 / 改级别 / 改性质 / 改描述",
         "requestBody": {
-          "$ref": "#/$defs/ConfirmRequest"
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/$defs/ConfirmRequest"
+              }
+            }
+          }
         },
         "responses": {
           "200": {
@@ -555,7 +1341,18 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "最多返回几条。默认 50。"
+          }
+        ]
       }
     },
     "/v1/memory/list": {
@@ -579,26 +1376,50 @@
       "post": {
         "summary": "冲突翻译",
         "requestBody": {
-          "type": "object",
-          "properties": {
-            "session_id": {
-              "type": "string"
-            },
-            "user": {
-              "type": "string",
-              "enum": [
-                "A",
-                "B"
-              ]
-            },
-            "trace_id": {
-              "$ref": "#/$defs/TraceId"
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "a_said": {
+                    "type": "string",
+                    "description": "A 方的原话。翻译前**双方的话都要收齐**——这是调解的硬门，少一句都不翻译。"
+                  },
+                  "b_said": {
+                    "type": "string",
+                    "description": "B 方的原话。同上，必填。"
+                  },
+                  "user": {
+                    "type": "string",
+                    "pattern": "^u_[0-9a-f]{10}$",
+                    "description": "成员标识。本机用户的稳定身份，不是「A 方 / B 方」——两个人之间靠邀请码匹配绑定，绑定后各拿各的成员标识。格式：u_ + 10 位 hex（CSPRNG 生成，见 docs/relation-binding.md）。这一层只做非空与格式校验，不参与可见性裁决。"
+                  },
+                  "session_id": {
+                    "type": "string",
+                    "description": "已有调解会话时带上；两个设备各自提交，翻译时取对方那一份。"
+                  },
+                  "trace_id": {
+                    "$ref": "#/$defs/TraceId"
+                  }
+                },
+                "required": [
+                  "a_said",
+                  "b_said"
+                ]
+              }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "翻译结果"
+            "description": "翻译结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/TranslateReply"
+                }
+              }
+            }
           }
         }
       }
@@ -619,6 +1440,739 @@
           }
         }
       }
+    },
+    "/v1/trace/{trace_id}": {
+      "get": {
+        "summary": "完整调用链",
+        "description": "这一轮对话的全过程：每轮的 AI 思考 / 输出 / 工具，上下文预计，token 与费用。\n\n**系统提示词不在这里**——那是产品资产，不给看。",
+        "parameters": [
+          {
+            "name": "trace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "调用链 id。chat 的响应里会带（ChatReply.trace_id）。"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "调用链",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/TraceReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/memory/search": {
+      "post": {
+        "summary": "检索记忆",
+        "description": "层的选择由**问法**决定，不是调用方随便拿全部：\n  L1 事实  ——「我们之前说过什么」\n  L2 印象  ——「他是个什么样的人」\n  L3 情景  ——「上次那次我们聊了什么」",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "query": {
+                    "type": "string",
+                    "description": "检索词。"
+                  },
+                  "layers": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "L1",
+                        "L2",
+                        "L3"
+                      ]
+                    },
+                    "description": "要查哪几层。默认 L1。"
+                  },
+                  "top_k": {
+                    "type": "integer"
+                  },
+                  "user": {
+                    "type": "string",
+                    "pattern": "^u_[0-9a-f]{10}$"
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "chat",
+                      "private",
+                      "mediation"
+                    ]
+                  }
+                },
+                "required": [
+                  "query"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "命中条目",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/MemoryItem"
+                      }
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/memory/impressions": {
+      "get": {
+        "summary": "印象列表",
+        "description": "模型对「关于某人的软判断」的归纳。\n用户可以查看，也可以否认（否认走 DELETE）。\n**只能列自己的**——宿主没有「看别人的印象」这个入口，这是产品定位决定的。",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^u_[0-9a-f]{10}$"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "印象",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/ImpressionItem"
+                      }
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/memory/episodes": {
+      "get": {
+        "summary": "话题段列表",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^u_[0-9a-f]{10}$"
+            }
+          },
+          {
+            "name": "query",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "给了就检索，不给就列全部。"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "话题段",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/EpisodeItem"
+                      }
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/persona": {
+      "get": {
+        "summary": "当前性格",
+        "responses": {
+          "200": {
+            "description": "性格",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/PersonaReply"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "切换性格",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "description": "预设 key。"
+                  },
+                  "user": {
+                    "type": "string",
+                    "pattern": "^u_[0-9a-f]{10}$"
+                  }
+                },
+                "required": [
+                  "key"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "切好之后的性格",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/PersonaReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/usage": {
+      "get": {
+        "summary": "用量快照",
+        "responses": {
+          "200": {
+            "description": "用量",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/UsageReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/progress": {
+      "get": {
+        "summary": "当前进度",
+        "responses": {
+          "200": {
+            "description": "进度（没有时是空对象）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/ProgressReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/observation": {
+      "get": {
+        "summary": "设备观察的数据视图",
+        "description": "三块：\n  mine            我自己的（完整，含锚点 -> 界面能画地图）\n  shared_with_me  对方共享给我的（**已经是裁剪过的**）\n  my_share        对方能看到我的哪些\n\n**权限关掉的字段是「不存在」，不是「不显示」。**",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^u_[0-9a-f]{10}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "观察视图",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "mine": {
+                      "type": "object"
+                    },
+                    "shared_with_me": {
+                      "type": "object"
+                    },
+                    "my_share": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/device-share": {
+      "get": {
+        "summary": "行程数据的共享开关",
+        "responses": {
+          "200": {
+            "description": "开关状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/DeviceShareReply"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "开关行程数据的共享",
+        "description": "大开关和 4 个小权限都走这里：\n  {\"enabled\": true}            开关大开关\n  {\"field\": \"mileage\", \"value\": true}   开关某个小权限",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean",
+                    "description": "大开关。"
+                  },
+                  "field": {
+                    "type": "string",
+                    "enum": [
+                      "mileage",
+                      "stays",
+                      "schedule",
+                      "places"
+                    ]
+                  },
+                  "value": {
+                    "type": "boolean"
+                  },
+                  "user": {
+                    "type": "string",
+                    "pattern": "^u_[0-9a-f]{10}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "开关状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/DeviceShareReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/relation": {
+      "get": {
+        "summary": "关系绑定状态",
+        "responses": {
+          "200": {
+            "description": "状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/RelationReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/relation/invite": {
+      "post": {
+        "summary": "生成邀请码",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ttl_s": {
+                    "type": "integer",
+                    "description": "有效期秒数。默认 24 小时。"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "邀请码",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/InviteReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/relation/join": {
+      "post": {
+        "summary": "用邀请码发起绑定（对方那一步）",
+        "description": "码只有发行方知道，所以这里返回的是「已提交，等待对方确认」。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "description": "对方给你的 8 位码。"
+                  },
+                  "peer_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/RelationActionReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/relation/confirm": {
+      "post": {
+        "summary": "确认对方的绑定请求 -> 绑定成立",
+        "responses": {
+          "200": {
+            "description": "结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/RelationActionReply"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {},
+                "description": "没有参数。"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/date-mode": {
+      "get": {
+        "summary": "当前约会模式",
+        "description": "没有进行中的约会模式时返回空对象。",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "约会模式会话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/DateModeReply"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "开启约会模式",
+        "description": "调用方（App）要负责：\n  ① 在提权**之前**取一份权限快照，放进 baseline；\n  ② 临时提升定位 / 后台定位 / 运动传感器那些权限。\n本接口只管**约定**与「结束后必须还原」这条契约。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "partner": {
+                    "type": "string",
+                    "description": "对方。不给就按当前关系的另一半。"
+                  },
+                  "minutes": {
+                    "type": "integer",
+                    "description": "限时多少分钟。默认 180。"
+                  },
+                  "baseline": {
+                    "type": "object",
+                    "description": "原本的权限快照。**提权前必须先取**，不记快照就还原不了。"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "约会模式会话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/DateModeReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/date-mode/end": {
+      "post": {
+        "summary": "结束约会模式",
+        "description": "**结束不等于还原**：权限要等系统回报（POST /v1/date-mode/restored）。没回报就一直挂着，宿主可以用 restore-pending 查出来。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "user": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "结束的会话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/DateModeReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/date-mode/restored": {
+      "post": {
+        "summary": "系统确认权限已还原",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "session_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "session_id"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "会话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/DateModeSession"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/date-mode/restore-pending": {
+      "get": {
+        "summary": "结束了但权限还没还原的会话",
+        "responses": {
+          "200": {
+            "description": "待还原的会话",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/DateModeSession"
+                      }
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/persona/prompt": {
+      "put": {
+        "summary": "编辑自定义性格提示词",
+        "description": "改的是**措辞与口吻**（tone）。\n\n性格的边界（guard）不归用户管，长度规范也不归性格管——那是产品底线，不是提示词。所以这里只暴露 tone。\n\n传空串 = 回到预设自带的。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "tone": {
+                    "type": "string",
+                    "description": "自定义的措辞与口吻。"
+                  },
+                  "user": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "tone"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "改好之后的性格",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/PersonaReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/relation/unbind": {
+      "post": {
+        "summary": "解除绑定",
+        "description": "**不删记忆**——记忆是用户的，不是关系的。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/RelationActionReply"
+                }
+              }
+            }
+          }
+        }
+      }
     }
+  },
+  "x-errata": {
+    "date": "2026-12-03",
+    "note": "v1 尚未实现，此处为预发布勘误，不升主版本号。修订项：user 改为成员标识；/v1/translate 补陈述字段与响应 schema；/v1/confirm 补卡片 id；PendingMemory.id 改必填；/v1/memory/diary 补 limit。"
   }
 }

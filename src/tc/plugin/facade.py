@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +61,12 @@ from ..util.clock import SystemClock
 from ..util.text import content_hash
 from .mention import Mention, MentionSpec
 from .provider import Provider
+from .cards import (
+    ACTION_CONFIRM, ACTION_DECLINE, CARD_HINT, CARD_MEMORY,
+    Card, CardAction, CardField, card_to_pending_view,
+    hint_card, memory_card,
+)
+from ..trace import TraceStore
 from .results import (
     CarryRecord, ChatReply, CommandResult, CritiqueResult, PendingMemory,
     SessionInfo, TranslationResult,
@@ -76,6 +83,23 @@ class PluginError(RuntimeError):
 
 class MemoryRejected(PluginError):
     """写入门禁拒绝了这次写入。"""
+
+
+class PendingNotFound(PluginError):
+    """这张待确认卡片不在了（已回执，或引擎重启后丢了）。
+
+    为什么单独一类：
+        它**不是技术故障**，是对话状态。
+        契约的 error_code 里对应的是 "empty"，
+        宿主该显示「这张卡片已经不在了」，而不是「出错了」。
+    """
+
+
+# 待确认卡片表的上限。
+# 只留最近这么多张——长驻进程不能把卡片全攒在内存里。
+_PENDING_LIMIT = 64
+# 待确认卡片表的上限。同一批理由：长驻进程不能把卡片全攒在内存里。
+_CARD_LIMIT = 64
 
 
 class InMemoryStateStore:
@@ -145,8 +169,15 @@ class ThirdChair:
                  session_store: Any = None,
                  state_store: Any = None,
                  mode: str = "chat", user: str = "A",
-                 clock: Any = None, span_log: Any = None, budget: Any = None,
+                 clock: Any = None, span_log: Any = None,
+                 # budget 曾经是「日调用上限 / 月金额上限」。
+                 # 那是本机自带 key 形态之前的做法，现在没有意义了
+                 # （钱是用户自己的，「额度」对用户没意义）。
+                 # 参数留着只为不破坏旧调用方——**不再生效**。
+                 budget: Any = None,
                  embedder: Any = None,
+                 # 模型价格表（美元/百万 token），用来算「这一轮花了多少钱」。
+                 pricing: Any = None,
                  top_k: int = 8, cosine_floor: float = 0.35,
                  local_available: bool = True,
                               reply_system: str | None = None,
@@ -169,9 +200,33 @@ class ThirdChair:
         # 不是项目根目录——放根目录会被提交进版本库
         # （实测：会话指针与日志确实跑到了仓库根目录）。
         _state_dir = getattr(self.storage, "state_dir", None)
+        self.pricing = pricing or {}
         self.log = ChatLog(_state_dir or getattr(self.storage, "root", None),
                           me=user)
         self.states = state_store or self._resolve_states(self.storage)
+
+        # 待确认的日记卡片（等用户点头才落盘）。
+        #
+        # 为什么要存起来：卡片得有一个**稳定的 id**，
+        # 宿主（手机 App）拿着 id 回执，而不是把引擎内部的 pending
+        # 对象跨进程传回来——那等于让宿主持有引擎的实现细节。
+        # 契约里 /v1/confirm 的请求体因此只有 id + 选择，没有对象。
+        #
+        # 有界：只留最近 _PENDING_LIMIT 张。
+        # 无界的话长驻进程会把卡片全攒在内存里。
+        self._pending_cards: dict[str, PendingMemory] = {}
+        self._pending_order: list[str] = []
+
+        # 待确认卡片（等用户点头才执行）。
+        #
+        # 两类卡：
+        #   memory  记一件事      -> 落盘（层由门禁裁决）
+        #   hint    给 TA 一句提醒 -> 写本地转达账本 + 投递到对方提示池
+        #
+        # 有界：只留最近 _CARD_LIMIT 张。
+        # 无界的话长驻进程会把卡片全攒在内存里。
+        self._cards: dict[str, Card] = {}
+        self._card_order: list[str] = []
 
         # 成员身份与关系绑定。
         #
@@ -198,7 +253,7 @@ class ThirdChair:
                                          prefix=mention_prefix)
 
         self.client = Client(local=local_target, remote=remote_target,
-                             budget=budget, span_log=span_log, clock=self.clock)
+                             span_log=span_log, clock=self.clock)
         # 进度账本：宿主随时能问「它现在在干嘛」。
         # 引擎只管发事件，这里负责记账与对外暴露。
         self.progress_tracker = ProgressTracker()
@@ -248,6 +303,12 @@ class ThirdChair:
         # 没过就到这里重写（见 orchestrator._rewrite_hint）。
         # 必须在编排层之前建好——编排层要拿它。
         self.hint_writer = HintWriter(self.client)
+        # 调用链：给用户看自己的这轮对话（原文 + 思维链 + token + 费用）。
+        # 落在 state/traces/ —— 它含原文，跟 memories 一样是运行时目录。
+        _state_dir = getattr(self.storage, "state_dir", None)
+        self.traces = TraceStore(
+            (Path(_state_dir) / "traces") if _state_dir else None)
+
         self.orchestrator = Orchestrator(
             store=self.storage, retriever=retriever, client=self.client,
             output=self.output, span_log=span_log, clock=self.clock,
@@ -256,7 +317,8 @@ class ThirdChair:
             persona_of=self._persona_of,
             hints=self.hints, hint_channel=self.hint_channel,
             hint_writer=self.hint_writer,
-            observe_store=self.observe_store, reports=self.report_log)
+            observe_store=self.observe_store, reports=self.report_log,
+            traces=self.traces, pricing=pricing)
         self.translator = Translator(self.client)
         self.relay_writer = RelayWriter(self.client)
 
@@ -290,12 +352,23 @@ class ThirdChair:
     # ---------- 性格 ----------
 
     def _persona_of(self, user: str):
-        """取某个用户当前的性格。编排层按请求调用它。"""
+        """取某个用户当前的性格。编排层按请求调用它。
+
+        **自定义的措辞（persona_tone）覆盖预设自带的**——
+        用户改过就按用户改的来。
+        """
         try:
             st = self.states.load(user)
         except Exception:
             return None
-        return get_personality(st.persona)
+        base = get_personality(st.persona)
+        if base is None:
+            base = get_personality("default")
+        tone = str(getattr(st, "persona_tone", "") or "")
+        if tone and tone != getattr(base, "tone", ""):
+            from ..personality import with_persona
+            base = with_persona(base, tone=tone)
+        return base
 
     @property
     def persona(self):
@@ -478,6 +551,19 @@ class ThirdChair:
     def progress_history(self):
         """这一轮（或最近几轮）的进度流水。"""
         return self.progress_tracker.history()
+
+    def set_persona_tone(self, tone: str, *, user: str | None = None) -> object:
+        """设置**自定义**性格提示词（措辞与口吻）。
+
+        传空串 = 回到预设自带的。
+        改动只碰**措辞**：性格的边界（guard）不归用户管，
+        长度规范也不归性格管——那是产品底线，不是提示词。
+        """
+        u = user or self.user
+        st = self.states.load(u)
+        st.persona_tone = str(tone or "")
+        self.states.save(st)
+        return self._persona_of(u) or get_personality("default")
 
     def usage(self):
         """用量快照：调用次数、token、缓存命中率。
@@ -1111,7 +1197,8 @@ class ThirdChair:
              session_id: str | None = None,
              image_ids: list[str] | None = None,
              on_event=None,
-             should_stop=None) -> ChatReply:
+             should_stop=None,
+             trace_id: str = "") -> ChatReply:
         """一次陪伴对话。
 
         这一轮里模型会自己决定要不要查记忆（工具调用）、
@@ -1128,6 +1215,10 @@ class ThirdChair:
         body = mention.text if mention.matched else message
 
         ctx = self.context(user=user, mode=mode)
+        # trace_id：宿主没传就现生成一个。
+        # 这样宿主**永远知道**自己的调用链 id——
+        # 否则它得自己编一个再指望后端照着用。
+        trace_id = str(trace_id or "").strip() or ("t_" + uuid.uuid4().hex[:16])
         t0 = time.perf_counter()
         # 会话 id 决定这一轮进哪个话题段（跨会话也接得上）。
         sid = session_id if session_id is not None else self.current_session()
@@ -1139,7 +1230,8 @@ class ThirdChair:
             reply = self.orchestrator.handle(body, ctx, history=history,
                                              session_id=sid,
                                              on_event=self._with_progress(on_event),
-                                             should_stop=should_stop)
+                                             should_stop=should_stop,
+                                             trace_id=trace_id)
         except Exception as e:
             # 技术故障要**结构化**返回，不能把异常直接抛给宿主。
             #
@@ -1175,6 +1267,11 @@ class ThirdChair:
                           _pending=p)
             for p in reply.pending
         ]
+        self._register_pending(pending)
+        # 卡片：一条待确认的记忆 -> 一张记忆卡；
+        # 顺带的那句「提醒对方」-> 一张提醒卡。
+        cards = self._build_cards(pending, raw_text=body)
+        self._register_cards(cards)
         return ChatReply(
             text=reply.text,
             addressed=mention.matched,
@@ -1184,7 +1281,11 @@ class ThirdChair:
             addressing_partner=bool(mood.addressing_partner) if mood else False,
             tools_used=list(reply.tools_used),
             wrote=[self._to_item(e) for e in reply.wrote],
-            pending=pending,
+            pending=[self._card_to_pending(c) for c in cards
+                     if c.type == CARD_MEMORY],
+            cards=cards,
+            cited=self._cited_to_dicts(getattr(reply, "cited", []) or []),
+            trace_id=trace_id,
             degraded=reply.degraded,
             guarded=reply.guarded, guard_reason=reply.guard_reason,
             error_code=reply.error_code, error_detail=reply.error_detail,
@@ -1299,7 +1400,278 @@ class ThirdChair:
                              message=res.for_user(user or "A"), data=res,
                              addressed=True)
 
-    def confirm(self, pending, *, confirmed: bool = True,
+    # ---------- 待确认卡片 ----------
+
+    def _register_pending(self, items: list[PendingMemory]) -> None:
+        """给卡片发 id 并登记。已回执过的可以清掉。"""
+        for pm in items:
+            if not pm.id:
+                pm.id = uuid.uuid4().hex[:16]
+            self._pending_cards[pm.id] = pm
+            self._pending_order.append(pm.id)
+        while len(self._pending_order) > _PENDING_LIMIT:
+            old = self._pending_order.pop(0)
+            self._pending_cards.pop(old, None)
+
+    # ---------- 调用链 ----------
+
+    def trace(self, trace_id: str) -> dict:
+        """取一条调用链。
+
+        宿主端渲染「完整调用链」用。
+        没有就返回空字典——不是技术故障，是「这条没有记录」
+        （引擎重启过、或者超过保留期）。
+        """
+        t = self.traces.get(trace_id) if self.traces else None
+        if t is None:
+            return {}
+        out = t.to_dict()
+        # 费用：按价格表算。没配价格的模型 priced=false，
+        # 宿主显示「未配置价格」，而不是显示一个假的 $0.00。
+        from ..llm.pricing import estimate_cost
+        priced = True
+        for r in out.get("rounds", []):
+            u = r.get("usage") or {}
+            cost, ok = estimate_cost(
+                str(u.get("model", "") or ""),
+                prompt_tokens=int(u.get("prompt_tokens", 0) or 0),
+                completion_tokens=int(u.get("completion_tokens", 0) or 0),
+                cache_hit_tokens=int(u.get("cache_hit_tokens", 0) or 0),
+                pricing=self.pricing)
+            u["cost_usd"] = cost
+            priced = priced and ok
+        total_cost = 0.0
+        for r in out.get("rounds", []):
+            total_cost += float((r.get("usage") or {}).get("cost_usd", 0.0) or 0.0)
+        out.setdefault("totals", {})["cost_usd"] = round(total_cost, 8)
+        out["totals"]["priced"] = priced
+        return out
+
+    # ---------- 卡片 ----------
+
+    @staticmethod
+    def _cited_to_dicts(hits: list) -> list[dict]:
+        """检索命中的条目 -> 契约的 cited 形状。
+
+        三种来源在 App 里呈现不同，所以带一个 kind：
+            fact       事实层
+            impression 印象层（模型归纳的软判断）
+            episode    情景层（当时的原话）
+        """
+        out: list[dict] = []
+        for h in hits or []:
+            kind = "fact"
+            if getattr(h, "is_impression", False):
+                kind = "impression"
+            elif getattr(h, "is_episode", False):
+                kind = "episode"
+            out.append({
+                "text": str(getattr(h, "text", "") or ""),
+                "file": str(getattr(h, "file", "") or ""),
+                "line_start": int(getattr(h, "line_start", 0) or 0),
+                "scope": str(getattr(h, "scope", "") or "shared"),
+                "score": float(getattr(h, "score", 0.0) or 0.0),
+                "confirmed": bool(getattr(h, "confirmed", False)),
+                "kind": kind,
+                "created_at": str(getattr(h, "created_at", "") or ""),
+            })
+        return out
+
+    @staticmethod
+    def _card_to_pending(card: Card) -> PendingMemory:
+        """记忆卡 -> 兼容视图（老形状）。
+
+        显式逐字段传，不用 **dict——
+        契约里多一个字段、Python 类型少一个时，
+        **dict 会直接 TypeError，而且是运行到那一轮才崩。
+        """
+        v = card_to_pending_view(card)
+        return PendingMemory(
+            id=str(v.get("id", "")),
+            text=str(v.get("text", "")),
+            detail=str(v.get("detail", "")),
+            scope=str(v.get("scope", "")),
+            fact_type=str(v.get("fact_type", "事件")),
+            level=v.get("level"),
+            relay_text=str(v.get("relay_text", "")),
+            created_at=str(v.get("created_at", "")),
+        )
+
+    def _build_cards(self, pendings: list[Any], *,
+                     raw_text: str = "") -> list[Card]:
+        """待确认的提议 -> 卡片。
+
+        一条待确认记忆 -> 一张**记忆卡**；
+        它顺带产出的那句「提醒对方」-> 一张**提醒卡**。
+
+        为什么提醒卡是独立的一张，而不是记忆卡上的一个字段：
+            两者落的地方不一样。
+              记忆卡 -> 落盘到记忆层（层由门禁裁决）
+              提醒卡 -> 写本地转达账本 + 投递到对方提示池
+            而且用户可能只想提醒不想记，或者只想记不想提醒——
+            绑在一张卡上就没法分别确认了。
+        """
+        cards: list[Card] = []
+        for p in pendings:
+            cards.append(memory_card(p, level=getattr(p, "level", None),
+                                     id=str(getattr(p, "id", "") or "")))
+            relay = str(getattr(p, "relay_text", "") or "").strip()
+            if relay:
+                other = "B" if (self.user == "A") else "A"
+                hc = hint_card(relay, basis="", to_user=other)
+                # 提醒卡要留原话：
+                # 泄露率检测（太像原话就拒收）和审稿都要拿它对照。
+                hc._payload["raw"] = raw_text
+                cards.append(hc)
+        return cards
+
+    def _register_cards(self, cards: list[Card]) -> None:
+        """登记卡片，并清掉回执过的。"""
+        for c in cards:
+            self._cards[c.id] = c
+            self._card_order.append(c.id)
+        while len(self._card_order) > _CARD_LIMIT:
+            old = self._card_order.pop(0)
+            self._cards.pop(old, None)
+
+    def cards(self) -> list[Card]:
+        """还没确认的卡片（按产生顺序）。"""
+        return [self._cards[i] for i in self._card_order
+                if i in self._cards]
+
+    def execute_card(self, card_id: str, *,
+                     action: str = ACTION_CONFIRM,
+                     values: dict | None = None,
+                     user: str | None = None,
+                     mode: str | None = None) -> dict:
+        """执行一张卡。
+
+        action 取卡片自己的 action id（confirm / decline）。
+        values 是用户改过的字段（只传改了的）。
+
+        返回 {"type", "ok", ...}。
+        """
+        card = self._cards.get(card_id)
+        if card is None:
+            raise PendingNotFound(f"没有这张卡片: {card_id}")
+
+        # 回执过的不再重复执行。
+        if card_id not in self._card_order:
+            raise PendingNotFound(f"这张卡片已经回执过了: {card_id}")
+
+        if action != ACTION_CONFIRM:
+            # decline：不执行，只把它从待确认表里去掉。
+            self._cards.pop(card_id, None)
+            if card_id in self._card_order:
+                self._card_order.remove(card_id)
+            return {"type": card.type, "ok": True, "executed": False,
+                    "action": action}
+
+        vals = dict(values or {})
+        if card.type == CARD_MEMORY:
+            return self._execute_memory_card(card, vals, user=user, mode=mode)
+        if card.type == CARD_HINT:
+            return self._execute_hint_card(card, vals, user=user)
+        raise PluginError(f"未知的卡片类型: {card.type}")
+
+    def _execute_memory_card(self, card: Card, values: dict, *,
+                             user: str | None = None,
+                             mode: str | None = None) -> dict:
+        """记忆卡：落盘。层由门禁裁决，不由调用方指定。"""
+        ctx = self.context(user=user, mode=mode)
+        written = self.orchestrator.apply_pending(
+            [card._payload], ctx, confirmed=True,
+            level=values.get("level"),
+            text=values.get("text"),
+            fact_type=values.get("fact_type"))
+        out = [self._to_item(e) for e in written]
+        self._cards.pop(card.id, None)
+        if card.id in self._card_order:
+            self._card_order.remove(card.id)
+        return {"type": card.type, "ok": True, "executed": bool(written),
+                "written": out}
+
+    def _execute_hint_card(self, card: Card, values: dict, *,
+                           user: str | None = None) -> dict:
+        """提醒卡：**两件事**。
+
+            1) 写自己这边的转达账本（我传达了哪些提醒，我自己看得到）
+            2) 投递到对方那边的提示池（对方那边收，对方本人不知道）
+
+        之前只有第 1 件事，而且投递那一环根本没实现——
+        Carry.state 一直停在 PENDING，没人改成 DELIVERED。
+        """
+        f = card.field("text")
+        text = str(values.get("text") or (f.value if f else "") or "").strip()
+        if not text:
+            return {"type": card.type, "ok": False, "executed": False,
+                    "reason": "提醒内容是空的"}
+
+        payload = card._payload if isinstance(card._payload, dict) else {}
+        raw = str(payload.get("raw", "") or "")
+        to_user = str(payload.get("to_user", "") or
+                      ("B" if (user or self.user) == "A" else "A"))
+
+        # ---- 1) 自己这边的账本（审稿 + 泄露率检测 + 记账）----
+        rec = self.carry.request(raw, user=user or self.user, relay=text)
+        if not rec.ok:
+            return {"type": card.type, "ok": False, "executed": False,
+                    "reason": rec.reason or "这句话送不出去"}
+
+        # ---- 2) 投递到对方那边的提示池 ----
+        delivered = self._deliver_hint(text, to_user=to_user)
+
+        # ---- 3) 投递成功 -> 账本标记已送达 ----
+        if delivered:
+            try:
+                self.storage.carries.update(
+                    rec.id, state=DELIVERED,
+                    delivered_at=self.clock.now().isoformat())
+            except Exception:
+                pass
+
+        self._cards.pop(card.id, None)
+        if card.id in self._card_order:
+            self._card_order.remove(card.id)
+        return {"type": card.type, "ok": True, "executed": True,
+                "carry_id": rec.id, "delivered": delivered,
+                "text": text}
+
+    def _deliver_hint(self, text: str, *, to_user: str) -> bool:
+        """把一句提醒投到对方的提示池。
+
+        走的是**本地目录通道**（hint_channel/，靠同步盘跨设备）。
+        「只投递不存储」的服务形态是另一条路（一期不做）。
+        """
+        pool = getattr(self.storage, "hints", None)
+        ch = getattr(self.storage, "hint_channel", None)
+        if pool is None or ch is None:
+            return False
+        h = Hint(text=text, to_user=to_user, from_user=self.user,
+                 note="用户确认传递")
+        try:
+            pool.add(h)
+        except Exception:
+            return False
+        try:
+            ch.send(h)
+        except Exception:
+            # 投递口坏了不等于没写进池子——
+            # 池子是本地的，对方的 App 照样能拉到。
+            pass
+        return True
+
+    def pending_cards(self) -> list[PendingMemory]:
+        """还没回执的日记卡片（按产生顺序）。
+
+        宿主重连后用它把卡片找回来——
+        否则 App 被系统杀掉再打开，用户就看不到那些待确认的记忆了。
+        """
+        return [self._pending_cards[i] for i in self._pending_order
+                if i in self._pending_cards]
+
+    def confirm(self, pending=None, *, pending_id: str = "",
+                confirmed: bool = True,
                 level: str | None = None,
                 text: str | None = None,
                 fact_type: str | None = None,
@@ -1308,6 +1680,9 @@ class ThirdChair:
         """确认（或拒绝）待写入的记忆。
 
         参数：
+            pending     卡片列表（老用法，直接把 PendingMemory 传回来）。
+            pending_id  卡片 id（新用法，跨进程时用这个）。
+                        两个都不给会报错。
             confirmed  用户点了头。
             level      用户选的级别："private" = 隐私、"shared" = 公开，
                         None = 用卡片上的提议。
@@ -1318,6 +1693,40 @@ class ThirdChair:
         调用方只能「选层」，不能「指定层」：
         调解形态下共享层要双方都确认过，那条护栏在本层里。
         """
+        if pending is None:
+            if not pending_id:
+                raise ValueError("confirm 需要 pending 列表或 pending_id")
+            # 优先走卡片执行器——
+            # 记忆卡的 id 就是 PendingMemory 的 id，两边同一个。
+            card_obj = self._cards.get(pending_id)
+            if card_obj is not None:
+                values = {}
+                if text is not None:
+                    values["text"] = text
+                if level is not None:
+                    values["level"] = level
+                if fact_type is not None:
+                    values["fact_type"] = fact_type
+                res = self.execute_card(
+                    pending_id,
+                    action=ACTION_CONFIRM if confirmed else ACTION_DECLINE,
+                    values=values, user=user, mode=mode)
+                return res.get("written", [])
+            card = self._pending_cards.get(pending_id)
+            if card is None:
+                # 不是技术故障，是对话状态：
+                # 这张卡片已经回执过，或引擎重启后没了。
+                raise PendingNotFound(
+                    f"没有这张待确认卡片: {pending_id}")
+            pending = [card]
+        elif pending_id:
+            # 两种都给了：以 id 为准，顺手把 id 补到对象上。
+            card = self._pending_cards.get(pending_id)
+            if card is None:
+                raise PendingNotFound(
+                    f"没有这张待确认卡片: {pending_id}")
+            pending = [card]
+
         ctx = self.context(user=user, mode=mode)
         out: list[MemoryItem] = []
         for p in pending:
@@ -1338,7 +1747,25 @@ class ThirdChair:
             relay = str(getattr(p, "relay_text", "") or "").strip()
             if confirmed and relay:
                 raw = getattr(p, "text", "") or ""
-                self.carry.request(raw, user=user or self.user, relay=relay)
+                rec = self.carry.request(raw, user=user or self.user,
+                                         relay=relay)
+                # 「传递」是两件事：本地账本 + 投递到对方提示池。
+                # 之前只做了第一件，投递那一环根本没实现。
+                if rec.ok:
+                    other = "B" if (user or self.user) == "A" else "A"
+                    if self._deliver_hint(relay, to_user=other):
+                        try:
+                            self.storage.carries.update(
+                                rec.id, state=DELIVERED,
+                                delivered_at=self.clock.now().isoformat())
+                        except Exception:
+                            pass
+            # 回执过了就不该再出现在待确认列表里。
+            pid = getattr(p, "id", "")
+            if pid:
+                self._pending_cards.pop(pid, None)
+                if pid in self._pending_order:
+                    self._pending_order.remove(pid)
         return out
 
     # ---------- 能力：冲突翻译 ----------

@@ -52,6 +52,7 @@ class App:
         self.memories = cfg.root / cfg.paths.memories
         self.state_dir = cfg.root / cfg.paths.state
         self.logs_dir = cfg.root / cfg.paths.logs
+        self.hint_channel_dir = cfg.root / cfg.paths.hint_channel
         for d in (self.memories, self.state_dir, self.logs_dir):
             d.mkdir(parents=True, exist_ok=True)
 
@@ -82,6 +83,7 @@ class App:
                 strong_floor=cfg.memory.strong_floor,
                 memories_dir=self.memories,
                 state_dir=self.state_dir,
+                hint_channel_dir=self.hint_channel_dir,
             ),
             # 会话放在 memories/.mediation（沿用既有布局，不是 root/.mediation）
             session_store=FileSessionStore(self.memories),
