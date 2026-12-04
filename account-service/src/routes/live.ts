@@ -100,11 +100,24 @@ export function createLiveHandlers(deps: LiveDeps): Map<string, Handler> {
     const peerInfo: Record<string, unknown> = { account_id: peer };
     if (peerDevice?.display_name) peerInfo["name"] = peerDevice.display_name;
 
-    // 我是 viewer，对方是 owner
-    const loc = await date.getLiveLocation(pool, peer, dev.account_id);
-    if (!loc) return { peer: peerInfo };
+    // 我是 viewer，对方是 owner。
+    //
+    // **过期的位置也取得到**（带 stale）——
+    // 「没有位置」这句话对用户太没信息量：
+    // TA 可能是没开定位权限、也可能是手机没动。
+    // 给了最后一条（哪怕陈旧）+ stale 标志，UI 才能说清区别。
+    const loc = await date.getLiveLocationAny(pool, peer, dev.account_id);
+    if (!loc) {
+      // 对方**从来没传过**位置 -> 「还没开始共享」
+      return { peer: peerInfo };
+    }
 
-    const out: Record<string, unknown> = { peer: peerInfo, position: loc.payload };
+    const fresh = Number(loc.is_fresh ?? 0) === 1;
+    const out: Record<string, unknown> = {
+      peer: peerInfo,
+      position: loc.payload,
+      stale: !fresh,
+    };
     const expires = toIso(loc.expires_at);
     if (expires) out["expires_at"] = expires;
     return out;

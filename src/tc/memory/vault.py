@@ -91,6 +91,9 @@ def export_bundle(items: Iterable[Any], *, scopes: Iterable[str] | None = None,
                   episodes: Iterable[Any] | None = None,
                   hints: Iterable[Any] | None = None,
                   sessions: Iterable[Any] | None = None,
+                  observations: Iterable[Any] | None = None,
+                  persona: dict | None = None,
+                  permissions: dict | None = None,
                   extra: dict | None = None) -> dict:
     """导出包：一切可读的东西，按层分好。
 
@@ -110,6 +113,9 @@ def export_bundle(items: Iterable[Any], *, scopes: Iterable[str] | None = None,
             "id": str(getattr(it, "content_hash", "") or ""),
             "type": str(getattr(it, "fact_type", "") or ""),
             "text": str(getattr(it, "text", "") or ""),
+            # owner 要带上：**迁移是换设备，不是换人**——
+            # 身份得跟着这条记忆走，不然还原出来就成别人的了。
+            "owner": str(getattr(it, "owner", "") or ""),
             "created_at": str(getattr(it, "created_at", "") or ""),
             "updated_at": str(getattr(it, "last_updated", "") or ""),
             "mentions": int(getattr(it, "mentions", 1) or 1),
@@ -126,27 +132,59 @@ def export_bundle(items: Iterable[Any], *, scopes: Iterable[str] | None = None,
         out["hints"] = [_hint_view(h) for h in hints]
     if sessions is not None:
         out["sessions"] = list(sessions)
+    if observations is not None:
+        # 观察数据按天存，每天一坨。存成 list 而不是 dict，
+        # 因为**日期会重复**（同一天多次写），dict 会覆盖掉。
+        out["observations"] = list(observations)
+    if persona is not None:
+        out["persona"] = dict(persona)
+    if permissions is not None:
+        out["permissions"] = dict(permissions)
     if extra:
         out.update(extra)
     return out
 
 
 def _ep_view(ep: Any) -> dict:
+    """一个话题段的视图。
+
+    **turns 导出的是内容，不是条数**——
+    迁移的意义就是「把对话搬过去」，
+    只导出「这一段有 7 句话」等于什么都没搬。
+    """
     return {
         "id": str(getattr(ep, "episode_id", "") or getattr(ep, "id", "") or ""),
         "scope": str(getattr(ep, "scope", "") or ""),
         "topic": str(getattr(ep, "topic", "") or ""),
+        "session_id": str(getattr(ep, "session_id", "") or ""),
         "started_at": str(getattr(ep, "started_at", "") or ""),
-        "turns": len(getattr(ep, "turns", []) or []),
+        "closed": not bool(getattr(ep, "is_open", True)),
+        "turns": [
+            {
+                "ts": str(getattr(t, "ts", "") or ""),
+                "role": str(getattr(t, "role", "") or "user"),
+                "mode": str(getattr(t, "mode", "") or "chat"),
+                "text": str(getattr(t, "text", "") or ""),
+            }
+            for t in (getattr(ep, "turns", []) or [])
+        ],
     }
 
 
 def _hint_view(h: Any) -> dict:
+    """一条提示的视图。
+
+    **收发方要导**——不然迁过去的提示不知道该放谁池子里。
+    """
     return {
         "id": str(getattr(h, "id", "") or ""),
         "text": str(getattr(h, "text", "") or ""),
         "label": str(getattr(h, "label", "") or ""),
         "status": str(getattr(h, "status", "") or ""),
+        "to_user": str(getattr(h, "to_user", "") or ""),
+        "from_user": str(getattr(h, "from_user", "") or ""),
+        "basis": str(getattr(h, "basis", "") or ""),
+        "note": str(getattr(h, "note", "") or ""),
         "created_at": str(getattr(h, "created_at", "") or ""),
     }
 

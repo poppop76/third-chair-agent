@@ -674,6 +674,18 @@ AI 层的价值全在 Python 生态（numpy、模型 SDK、评估工具），
 | `GET /v1/memory/list` | 当前可见的记忆 | `chair.memory.list()` |
 | `POST /v1/translate` | 冲突翻译 | `chair.mediation.translate()` |
 | `GET /v1/health` | 版本握手 | — |
+| `POST /v1/backup/export` | 导出一个**加密的**迁移包 | `chair.export_encrypted()` |
+| `POST /v1/backup/import` | 把迁移包解出来落回本机 | `chair.import_encrypted()` |
+
+
+
+**迁移的两个端点**（换设备用）：
+
+- 导出时**在设备上加密**（AES-256-GCM，口令经 scrypt 派生），
+  服务器只见密文，也不存口令。
+- 可**分项迁**：记忆 / 聊天 / 提示 / 观察数据 / 提示词 / 权限，各选各的。
+- **口令错就报错，而且什么都不写** —— 不能解一半写一半。
+- 「包里有什么」这串清单用 **AAD** 绑进密文：改了清单就解不开。
 
 机器可读的版本：[`docs/contract/tc-api-v1.schema.json`](contract/tc-api-v1.schema.json)。
 

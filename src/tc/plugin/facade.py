@@ -47,6 +47,9 @@ from ..personality import ALL as PERSONAS, get as get_personality
 from ..progress import ProgressEvent, ProgressTracker, emit_progress
 from ..session_log import ChatLog
 from ..memory.vault import display_view, export_bundle, wipe_scope
+from ..memory.backup import (MIGRATION_SECTIONS, decrypt_bundle,
+                             encrypt_bundle, restore_bundle,
+                             WrongPassphrase)
 from ..memory.carry import (
     DELIVERED, KIND_RELAY, PENDING, Carry, relay_leak_ratio,
 )
@@ -1534,6 +1537,92 @@ class ThirdChair:
             old = self._card_order.pop(0)
             self._cards.pop(old, None)
 
+    # ---------- 数据迁移 ----------
+
+    def export_encrypted(self, *, passphrase: str,
+                         sections: list[str] | None = None,
+                         user: str | None = None,
+                         mode: str | None = None,
+                         everything: bool = False) -> dict:
+        """导出一个**加密的**迁移包。
+
+        口令是**用户自己定的**，服务器不知道它。
+        所以服务器上只有密文，验证也完全在客户端做。
+
+        sections=None -> 全导；给了就只导这几项
+        （记忆要、观察数据不要，各选各的）。
+
+        它在**这一层**（而不是记忆能力里）是因为它搬的不只是记忆：
+        聊天、提示、观察数据、提示词、权限，一整套。
+        """
+        secs = list(sections or MIGRATION_SECTIONS)
+        bundle = self.memory.export_all(user=user, mode=mode,
+                                        everything=everything, sections=secs)
+        return encrypt_bundle(bundle, passphrase, sections=secs)
+
+    def import_encrypted(self, package: dict, *, passphrase: str,
+                         sections: list[str] | None = None,
+                         user: str | None = None) -> dict:
+        """把迁移包解出来，落回本机。
+
+        **口令错就抛 WrongPassphrase**——不解出半个东西，
+        更不会写一半进记忆层。
+        """
+        secs = list(sections or package.get("sections")
+                    or MIGRATION_SECTIONS)
+        bundle = decrypt_bundle(package, passphrase)
+        u = user or self.user
+        out = restore_bundle(bundle, storage=self.storage, user=u,
+                             sections=secs)
+        # 提示词和权限要在**这一层**还原：
+        #   它们不住在 storage 上（提示词在 states、权限在
+        #   state/device_share.json），这里才知道怎么读写。
+        if "persona" in secs:
+            out["persona"] = self._restore_persona(bundle.get("persona"), u)
+        if "permissions" in secs:
+            out["permissions"] = self._restore_permissions(
+                bundle.get("permissions"), u)
+        return out
+
+    def _restore_persona(self, persona: Any, user: str) -> int:
+        """提示词还原：性格 key + 自定义措辞。
+
+        自定义措辞**覆盖**预设性格——
+        所以两个都要还原，不然用户在新设备上会变一个人。
+        """
+        if not isinstance(persona, dict):
+            return 0
+        try:
+            st = self.states.load(user)
+            st.persona = str(persona.get("persona", "") or "")
+            st.persona_tone = str(persona.get("persona_tone", "") or "")
+            self.states.save(user, st)
+            return 1
+        except Exception:
+            return 0
+
+    def _restore_permissions(self, permissions: Any, user: str) -> int:
+        """权限还原：共享大开关 + 小权限。
+
+        直接写整个 dict（不走 set_device_share）——
+        那个方法会把 fields 重置成当前值，
+        就把「小权限」这一档弄丢了。
+        """
+        if not isinstance(permissions, dict):
+            return 0
+        try:
+            data = self._load_device_share()
+            spec = dict(data.get(user) or {})
+            spec["share"] = bool(permissions.get("share", False))
+            fields = permissions.get("fields")
+            if isinstance(fields, list):
+                spec["fields"] = [str(x) for x in fields]
+            data[user] = spec
+            self._save_device_share(data)
+            return 1
+        except Exception:
+            return 0
+
     def cards(self) -> list[Card]:
         """还没确认的卡片（按产生顺序）。"""
         return [self._cards[i] for i in self._card_order
@@ -2072,45 +2161,77 @@ class MemoryAPI:
 
     def export_all(self, *, user: str | None = None,
                    mode: str | None = None,
-                   everything: bool = False) -> dict:
+                   everything: bool = False,
+                   sections: list[str] | None = None) -> dict:
         """导出包：一切可读的东西，按层分好。
 
         everything=False -> 只导当前用户可见的那些；
         everything=True  -> 连对方的层一起导（**要用户明确要求**）。
 
+        sections=None -> 全导；给了就**只导这几项**——
+            迁移可以整体搬，也可以分项搬（记忆要、观察数据不要）。
+
         导出的每一条都是**原文**——用户拿到的应该是
         「AI 记得我什么」这句话本身，而不是向量或行号。
         """
+        secs = set(sections or MIGRATION_SECTIONS)
         chair = self._chair
         u = user or chair.user
-        items = self.list(user=user, mode=mode)
+        items = self.list(user=user, mode=mode) if "memories" in secs else []
         scopes = None
         if everything:
             scopes = {"shared", "private"}
         episodes = []
-        try:
-            for s in (scopes or {"private", "shared"}):
-                episodes.extend(chair.storage.episodes.list_episodes(s))
-        except Exception:
-            episodes = []
+        if "episodes" in secs:
+            try:
+                for s in (scopes or {"private", "shared"}):
+                    episodes.extend(chair.storage.episodes.list_episodes(s))
+            except Exception:
+                episodes = []
         hints = []
-        try:
-            if chair.hints is not None:
-                # 提示按**收件方**分目录（memories/hints/<收件方>/）。
-                # 与我有关的都在里面：要么是我发的，要么是发给我的。
-                for peer in ("A", "B"):
-                    for h in chair.hints.list(peer):
-                        if h.from_user == u or h.to_user == u:
-                            hints.append(h)
-        except Exception:
-            hints = []
+        if "hints" in secs:
+            try:
+                if chair.hints is not None:
+                    # 提示按**收件方**分目录（memories/hints/<收件方>/）。
+                    # 与我有关的都在里面：要么是我发的，要么是发给我的。
+                    for peer in ("A", "B"):
+                        for h in chair.hints.list(peer):
+                            if h.from_user == u or h.to_user == u:
+                                hints.append(h)
+            except Exception:
+                hints = []
         sessions = []
         try:
             sessions = list(chair.sessions.list_ids())
         except Exception:
             sessions = []
+        observations: list[dict] = []
+        if "observations" in secs:
+            try:
+                obs = getattr(self.storage, "observations", None)
+                if obs is not None:
+                    for day in obs.days(u, limit=400):
+                        observations.append(day.to_json())
+            except Exception:
+                observations = []
+        persona: dict = {}
+        if "persona" in secs:
+            try:
+                st = self.states.load(u)
+                persona = {"persona": str(getattr(st, "persona", "") or ""),
+                           "persona_tone": str(getattr(st, "persona_tone", "") or "")}
+            except Exception:
+                persona = {}
+        permissions: dict = {}
+        if "permissions" in secs:
+            try:
+                permissions = dict(self._load_device_share().get(u) or {})
+            except Exception:
+                permissions = {}
         return export_bundle(items, scopes=scopes, episodes=episodes,
                              hints=hints, sessions=sessions,
+                             observations=observations,
+                             persona=persona, permissions=permissions,
                              extra={"user": u,
                                     "exported_at": chair.clock.now().isoformat()
                                     if hasattr(chair.clock, "now") else ""})

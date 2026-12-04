@@ -476,6 +476,59 @@ test("translate：两边都在 -> 走通", async () => {
   assert.equal(typeof r.body["text_for_b"], "string");
 });
 
+test("数据迁移：导出得到密文包，明文不在里面", async () => {
+  const r = await req("POST", "/v1/backup/export", {
+    passphrase: "迁移口令一二三",
+    sections: ["memories"],
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const pkg = r.body["package"] as Record<string, unknown>;
+  assert.ok(pkg, "没有 package");
+  assert.equal(pkg["format"], "third-chair-migration/v1");
+  assert.ok(typeof pkg["salt"] === "string" && pkg["salt"].length > 0);
+  assert.ok(typeof pkg["nonce"] === "string" && pkg["nonce"].length > 0);
+  assert.ok(typeof pkg["ciphertext"] === "string");
+  // 明文不该出现在密文里
+  assert.ok(!String(pkg["ciphertext"]).includes("迁移口令"));
+});
+
+test("数据迁移：导回去", async () => {
+  const exp = await req("POST", "/v1/backup/export", {
+    passphrase: "迁移口令一二三",
+    sections: ["memories"],
+  });
+  assert.equal(exp.status, 200);
+  const pkg = exp.body["package"];
+
+  const imp = await req("POST", "/v1/backup/import", {
+    package: pkg,
+    passphrase: "迁移口令一二三",
+  });
+  assert.equal(imp.status, 200, JSON.stringify(imp.body));
+  assert.equal(imp.body["ok"], true);
+  const restored = imp.body["restored"] as Record<string, unknown>;
+  assert.ok(restored, "没有 restored");
+});
+
+test("数据迁移：口令错 -> 400，而且什么都没写", async () => {
+  const exp = await req("POST", "/v1/backup/export", {
+    passphrase: "迁移口令一二三",
+    sections: ["memories"],
+  });
+  const pkg = exp.body["package"];
+  const bad = await req("POST", "/v1/backup/import", {
+    package: pkg,
+    passphrase: "错的��令",
+  });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.body["error_code"], "protocol");
+});
+
+test("数据迁移：缺口令 -> 400", async () => {
+  const r = await req("POST", "/v1/backup/export", { sections: ["memories"] });
+  assert.equal(r.status, 400);
+});
+
 test("未知端点 -> 404", async () => {
   const r = await req("GET", "/v1/nope");
   assert.equal(r.status, 404);

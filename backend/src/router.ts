@@ -275,6 +275,20 @@ export class Router {
             session_id: (body as { session_id?: string }).session_id ?? "",
           });
           return;
+        case "POST /v1/backup/export":
+          await this.#call(res, ctx, routeKey, "backup.export", {
+            passphrase: (body as { passphrase?: string }).passphrase ?? "",
+            sections: (body as { sections?: string[] }).sections,
+            everything: (body as { everything?: boolean }).everything,
+          });
+          return;
+        case "POST /v1/backup/import":
+          await this.#call(res, ctx, routeKey, "backup.import", {
+            package: (body as { package?: unknown }).package,
+            passphrase: (body as { passphrase?: string }).passphrase ?? "",
+            sections: (body as { sections?: string[] }).sections,
+          });
+          return;
         case "GET /v1/date-mode/restore-pending":
           await this.#call(res, ctx, routeKey, "date_mode.restore_pending", {});
           return;

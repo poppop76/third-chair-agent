@@ -2169,6 +2169,223 @@
           }
         }
       }
+    },
+    "/v1/backup/export": {
+      "post": {
+        "summary": "导出一个**加密的**迁移包",
+        "description": "换设备用。\n\n**服务器只见密文。**\n口令是**用户自己定的**，服务器不知道它 ——\n所以云上存的是密文，验证也完全在客户端做（解密失败就是口令错）。\n\n可整体迁，也可**分项迁**（记忆要、观察数据不要，各选各的）。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "passphrase": {
+                    "type": "string",
+                    "description": "迁移口令。**只在这一刻出现**，不落盘、不上传。"
+                  },
+                  "sections": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "memories",
+                        "episodes",
+                        "hints",
+                        "observations",
+                        "persona",
+                        "permissions"
+                      ]
+                    },
+                    "description": "要迁哪几项。不给 = 全导。"
+                  },
+                  "everything": {
+                    "type": "boolean",
+                    "description": "连对方的层一起导。**要用户明确要求**。默认关。"
+                  }
+                },
+                "required": [
+                  "passphrase"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "package": {
+                      "type": "object",
+                      "description": "密文包。**上传到云上的就是它，一字不改。**\n服务器不存口令，所以它自己解不开。",
+                      "properties": {
+                        "format": {
+                          "type": "string"
+                        },
+                        "salt": {
+                          "type": "string",
+                          "description": "加密盐（scrypt 用）。"
+                        },
+                        "nonce": {
+                          "type": "string",
+                          "description": "AES-GCM nonce。"
+                        },
+                        "ciphertext": {
+                          "type": "string",
+                          "description": "密文（base64）。"
+                        },
+                        "sections": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "size_bytes": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "format",
+                        "salt",
+                        "nonce",
+                        "ciphertext"
+                      ]
+                    },
+                    "sections": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "package"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/backup/import": {
+      "post": {
+        "summary": "把迁移包解出来，落回本机",
+        "description": "**口令错就报错，而且什么都不写。**\n不能解一半写一半 —— 那样记忆层会多出一些来路不明的东西。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "package": {
+                    "type": "object",
+                    "description": "从云上拉下来的密文包。",
+                    "properties": {
+                      "format": {
+                        "type": "string"
+                      },
+                      "salt": {
+                        "type": "string"
+                      },
+                      "nonce": {
+                        "type": "string"
+                      },
+                      "ciphertext": {
+                        "type": "string"
+                      },
+                      "sections": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "size_bytes": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "format",
+                      "salt",
+                      "nonce",
+                      "ciphertext"
+                    ]
+                  },
+                  "passphrase": {
+                    "type": "string",
+                    "description": "迁移口令。"
+                  },
+                  "sections": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "memories",
+                        "episodes",
+                        "hints",
+                        "observations",
+                        "persona",
+                        "permissions"
+                      ]
+                    },
+                    "description": "只还原这几项。不给 = 包里带什么还原什么。"
+                  }
+                },
+                "required": [
+                  "package",
+                  "passphrase"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "restored": {
+                      "type": "object",
+                      "description": "每一层恢复了几条。",
+                      "properties": {
+                        "memories": {
+                          "type": "integer"
+                        },
+                        "episodes": {
+                          "type": "integer"
+                        },
+                        "hints": {
+                          "type": "integer"
+                        },
+                        "observations": {
+                          "type": "integer"
+                        },
+                        "persona": {
+                          "type": "integer"
+                        },
+                        "permissions": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "x-errata": {

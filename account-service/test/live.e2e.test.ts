@@ -246,7 +246,7 @@ test("**只留最新一份** —— 轨迹存不下来", async () => {
   assert.equal(Number(rows[0]?.["n"]), 1, "存了多条 —— 那就是轨迹了");
 });
 
-test("TTL：过期就取不到了", async () => {
+test("TTL：过期了 -> 最后一条还在，但**标 stale**", async () => {
   const { a, b } = await coupleOnDate();
   await call(
     "PUT",
@@ -268,11 +268,22 @@ test("TTL：过期就取不到了", async () => {
     b.token,
   );
   assert.equal(get.status, 200);
-  assert.equal(
-    get.body["position"],
+  // 过期不等于删掉 —— 对方要能分清「他没开权限」和「他刚不动」
+  assert.ok(get.body["position"], "过期了连最后一条都没了？");
+  assert.equal(get.body["stale"], true, "过期了没标 stale");
+});
+
+test("对方从来没传过位置 -> 没有 position（跟「陈旧」要分得清）", async () => {
+  const { a, b } = await coupleOnDate();
+  const get = await call(
+    "GET",
+    "/v1/live-location?peer_account_id=" + a.accountId,
     undefined,
-    "过期了还能取到位置？",
+    b.token,
   );
+  assert.equal(get.status, 200);
+  assert.equal(get.body["position"], undefined);
+  assert.equal(get.body["stale"], undefined);
 });
 
 test("不能给自己传位置 / 看自己", async () => {

@@ -253,7 +253,7 @@ export async function upsertLiveLocation(
                              expires_at = VALUES(expires_at)`,
     [ownerAccountId, viewerAccountId, JSON.stringify(payload), ttlSec],
   );
-  const row = await getLiveLocation(conn, ownerAccountId, viewerAccountId);
+  const row = await getLiveLocationAny(conn, ownerAccountId, viewerAccountId);
   if (!row) throw new Error("刚写的实时位置读不回来");
   return row;
 }
@@ -264,19 +264,32 @@ export async function upsertLiveLocation(
  * **过期即失效**——查的时候必须带上 expires_at 判断，
  * 不能让上层拿到一条过期位置还当成新鲜的。
  */
-export async function getLiveLocation(
+export async function getLiveLocationAny(
   conn: Conn,
   ownerAccountId: string,
   viewerAccountId: string,
-): Promise<LiveLocationRow | null> {
+): Promise<(LiveLocationRow & { is_fresh?: number }) | null> {
+  // **过期也要能取到**——
+  //   对方手机上看到「没有位置」，可能是三种完全不同的事：
+  //     · TA 压根没开定位权限
+  //     · TA 手机关机了
+  //     · TA 静止不动（省电策略）
+  //   这三种对用户是**完全不同的消息**。
+  //   所以陈旧的位置要留着（带 stale 标志），
+  //   让 UI 能说「对方 5 分钟前在 XX，现在没有新位置」，
+  //   而不是干巴巴一句「没有位置」。
+  //
+  // 仍然只有**一行**（最新的一条）—— 不是轨迹。
   const [rows] = await conn.execute<RowDataPacket[]>(
-    `SELECT * FROM live_location
-      WHERE owner_account_id = ? AND viewer_account_id = ?
-        AND expires_at > NOW(3)`,
+    `SELECT *, (expires_at > NOW(3)) AS is_fresh FROM live_location
+      WHERE owner_account_id = ? AND viewer_account_id = ?`,
     [ownerAccountId, viewerAccountId],
   );
-  return rows.length > 0 ? (rows[0] as unknown as LiveLocationRow) : null;
+  return rows.length > 0
+    ? (rows[0] as unknown as LiveLocationRow & { is_fresh?: number })
+    : null;
 }
+
 
 /**
  * 作废我们之间**已接受**的约会。
@@ -303,8 +316,14 @@ export async function declineAcceptedDateInvites(
 
 /** 清掉过期位置。跑一次就够，不用常驻。 */
 export async function purgeExpiredLiveLocations(conn: Conn): Promise<number> {
+  // 过期**一小时**才删（不是立刻删）：
+  //   那行是「对方最后一次在哪」，立刻删了对方就只能看到一片空白，
+  //   分不清「他没开权限」和「他刚不动」。
+  //   留一小时足够说清「五分钟前他还在那」。
+  //   留的仍然只有**一行** —— 不构成历史，更不是轨迹。
   const [res] = await conn.execute<RowDataPacket[]>(
-    "DELETE FROM live_location WHERE expires_at <= NOW(3)",
+    "DELETE FROM live_location WHERE expires_at <= DATE_SUB(NOW(3), INTERVAL 1 HOUR)",
   );
   return (res as unknown as { affectedRows?: number }).affectedRows ?? 0;
 }
+

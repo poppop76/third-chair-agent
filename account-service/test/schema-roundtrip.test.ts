@@ -313,16 +313,20 @@ test("live_location：一对只有一行（轨迹存不下来）+ TTL 过期即�
     "一对只能有一行——轨迹在结构上就该存不下来",
   );
 
-  const loc = await date.getLiveLocation(db.pool, A, B);
+  const loc = await date.getLiveLocationAny(db.pool, A, B);
   assert.ok(loc);
   assert.equal(loc!.payload.lat, 31.3);
+  assert.equal(Number(loc!.is_fresh ?? 0), 1, "刚写的应该是新鲜的");
 
   // 写成已经过期的 -> 取不到
   await db.pool.execute(
     "UPDATE live_location SET expires_at = DATE_SUB(NOW(3), INTERVAL 1 MINUTE) WHERE owner_account_id = ?",
     [A],
   );
-  assert.equal(await date.getLiveLocation(db.pool, A, B), null, "过期了还能取到？");
+  // 过期了**还能**取到（带 stale）—— 分清「他没开权限」和「他刚不动」
+  const stale = await date.getLiveLocationAny(db.pool, A, B);
+  assert.ok(stale, "过期了连最后一条都没了？");
+  assert.equal(Number(stale!.is_fresh ?? 0), 0, "过期的位置不该算新鲜");
 });
 
 // ---------------------------------------------------------------- 中转

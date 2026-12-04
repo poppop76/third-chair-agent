@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Any
 
 from .results import PendingMemory
+from ..memory.backup import WrongPassphrase
 
 # 契约版本。宿主先问 /v1/health，对不上就拒绝启动。
 CONTRACT_VERSION = "v1"
@@ -432,6 +433,53 @@ class Worker:
             raise BadRequest(str(e)) from e
         return _persona_to_dict(self.chair.persona)
 
+    def _do_backup_export(self, params: dict) -> dict:
+        """导出一个**加密的**迁移包。
+
+        口令用户自己定，**服务器不知道它**——
+        服务器上只有密文，验证也完全在客户端做。
+        """
+        passphrase = str(params.get("passphrase", "") or "")
+        if not passphrase:
+            raise BadRequest("缺少迁移口令")
+        sections = params.get("sections")
+        if isinstance(sections, str):
+            sections = [sections]
+        try:
+            pkg = self.chair.export_encrypted(
+                passphrase=passphrase,
+                sections=list(sections) if sections else None,
+                user=params.get("user") or None,
+                mode=params.get("mode") or None,
+                everything=bool(params.get("everything", False)))
+        except ValueError as e:
+            raise BadRequest(str(e)) from e
+        # 包一层：契约里 `package` 是一个对象。
+        return {"package": pkg,
+                "sections": list(pkg.get("sections") or [])}
+
+    def _do_backup_import(self, params: dict) -> dict:
+        """把迁移包解出来，落回本机。
+
+        **口令错就报错**，而且**什么都不写**——
+        不能解一半写一半。
+        """
+        passphrase = str(params.get("passphrase", "") or "")
+        package = params.get("package")
+        if not isinstance(package, dict):
+            raise BadRequest("缺少 package")
+        sections = params.get("sections")
+        if isinstance(sections, str):
+            sections = [sections]
+        try:
+            restored = self.chair.import_encrypted(
+                package, passphrase=passphrase,
+                sections=list(sections) if sections else None,
+                user=params.get("user") or None)
+        except WrongPassphrase as e:
+            raise BadRequest("迁移口令不对，或这个包已经损坏") from e
+        return {"ok": True, "restored": restored}
+
     def _do_usage(self, params: dict) -> dict:
         """用量快照。"""
         return _plain(self.chair.usage())
@@ -771,6 +819,12 @@ class Worker:
                 elif method == "persona.set_prompt":
                     result = await asyncio.to_thread(
                         self._do_set_persona_prompt, params)
+                elif method == "backup.export":
+                    result = await asyncio.to_thread(
+                        self._do_backup_export, params)
+                elif method == "backup.import":
+                    result = await asyncio.to_thread(
+                        self._do_backup_import, params)
                 elif method == "health":
                     result = await asyncio.to_thread(self._health, params)
                 else:
