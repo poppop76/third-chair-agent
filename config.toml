@@ -82,12 +82,22 @@ max_per_week = 2             # 每周最多几条（立项书 3.5：每周 1–2
 chat_cooldown_minutes = 30   # 刚聊过就别凑上去
 partner_inactive_days = 14
 
-[budget]
-# 一天允许多少次远端调用。一轮对话约 2–4 次（生成 + 提取 + 复核 + 审稿），
-# 300 ≈ 每天 80–150 轮。这道熔断防的是失控循环，不是日常用量。
-daily_remote_calls = 300
-monthly_usd = 20
-on_exceed = "degrade_to_local"
+[pricing]
+# 模型价格表，单位是**美元 / 百万 token**。
+#
+# 为什么放在配置里而不是写死在代码里：
+#     各家价目会变。代码里的数字一旦过期，**没人知道它过期了**，
+#     而调用链里显示的费用会一直错下去。
+#
+# 键 = 供应商返回的 model 字段（要能对上）。
+# 没配的模型算不出费用，调用链里会标 priced=false，
+# App 显示「未配置价格」而不是一个假的 $0.00。
+#
+# 示例（按你实际的价目改）：
+# [pricing.deepseek-chat]
+# prompt = 0.27
+# completion = 1.10
+# cache_hit = 0.07
 
 [logging]
 dir = "logs"

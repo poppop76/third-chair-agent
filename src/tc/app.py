@@ -30,7 +30,6 @@ from .infra.atomicio import cleanup_tmp
 from .infra.dotenv import load_env
 from .infra.embedder import load_embedder
 from .infra.logging import SpanLog
-from .llm.budget import Budget
 from .llm.providers.base import MockTarget, OllamaTarget, OpenAICompatibleTarget
 from .memory.scope import make_context
 from .plugin import ThirdChair
@@ -58,10 +57,6 @@ class App:
 
         self.span_log = SpanLog(self.logs_dir, enabled=cfg.logging.enabled,
                                  retention_days=cfg.logging.retention_days)
-        self.budget = Budget(self.state_dir / "budget.json",
-                             daily_calls=cfg.budget.daily_remote_calls,
-                             monthly_usd=cfg.budget.monthly_usd)
-
         # v4.9：只接 API 模型，不再有本地小模型这一档。
         #
         # 为什么去掉（不只是「手机跑不动」这么简单的理由）：
@@ -78,6 +73,7 @@ class App:
             local=self.local,
             remote=self.remote,
             cloud_private=getattr(cfg.memory, "cloud_private", False),
+            pricing=cfg.pricing,
             storage=FileStorage(
                 cfg.root,
                 embedder=load_embedder(cfg),
@@ -94,7 +90,6 @@ class App:
             user=cfg.app.user,
             clock=self.clock,
             span_log=self.span_log,
-            budget=self.budget,
         )
         # 本地模型不再参与（v4.9）。
         self.chair.client.local_available = False

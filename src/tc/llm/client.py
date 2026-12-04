@@ -50,7 +50,6 @@ class Client:
     # 没有它的时候，所有任务都走远端；远端失败只能降级成保守回复。
     local: Target | None
     remote: Target | None = None
-    budget: Any = None
     span_log: Any = None
     # 降级回复**不许承诺记忆**。
     #
@@ -159,22 +158,20 @@ class Client:
 
     # ---------- 闸门 ----------
     def _guard(self, target: Target, ctx: Context | None) -> None:
-        """所有远端调用都要过的两道闸门：隐私 + 预算。
+        """所有远端调用都要过的闸门：隐私。
 
         为什么收在这里：直接调 target 会把闸门绕过去。
-        实测 agent 循环就是绕过去的（它要自己控制 tools 与流式），
-        于是配置里写的「每天 50 次」从来没有人执行过。
+        实测 agent 循环就是绕过去的（它要自己控制 tools 与流式）。
 
-        闸门只在这里做一次记账——同一个请求不能被数两遍。
+        **这里原来还有一道「日调用上限 / 月金额上限」。**
+        那是本机自带 key 形态之前的做法，现在没有意义了——
+        钱是用户自己的，「一天 300 次」对用户没有意义。
+        失控循环由两处有界的封顶管着：
+          · 传输重试次数写死在 infra/http.py（MAX_ATTEMPTS）
+          · 回合/工具调用/时限封顶在 agent/loop.py（LoopBudget）
+        所以这层只留隐私——它是红线，不是配额。
         """
         self._assert_privacy(target, ctx)
-        if target.is_local or self.budget is None:
-            return
-        today = self._today()
-        month = today[:7]
-        ok, why = self.budget.allow(today, month)
-        if not ok:
-            raise TargetError(f"预算熔断：{why}")
 
     # ---------- 调用 ----------
     def chat(self, messages: list[dict[str, Any]], *, purpose: str = "chat",
@@ -188,22 +185,7 @@ class Client:
         if schema is not None and not target.supports_json_schema and not tools:
             messages = self._with_format_hint(messages, schema)
 
-        try:
-            self._guard(target, ctx)
-        except TargetError:
-            # 预算熔断：能退到本地就退，退不了就抛。
-            # 「退不了本地」的三种情况：
-            #   不许降级 / 没有本地目标 / 当前目标**已经是**本地了
-            #   （已经是本地了还降级，降下去还是本地，等于没退）。
-            #
-            # 这里的条件是 target.is_local，不是 not target.is_local——
-            # 后者会让「目标是远端」这一支永远走 raise，
-            # 于是本地兜底成了死代码（实测：预算熔断后本地模型一次都没被调用）。
-            if (not degrade_to_local or self.local is None
-                    or target.is_local):
-                raise
-            self._log_status(purpose, "degraded", "预算熔断，降级到本地")
-            target = self.local
+        self._guard(target, ctx)
 
         try:
             res = target.chat(messages, schema=schema, temperature=temperature,

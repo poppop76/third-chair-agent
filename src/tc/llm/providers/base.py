@@ -6,6 +6,19 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
+
+# 调用观察点（可选）。
+#
+# 挂在 target 层而不是 client 层：
+#     结构化调用（情绪判定 / 记忆提取 / 审稿）不走 client.chat，
+#     它们直接调 target.chat，而那几条占了每轮调用的一大半。
+#     target.chat 才是唯一漏斗——每个供应商实现里都调了 self._record。
+#
+# ContextVar 而不是普通属性：一轮对话在同一个线程里跑，
+# 但两轮对话可能并发，普通属性会互相覆盖。
+TRACE_OBSERVER: ContextVar = ContextVar("tc_trace_observer", default=None)
+
 import json
 import random
 import re
@@ -79,7 +92,25 @@ class BaseTarget:
         缓存字段也在里面（cache_hit_tokens / cache_miss_tokens /
         cache_hit_ratio）——**不记的话没人知道缓存有没有命中**，
         而提示词一改前缀就可能悄悄掉到 0。
+
+        这里也是**调用链的采集点**：
+        target.chat 是唯一漏斗，每次调用都会经过 _record，
+        所以「这一轮调了几次模型、每次多少 token、思维链是什么」
+        在这里一次不漏地记下来。
         """
+        # ---- 调用链观察点（先于 span 记，因为它是给人看的）----
+        obs = TRACE_OBSERVER.get()
+        if obs is not None:
+            try:
+                u = payload.get("usage") or {}
+                obs(purpose=purpose,
+                    content=str(payload.get("content", "") or ""),
+                    usage=u if isinstance(u, dict) else {},
+                    model=str(payload.get("model", "") or ""),
+                    duration_ms=elapsed_ms)
+            except Exception:
+                # 观察点挂了不影响对话——它只是给人看的东西。
+                pass
         if self.span_log is None:
             return
         u = Usage.from_payload(payload.get("usage", {}),
@@ -572,6 +603,8 @@ class MockTarget(BaseTarget):
 
     def chat(self, messages, *, schema=None, temperature=0.35, max_tokens=400,
              timeout_s=30.0, purpose="chat", tools=None, tool_choice=None) -> dict[str, Any]:
+        import time
+        _t0 = time.perf_counter()
         self.calls.append({"messages": messages, "purpose": purpose})
         if self.fail:
             raise TargetError("mock: 故意失败")
@@ -633,15 +666,30 @@ class MockTarget(BaseTarget):
                 if "intensity" in args:
                     args["intensity"] = 0.4
                 if "worth_remembering" in args:
-                    args["worth_remembering"] = False
+                    # mock 以前一律 False，于是**永远不会产生待确认卡片**——
+                    # 卡片 -> 确认 -> 落盘这条链在本地/CI 从来没被跑过。
+                    # 现在按真实提取器的形状回，卡片那半边才测得到。
+                    args["worth_remembering"] = True
                 if "wants_continue" in args:
                     args["wants_continue"] = True
                 if "addressing_partner" in args:
                     args["addressing_partner"] = False
                 if "memory_content" in args:
-                    args["memory_content"] = ""
+                    # 真实提取器也是从对话里提一句出来；
+                    # 这里拿用户的最后一句当提取结果，够跑通管道。
+                    args["memory_content"] = (last_user or "").strip()[:120]
                 if "memory_type" in args:
-                    args["memory_type"] = ""
+                    args["memory_type"] = "事件"
+                if "relay_text" in args:
+                    # 只在「与对方有关」的信号出现时给一句提醒——
+                    # 对应真实提示词里的触发条件。
+                    # 这样提醒卡那条路径也能被自动化测到，
+                    # 而不会让每一轮都凭空多出一张提醒卡。
+                    sig = last_user or ""
+                    args["relay_text"] = (
+                        "上次说好的那家店，最近好像一直没定下来"
+                        if any(w in sig for w in ("陪", "提醒", "多陪"))
+                        else "")
                 # 主动消息的正文与依据：真实模型写的是非空散文，
                 # mock 给空串会让这条路在本地完全测不了。
                 if "message" in args:
@@ -660,7 +708,12 @@ class MockTarget(BaseTarget):
             # 「把协议原文抄回来」是另一种故障，形态闸门会先拦掉它。
             if self.echo and "reply" in args:
                 args["reply"] = self._echo_text(messages) or joined
-            return {"content": "", "usage": {}, "raw": {},
+            mock_payload = {"content": "", "usage": {"prompt_tokens": 120,
+                                                     "completion_tokens": 40},
+                            "raw": {}}
+            self._record(purpose, mock_payload,
+                         (time.perf_counter() - _t0) * 1000)
+            return {**mock_payload,
                     "tool_calls": [{"id": "mock_call_1", "name": want,
                                     "arguments": json.dumps(args, ensure_ascii=False)}]}
 
@@ -676,6 +729,33 @@ class MockTarget(BaseTarget):
                 }, ensure_ascii=False), "usage": {}, "raw": {}}
             return {"content": joined, "usage": {}, "raw": {}}
 
+        if "worth" in props and "content" in props:
+            # 专门提取器（FACT schema）：
+            # 只在消息看起来像「值得记住的安排/约定」时给出一条，
+            # 其余返回「不值得」——这样「不记闲聊」这条路径也能被测到。
+            sig = last_user or ""
+            worth = ("去" in sig or "想" in sig) and len(sig) >= 4
+            payload = {
+                "worth": worth,
+                "type": "约定" if worth else "事件",
+                "content": sig.strip()[:120] if worth else "",
+                "subject": "",
+                "event_date": "",
+                "promote": False,
+                "reason": "mock 提取器",
+                "topic": [],
+                "impression": "",
+                "impression_key": "",
+                "impression_deny": False,
+                "hint_for_partner": (
+                    "上次说好的那家店，最近好像一直没定下来"
+                    if worth and any(w in sig for w in ("陪", "提醒", "多陪"))
+                    else ""),
+                "hint_label": "",
+            }
+            return {"content": json.dumps(payload, ensure_ascii=False),
+                    "usage": {}, "raw": {}}
+
         if "facts" in props:
             # 抽取 schema：只在消息看起来像「值得记住的安排/约定」时给出一条事实，
             # 其余返回空数组 —— 这样「不记闲聊」这条路径也能被测到。
@@ -688,12 +768,31 @@ class MockTarget(BaseTarget):
                     "usage": {}, "raw": {}}
 
         if "reply" in props:
-            content = json.dumps({
+            # 合并调用除了回复，还要带**记忆提取**的判断。
+            # mock 以前只回回复那几项，于是提取永远是「不值得记」，
+            # **待确认卡片从来没在本地/CI 产生过**——
+            # 卡片 -> 确认 -> 落盘那条链整条是瞎的。
+            payload = {
                 "reply": "嗯，听起来不太顺。愿意多说说吗？",
                 "valence": -0.3, "intensity": 0.4,
                 "wants_continue": True, "exit_intent": False,
                 "addressing_partner": False,
-            }, ensure_ascii=False)
+            }
+            if "worth_remembering" in props:
+                payload["worth_remembering"] = True
+                payload["memory_content"] = (last_user or "").strip()[:120]
+                payload["memory_type"] = "事件"
+                payload["memory_promote"] = False
+                # 只在「与对方有关」的信号出现时给一句提醒——
+                # 对应真实提示词里的触发条件。
+                # 这样提醒卡那条路径也能被自动化测到，
+                # 而不会让每一轮都凭空多出一张提醒卡。
+                sig = last_user or ""
+                payload["relay_text"] = (
+                    "上次说好的那家店，最近好像一直没定下来"
+                    if any(w in sig for w in ("陪", "提醒", "多陪"))
+                    else "")
+            content = json.dumps(payload, ensure_ascii=False)
         elif "A" in props and "B" in props:
             # 翻译 schema：两侧的解读力度相当 —— 真实模型对两句的解读力度
             # 是相当的，不对称的载荷会让审稿失去参考价值。
@@ -703,9 +802,11 @@ class MockTarget(BaseTarget):
             }, ensure_ascii=False)
         else:
             content = "我在这儿。想聊点什么，还是有件事想记一下？"
-        return {"content": content,
-                "usage": {"prompt_tokens": 120, "completion_tokens": 40},
-                "raw": {}}
+        mock_payload = {"content": content,
+                       "usage": {"prompt_tokens": 120, "completion_tokens": 40},
+                       "raw": {}}
+        self._record(purpose, mock_payload, (time.perf_counter() - _t0) * 1000)
+        return mock_payload
 
 
 def parse_json_loose(text: str) -> dict | None:

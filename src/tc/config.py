@@ -98,18 +98,6 @@ class MemoryCfg:
 
 
 @dataclass
-class BudgetCfg:
-    # 一天允许多少次**远端调用**。
-    # 一轮对话约 2–4 次（生成回复 + 提取记忆 + 形态复核 + 审稿），
-    # 所以 300 ≈ 每天 80–150 轮。
-    # 这道熔断防的是失控循环（重试风暴、重复触发），
-    # 不是日常用量——日常用量一个月也不到 1 美元。
-    daily_remote_calls: int = 300
-    monthly_usd: float = 20.0
-    on_exceed: str = "degrade_to_local"
-
-
-@dataclass
 class LoggingCfg:
     dir: str = "logs"
     retention_days: int = 14
@@ -130,7 +118,11 @@ class Config:
     remote: RemoteCfg = field(default_factory=RemoteCfg)
     embedder: EmbedderCfg = field(default_factory=EmbedderCfg)
     memory: MemoryCfg = field(default_factory=MemoryCfg)
-    budget: BudgetCfg = field(default_factory=BudgetCfg)
+    # 模型价格表（美元 / 百万 token）。
+    # 形如 {"deepseek-chat": {"prompt": 0.27, "completion": 1.10,
+    #                        "cache_hit": 0.07}}
+    # 没配的模型算不出费用，调用链里会标 priced=false。
+    pricing: dict = field(default_factory=dict)
     logging: LoggingCfg = field(default_factory=LoggingCfg)
     paths: PathsCfg = field(default_factory=PathsCfg)
 
@@ -157,7 +149,9 @@ def load_config(root: Path | None = None, path: Path | None = None) -> Config:
     cfg.remote = _section(RemoteCfg, data.get("llm_remote"))
     cfg.embedder = _section(EmbedderCfg, data.get("embedder"))
     cfg.memory = _section(MemoryCfg, data.get("memory"))
-    cfg.budget = _section(BudgetCfg, data.get("budget"))
+    # 价格表是「模型名 -> 费率」，不是固定形状，用 dict 直接装。
+    pricing = data.get("pricing") or {}
+    cfg.pricing = pricing if isinstance(pricing, dict) else {}
     cfg.logging = _section(LoggingCfg, data.get("logging"))
     cfg.paths = _section(PathsCfg, data.get("paths"))
     _apply_env(cfg)

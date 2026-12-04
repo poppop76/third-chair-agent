@@ -52,11 +52,6 @@ type_prior = 0.15
 max_entries_per_scope = 3000
 consolidate_ratio = 0.8
 
-[budget]
-daily_remote_calls = 50
-monthly_usd = 20
-on_exceed = "degrade_to_local"
-
 [logging]
 dir = "logs"
 retention_days = 14
