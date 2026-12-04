@@ -8,7 +8,7 @@
     迁移是这个产品里**唯一会把私密内容整体搬走**的功能，
     而且它一坏，坏得**很安静**——密文解不开、或者解开了写回去一半，
     用户看到的都是「迁移完了」，但内容不对。
-    所以要有���键能跑的检查。
+    所以要有一键能跑的检查。
 
 检查四件事：
     1. 加密 -> 解密，内容**一字不差**
@@ -55,7 +55,7 @@ def check_crypto() -> bool:
                back.get("memories") == bundle.get("memories"))
 
     try:
-        decrypt_bundle(pkg, "错的��令")
+        decrypt_bundle(pkg, "错的口令")
         ok &= _one("口令错要报错", False, "居然解出来了")
     except WrongPassphrase:
         ok &= _one("口令错要报错", True)

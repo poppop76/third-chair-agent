@@ -126,6 +126,34 @@ def run(root: Path) -> tuple[list[dict], bool]:
         add("仓库无明文凭证", False, f"{type(e).__name__}: {e}",
             "凭证进版本库 = 公开；删文件不算数，Git 历史还在")
 
+    # 10d 编码坏字
+    #
+    # 为什么要查：
+    #     写文件的时候偶发会掉字——本该是一个汉字的地方，
+    #     变成 U+FFFD（替换符）。这个仓库的注释和文档全是中文，
+    #     掉字的机会比纯英文项目大得多。
+    #     而且掉在**代码里的字面量**时，就不是注释的问题了——
+    #     是行为变了，而且极难查。
+    try:
+        import subprocess
+        import sys as _sys
+        enc = root / "tools" / "check_encoding.py"
+        if not enc.exists():
+            add("源码没有编码坏字", True, "未安装扫描器（跳过）",
+                "注释和文档出现「U+FFFD」，读的人和模型只能猜")
+        else:
+            proc = subprocess.run(
+                [_sys.executable, str(enc)],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", cwd=str(root))
+            clean = proc.returncode == 0
+            detail = "扫描通过" if clean else "**发现破乙字**"
+            add("源码没有编码坏字", clean, detail,
+                "掉在代码字面量里就是行为变了，而且极难查")
+    except Exception as e:
+        add("源码没有编码坏字", False, f"{type(e).__name__}: {e}",
+            "掉字不可见，但很难意识到")
+
     # 11/12 审计与 CI
     #
     # 审计要**写**合成探针才能测「写进去的东西会不会泄出去」，

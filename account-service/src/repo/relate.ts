@@ -271,7 +271,7 @@ export async function insertBinding(
 /**
  * 解除绑定。**标记，不是删行**——历史留着。
  *
- * 双方都要解：绑定是两行，���解一边就是单边状态。
+ * 双方都要解：绑定是两行，只解一边就是单边状态。
  */
 export async function releaseBinding(
   conn: Conn,

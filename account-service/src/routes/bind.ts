@@ -135,7 +135,7 @@ export function createBindHandlers(deps: BindDeps): Map<string, Handler> {
     // 限流：**按账号**。
     //
     // 为什么不是按码：码空间 31^8 ≈ 8.5e11，猜不中；
-    // 但攻击者可以拿**一个账号**去批量试别人��码。
+    // 但攻击者可以拿**一个账号**去批量试别人的匹配码。
     // 所以要挡的是「一个账号短时间内试很多码」。
     const within = await hitRateLimit(
       pool,
@@ -165,7 +165,7 @@ export function createBindHandlers(deps: BindDeps): Map<string, Handler> {
         return { ok: true, status: "pending", message: "等待对方确认" };
       }
       // **不区分「不存在 / 已过期 / 已被用掉」**——
-      // 分辨了就成了「哪些码存在」��枚举器。
+      // 分辨了就成了「哪些码存在」这个枚举器。
       throw notFound("匹配码不对或已失效");
     }
 

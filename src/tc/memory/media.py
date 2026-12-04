@@ -286,7 +286,7 @@ class MediaStore:
         proc = process_for_model(data, item.mime)
         if not proc.data:
             item.model_path = ""
-            item.note = (proc.note or "") + "（没有可用���送模型版）"
+            item.note = (proc.note or "") + "（没有可用的送模型版）"
             return item
         if meta_path is None:
             meta_path = self.root / f"{item.id}.json"

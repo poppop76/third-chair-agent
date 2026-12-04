@@ -15,7 +15,7 @@
 | 云厂商 | AWS `AKIA...`、腾讯云 `AKID...`、阿里云 `LTAI...` |
 | 代码托管 | GitHub `ghp_` / `gho_` / `ghs_` / `github_pat_` |
 | 第三方服务 | Slack、Stripe、SendGrid、Sentry、Firebase |
-| 设计工具 | Pixso、���图云、Figma |
+| 设计工具 | Pixso、Figma |
 | 私有证书 | `-----BEGIN ... PRIVATE KEY-----` |
 | 授权头 | `Authorization: Bearer <长串>`、`Token: <长串>` |
 | 连接串 | `postgres://user:pass@host`、`mongodb://user:pass@` |

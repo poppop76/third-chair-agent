@@ -518,7 +518,7 @@ test("数据迁移：口令错 -> 400，而且什么都没写", async () => {
   const pkg = exp.body["package"];
   const bad = await req("POST", "/v1/backup/import", {
     package: pkg,
-    passphrase: "错的��令",
+    passphrase: "错的口令",
   });
   assert.equal(bad.status, 400);
   assert.equal(bad.body["error_code"], "protocol");
