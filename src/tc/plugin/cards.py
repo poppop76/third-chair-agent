@@ -188,19 +188,29 @@ def memory_card(pending: Any, *, level: str | None = None,
 
 
 def hint_card(text: str, *, basis: str = "", to_user: str = "",
-              created_at: str = "") -> Card:
+              kind: str = "", created_at: str = "") -> Card:
     """一张「给 TA 捎一句话」的卡。
 
     字段：
         text  提醒内容（可改）
+        kind  这张卡属于**哪一类**：
+              "soft"    = 暗示型（提醒）
+              "explicit" = 显示提醒
 
     确认后的两件事：
         1) 记进**自己这边**的转达账本
         2) 投递到**对方那边**的提示池
     """
+    if (kind or "").strip().lower() == "soft":
+        title = "让 TA 知道一点"
+        note = ("对方看到的是你们之间现在的样子，"
+                "不是你的原话。确认之后才会递过去。")
+    else:
+        title = "给 TA 捎一句"
+        note = "原话留在你这边，对方收到的是你改过的这一句。"
     return Card(
         type=CARD_HINT,
-        title="给 TA 捎一句",
+        title=title,
         summary=text,
         fields=[
             CardField("text", "提醒内容", text),
@@ -209,9 +219,10 @@ def hint_card(text: str, *, basis: str = "", to_user: str = "",
             CardAction(ACTION_CONFIRM, "温柔递出", primary=True, executes=True),
             CardAction(ACTION_DECLINE, "先留着"),
         ],
-        note="原话留在你这边，对方收到的是你改过的这一句。",
+        note=note,
         created_at=created_at,
-        _payload={"text": text, "basis": basis, "to_user": to_user},
+        _payload={"text": text, "basis": basis, "to_user": to_user,
+                  "kind": (kind or "").strip().lower()},
     )
 
 

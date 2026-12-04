@@ -1342,6 +1342,7 @@ class ThirdChair:
                                         or "事件"),
                           level=getattr(p, "level", None),
                           relay_text=str(getattr(p, "relay_text", "") or ""),
+                          relay_kind=str(getattr(p, "relay_kind", "") or ""),
                           _pending=p)
             for p in reply.pending
         ]
@@ -1605,7 +1606,8 @@ class ThirdChair:
                                          id=str(getattr(p, "id", "") or "")))
             if relay:
                 other = "B" if (self.user == "A") else "A"
-                hc = hint_card(relay, basis="", to_user=other)
+                hc = hint_card(relay, basis="", to_user=other,
+                               kind=str(getattr(p, "relay_kind", "") or ""))
                 # 提醒卡要留原话：
                 # 泄露率检测（太像原话就拒收）和审稿都要拿它对照。
                 hc._payload["raw"] = raw_text

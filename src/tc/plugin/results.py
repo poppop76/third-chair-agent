@@ -44,6 +44,9 @@ class PendingMemory:
     #     「对方知不知道这件事」只有用户知道。
     #     AI 猜不准「你昨天跟她说的这个安排，她知不知道」。
     level: str | None = None
+    # 这条待确认项里的话属于**哪一类**（提醒 / 提醒 = soft / 转达 = explicit）。
+    # ——卡片的标题与说明要按它走，所以它必须跟到卡片层。
+    relay_kind: str = ""
     # 可送达对方的改写版（用户明确要求转达时才有）。
     # 确认后由 chair.confirm() 建转达账本。
     relay_text: str = ""

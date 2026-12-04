@@ -200,6 +200,20 @@ REPLY_SCHEMA = {
                            "**为了用它而硬扯也算 false**，"
                            "宁可不用，也不要在不相关的话题上生硬插入。",
         },
+        "relay_kind": {
+            "type": "string",
+            "enum": ["", "soft", "explicit"],
+            "description": (
+                "这句话属于**哪一类**。\n"
+                "soft = **暗示型（提醒）**："
+                "她**没明说**要你转达，但话里有个需求"
+                "（或者你们正在哃，她需要对方那边软一点）。\n"
+                "explicit = **显示提醒**："
+                "她**明说**要你转达一件具体的事"
+                "（「帮我跟他说一声」「跟 TA 说下」）。\n"
+                "没有要递的话就留空字符串。"
+            ),
+        },
         "relay_text": {
             "type": "string",
             "description": (
@@ -216,7 +230,7 @@ REPLY_SCHEMA = {
     "required": ["reply", "state", "wants_continue", "reply_closing",
                  "crisis_risk", "addressing_partner",
                  "worth_remembering", "memory_type", "memory_content",
-                 "memory_promote", "relay_text"],
+                 "memory_promote", "relay_kind", "relay_text"],
 }
 
 _PROMPT_DIR = Path(__file__).resolve().parents[2] / "prompts"
@@ -373,6 +387,9 @@ class PendingFact:
     # 空串 = 用户没有要求转达，或者模型改不出来。
     # 原话永远不进这里——原话留在私密层。
     relay_text: str = ""
+    # 这句话属于**哪一类**（提醒 / 提醒 = soft / 转达 = explicit）。
+    # ——两类的**写法不同**，卡片的标题也不同。
+    relay_kind: str = ""
     # 事实的类型（约定/计划/纪念日/偏好/事件/情绪）。
     fact_type: str = ""
     # 可见级别（卡片上的「级别」那一格）。
@@ -2208,6 +2225,7 @@ class Orchestrator:
                 scope=private_scope(getattr(ctx, "user", "A") or "A"),
                 text="",            # 没有要记的事
                 relay_text=relay,   # 但有要提醒的话
+                relay_kind=str(data.get("relay_kind") or "").strip().lower(),
                 fact_type="",
             ))
 
