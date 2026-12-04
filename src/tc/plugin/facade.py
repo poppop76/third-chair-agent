@@ -1345,7 +1345,11 @@ class ThirdChair:
                           _pending=p)
             for p in reply.pending
         ]
-        self._register_pending(pending)
+        # 只登记「有内容」的待确认项——
+        #     「只有提醒」的那些由提醒卡自己代表，
+        #     登记进去会让旧宿主的 pending 列表出现空条目。
+        self._register_pending([p for p in pending
+                                if str(getattr(p, "text", "") or "").strip()])
         # 卡片：一条待确认的记忆 -> 一张记忆卡；
         # 顺带的那句「提醒对方」-> 一张提醒卡。
         cards = self._build_cards(pending, raw_text=body)
@@ -1591,9 +1595,14 @@ class ThirdChair:
         """
         cards: list[Card] = []
         for p in pendings:
-            cards.append(memory_card(p, level=getattr(p, "level", None),
-                                     id=str(getattr(p, "id", "") or "")))
+            text = str(getattr(p, "text", "") or "").strip()
             relay = str(getattr(p, "relay_text", "") or "").strip()
+            # 有内容才出记忆卡——
+            #     「只有提醒」的待确认项没有要记的事，
+            #     出记忆卡会让用户以为「要记些什么」。
+            if text:
+                cards.append(memory_card(p, level=getattr(p, "level", None),
+                                         id=str(getattr(p, "id", "") or "")))
             if relay:
                 other = "B" if (self.user == "A") else "A"
                 hc = hint_card(relay, basis="", to_user=other)

@@ -202,8 +202,15 @@ REPLY_SCHEMA = {
         },
         "relay_text": {
             "type": "string",
-            "description": "当 memory_promote 为 true 时，给出一个**改写后可送达对方**"
-                           "的一句话；否则留空字符串。",
+            "description": (
+                "一句**改写后可送达对方**的话（可为空字符串）。\n"
+                "**什么时候填**：用户表达了想让对方知道 / 想让对方做点什么"
+                "的需求——**明说的**，**或者你从中识别出来的**。\n"
+                "**这一项和 worth_remembering 无关**："
+                "「提醒对方」和「记一件事」是两件独立的事。\n"
+                "写法：对方能接住的一句话，不照抄原话，"
+                "不指明是谁说的，不施压、不写结论。"
+            ),
         },
     },
     "required": ["reply", "state", "wants_continue", "reply_closing",
@@ -819,7 +826,10 @@ class Orchestrator:
         # 只有对方的 AI 会在合适的时候顺着提一句。
         #
         # 它在**后台**跑：回复已经发出去了，提示晚几秒到没关系。
-        self._start_hint_job(fact, ctx, message)
+        # 卡优先：这一轮已经出了提醒卡，就不安静再发一份。
+        has_relay_card = any(
+            str(getattr(pp, "relay_text", "") or "").strip() for pp in pending)
+        self._start_hint_job(fact, ctx, message, skip=has_relay_card)
 
         # ---- 去向记录 ----
         report.route(TARGET_REPLY, scope=ctx.mode,
@@ -1148,14 +1158,32 @@ class Orchestrator:
 
     # ---------- 提示任务（后台） ----------
 
-    def _start_hint_job(self, fact, ctx: Context, message: str) -> None:
+    def _start_hint_job(self, fact, ctx: Context, message: str,
+                        *, skip: bool = False) -> None:
         """起一个后台任务，把这一轮可能产生的提示做出来。
 
-        三道前置检查（任一不过就根本不起任务）：
+        四道前置检查（任一不过就根本不起任务）：
+            - **这一轮已经有提醒卡**（卡优先）；
             - 提取器认为「值得提醒对方」；
             - 不是调解形态（那是双方在场的现场）；
             - 引擎接了提示池与通道。
+
+        ## 为什么要「卡优先」
+
+        提醒卡与隐蔽提示**落的是同一个地方**（对方的提示池）。
+        同一句话两条路都走，对方就会收到**两条**——
+        而其中一条是用户**没看过、也拒绝不了**的。
+
+        卡把控制权交给用户：看得见、能改、能不点。
+        静默那份拿走了这个控制权，而用户彻底不知道它发过。
+        所以：**有卡就不安静发**（卡优先）。
         """
+        if skip:
+            # 这一轮已经出了提醒卡（用户会看见、能改、能拒绝）——
+            # 再静默发一份就重复了，而且那一份用户核实过。
+            self._log("hint_skipped", {"user": ctx.user,
+                                       "reason": "card_exists"})
+            return
         draft = str(getattr(fact, "hint_for_partner", "") or "").strip()
         # 标签也要跟着走：它决定这条提示**能不能传**
         # （「抱怨对方」那一类由代码红线拦下），
@@ -2153,13 +2181,40 @@ class Orchestrator:
         """
         wrote: list[Entry] = []
         pending: list[PendingFact] = []
-        if not data.get("worth_remembering"):
-            return wrote, pending
+        relay = str(data.get("relay_text") or "").strip()
         content = str(data.get("memory_content", "") or "").strip()
-        if not content:
+
+        # ---- 提醒与记录是两件独立的事 ----
+        #
+        # 提醒**不挂在记忆上**，原因有两个：
+        #   1. 记忆可能不值得记（「我想让他多陪陪我」只是一句愿望）；
+        #   2. 记忆可能**不需要问**（情绪、偏好是直接写的）。
+        # 以前提醒挂在「要问的记忆」上——
+        #     于是上面两种情况里，提醒都跟着一起没了。
+        #
+        # 结果是：用户明说的需求被**静默**送到对方提示池，
+        #     用户自己既看不到、也没机会改。
+        #
+        # 调节形态不应该出提醒卡：
+        #     那时对方就在现场，“递给对方的提示池”没有意义。
+        if relay and getattr(ctx, "mode", "") != "mediation":
+            pending.append(PendingFact(
+                fact=_FactLike({
+                    "type": "事件",
+                    "subject": "",
+                    "promote": bool(data.get("memory_promote")),
+                    "relay": relay,
+                }, ""),
+                scope=private_scope(getattr(ctx, "user", "A") or "A"),
+                text="",            # 没有要记的事
+                relay_text=relay,   # 但有要提醒的话
+                fact_type="",
+            ))
+
+        # ---- 记忆那条线 ----
+        if not data.get("worth_remembering") or not content:
             return wrote, pending
 
-        # 话题标签：来自专门提取器（合并调用没有这个字段）。
         topics = list(getattr(fact, "topic", []) or []) if fact is not None else []
         topics = topics or list(data.get("memory_topic") or [])
 
@@ -2196,7 +2251,9 @@ class Orchestrator:
             lv = _propose_level(ftype)
             pending.append(PendingFact(
                 fact=decision, scope=scope, text=content,
-                relay_text=getattr(decision, "relay", ""),
+                # 提醒已单独去了（上面那个待确认项）——
+                #     否则会出两张提醒卡。
+                relay_text="",
                 fact_type=ftype,
                 level=lv))
             return wrote, pending
