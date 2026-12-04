@@ -1,6 +1,5 @@
 package com.thirdchair.location
 
-import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -26,13 +25,10 @@ import java.net.URL
  * 直接打 Web 服务接口更轻。
  */
 class AmapRoutePlanner(
-    context: Context,
     private val apiKey: String,
 ) : IRoutePlanner {
 
     override val provider: MapProvider = MapProvider.AMAP
-
-    private val appContext = context.applicationContext
 
     override suspend fun plan(
         origin: DoubleArray,
@@ -81,7 +77,7 @@ class AmapRoutePlanner(
                 )
             }
             val text = conn.inputStream.bufferedReader().use { it.readText() }
-            parse(text)
+            RouteResponseParser.parseAmap(text, provider.id)
         } catch (e: Exception) {
             RouteResult(
                 0.0, 0, true, provider.id, ok = false,
@@ -89,50 +85,6 @@ class AmapRoutePlanner(
             )
         } finally {
             runCatching { conn.disconnect() }
-        }
-    }
-
-    private fun parse(text: String): RouteResult {
-        return try {
-            val root = JSONObject(text)
-            val status = root.optString("status")
-            if (status != "1") {
-                return RouteResult(
-                    0.0, 0, true, provider.id, ok = false,
-                    errorDetail = root.optString("info", "接口返回失败"),
-                )
-            }
-            val paths = root.optJSONObject("route")?.optJSONArray("paths")
-            if (paths == null || paths.length() == 0) {
-                return RouteResult(
-                    0.0, 0, true, provider.id, ok = false,
-                    errorDetail = "没有可用路线",
-                )
-            }
-            val first = paths.optJSONObject(0) ?: return RouteResult(
-                0.0, 0, true, provider.id, ok = false,
-                errorDetail = "路线数据格式不对",
-            )
-            val distance = first.optDouble("distance", 0.0)
-            val duration = first.optInt("duration", 0)
-            if (distance <= 0.0) {
-                return RouteResult(
-                    0.0, 0, true, provider.id, ok = false,
-                    errorDetail = "路线距离为 0",
-                )
-            }
-            RouteResult(
-                distanceMeters = distance,
-                durationSeconds = duration,
-                isEstimated = false,
-                providerId = provider.id,
-                ok = true,
-            )
-        } catch (e: Exception) {
-            RouteResult(
-                0.0, 0, true, provider.id, ok = false,
-                errorDetail = "解析失败",
-            )
         }
     }
 }

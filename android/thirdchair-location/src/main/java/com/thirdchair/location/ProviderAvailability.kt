@@ -16,8 +16,20 @@ data class ProviderStatus(
     val id: String,
     val displayName: String,
     val keyConfigured: Boolean,
+    /** 定位用的 key 配上了吗。 */
+    /**
+     * 路线规划用的（Web 服务）key 配上了吗。
+     *
+     * 为什么单独一个字段：
+     *     两把钥匙是分开的。用户常常只配了定位的 key——
+     *     那他能正常采集，只是里程停在估算值上。
+     *     界面要能把这两件事分开说，
+     *     不然用户会以为「配了 key 怎么里程还是估的」。
+     */
+    val routeKeyConfigured: Boolean,
     val nativeCoordinateSystem: String,
     val keyHint: String,
+    val routeKeyHint: String,
 )
 
 /**
@@ -62,8 +74,10 @@ object ProviderAvailability {
                 id = p.id,
                 displayName = p.displayName,
                 keyConfigured = !meta[p.manifestKeyName].isNullOrBlank(),
+                routeKeyConfigured = !meta[p.routeManifestKeyName].isNullOrBlank(),
                 nativeCoordinateSystem = p.nativeCoordinateSystem.id,
                 keyHint = p.keyHint,
+                routeKeyHint = p.routeKeyHint,
             )
         }
     }
@@ -87,12 +101,14 @@ object ProviderAvailability {
             )
             val bundle: Bundle = info.metaData ?: Bundle()
             for (p in MapProvider.values()) {
-                val value = bundle.getString(p.manifestKeyName)
-                    ?: runCatching {
-                        val resId = bundle.getInt(p.manifestKeyName, 0)
-                        if (resId != 0) context.getString(resId) else null
-                    }.getOrNull()
-                if (!value.isNullOrBlank()) out[p.manifestKeyName] = value
+                for (name in listOf(p.manifestKeyName, p.routeManifestKeyName)) {
+                    val value = bundle.getString(name)
+                        ?: runCatching {
+                            val resId = bundle.getInt(name, 0)
+                            if (resId != 0) context.getString(resId) else null
+                        }.getOrNull()
+                    if (!value.isNullOrBlank()) out[name] = value
+                }
             }
         }
         cached = out
@@ -107,6 +123,14 @@ object ProviderAvailability {
      */
     fun readKey(context: Context, provider: MapProvider): String =
         readMetaData(context)[provider.manifestKeyName] ?: ""
+
+    /** 读某家的**路线规划**（Web 服务）key。 */
+    fun readRouteKey(context: Context, provider: MapProvider): String =
+        readMetaData(context)[provider.routeManifestKeyName] ?: ""
+
+    /** 配了路线 key 的那些家。 */
+    fun routeAvailableIds(context: Context): List<String> =
+        detect(context).filter { it.routeKeyConfigured }.map { it.id }
 
     /** 清缓存（改了 local.properties 重装 APK 后用不到，这里只是留个口子）。 */
     fun invalidateCache() {

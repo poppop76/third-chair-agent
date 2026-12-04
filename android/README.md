@@ -23,7 +23,7 @@
 | `PowerSaveMonitor` | 省电模式感知（广播 + 主动查询） |
 | `LocationForegroundService` | 前台服务：采集、攒批上报、心跳 |
 | `LocationPermissionManager` | 运行时权限（前台一段、后台一段） |
-| `IRoutePlanner` / `AmapRoutePlanner` / `RouteFallback` | 路径规划抽象 + 高德实现 + 直线距离兜底 |
+| `IRoutePlanner` / 高德 / 百度 / 腾讯 / `RouteFallback` | 路线规划抽象 + 三家实现 + 直线距离兜底 |
 | `BatteryOptimizationGuide` | 国产 ROM 的后台保活引导 |
 | `KeepAliveWorker` | 15 分钟一次的服务存活兜底 |
 | `LocationUploader` | 把点送到设备域（127.0.0.1 的 Python 引擎） |
@@ -43,12 +43,30 @@ dependencies {
 
 ### 1.2 key 放哪
 
+**每家有两把钥匙：**
+
+| 用途 | 高德 | 百度 | 腾讯 |
+|---|---|---|---|
+| **定位 SDK** | Android 平台 key | Android 端 AK | SDK key |
+| **路线规划（Web 服务）** | Web 服务 key | **服务端** AK | WebServiceAPI key |
+
+同一个控制台里分别创建，**key 的「服务平台」类型不同**。
+拿定位的 key 去调 Web 服务接口，会被回 `INVALID_USER_KEY`。
+
+**只配定位的 key 也行** —— 采集正常，只是里程停在估算值上。
+`ProviderAvailability.detect()` 会把两件事分开说（`keyConfigured` / `routeKeyConfigured`）。
+
 `local.properties`（**不进版本库**）：
 
 ```properties
-AMAP_KEY=你的高德key
-BAIDU_AK=你的百度ak
-TENCENT_KEY=你的腾讯key
+AMAP_KEY=你的高德定位key
+BAIDU_AK=你的百度定位ak
+TENCENT_KEY=你的腾讯定位key
+
+# 路线规划用的（可以不配，不配就走直线距离乘系数的估算）
+AMAP_ROUTE_KEY=你的高德web服务key
+BAIDU_ROUTE_AK=你的百度服务端ak
+TENCENT_ROUTE_KEY=你的腾讯web服务key
 ```
 
 `app/build.gradle.kts`：
@@ -62,6 +80,9 @@ android {
             "AMAP_KEY"    to (project.findProperty("AMAP_KEY") as String? ?: ""),
             "BAIDU_AK"    to (project.findProperty("BAIDU_AK") as String? ?: ""),
             "TENCENT_KEY" to (project.findProperty("TENCENT_KEY") as String? ?: ""),
+            "AMAP_ROUTE_KEY"    to (project.findProperty("AMAP_ROUTE_KEY") as String? ?: ""),
+            "BAIDU_ROUTE_AK"    to (project.findProperty("BAIDU_ROUTE_AK") as String? ?: ""),
+            "TENCENT_ROUTE_KEY" to (project.findProperty("TENCENT_ROUTE_KEY") as String? ?: ""),
         )
     }
 }
@@ -75,6 +96,11 @@ android {
     <meta-data android:name="com.amap.api.v2.apikey"   android:value="${AMAP_KEY}" />
     <meta-data android:name="com.baidu.lbs.API_KEY"    android:value="${BAIDU_AK}" />
     <meta-data android:name="com.tencent.lbs.APPKEY"   android:value="${TENCENT_KEY}" />
+
+    <!-- 路线规划的 key（另一把） -->
+    <meta-data android:name="com.thirdchair.route.amap"    android:value="${AMAP_ROUTE_KEY}" />
+    <meta-data android:name="com.thirdchair.route.baidu"   android:value="${BAIDU_ROUTE_AK}" />
+    <meta-data android:name="com.thirdchair.route.tencent" android:value="${TENCENT_ROUTE_KEY}" />
 
     <service
         android:name="com.thirdchair.location.LocationForegroundService"
@@ -235,6 +261,15 @@ POST 到 `POST /v1/observation/points`（坐标已经是 GCJ-02）。
 ```bash
 cd android && ./gradlew :thirdchair-location:testDebugUnitTest
 ```
+
+没有 Gradle 的环境也能跑一个轻量自检（括号平衡）：
+
+```bash
+python tools/kt_lint.py
+```
+
+它拣过一次真的错（修 ProviderAvailability 时少了一个大括号）——
+没有编译器的时候，这类检查是最便宜的护栏。
 
 ---
 

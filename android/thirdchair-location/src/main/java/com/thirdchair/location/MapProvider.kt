@@ -17,6 +17,19 @@ enum class MapProvider(
     val nativeCoordinateSystem: CoordinateSystem,
     val manifestKeyName: String,
     val keyHint: String,
+    /**
+     * **路线规划**用的 key 在 manifest 里的名字。
+     *
+     * 为什么跟定位的 key 分开：
+     *     三家的「定位 SDK key」和「Web 服务 key」是**两把不同的钥匙**
+     *     （同一个控制台，但 key 的「服务平台」类型不一样）。
+     *     拿定位的 key 去调 Web 服务接口，会被回 INVALID_USER_KEY。
+     *
+     *     所以用户可能只配了定位的 key——
+     *     那他能正常采集，只是里程停在估算值上。**这是正常状态。**
+     */
+    val routeManifestKeyName: String,
+    val routeKeyHint: String,
 ) {
     AMAP(
         id = "amap",
@@ -24,6 +37,8 @@ enum class MapProvider(
         nativeCoordinateSystem = CoordinateSystem.GCJ02,
         manifestKeyName = "com.amap.api.v2.apikey",
         keyHint = "高德开放平台：控制台 -> 我的应用 -> 添加 key（Android 平台）",
+        routeManifestKeyName = "com.thirdchair.route.amap",
+        routeKeyHint = "高德开放平台：添加 key 时服务平台选「Web服务」",
     ),
     BAIDU(
         id = "baidu",
@@ -31,6 +46,8 @@ enum class MapProvider(
         nativeCoordinateSystem = CoordinateSystem.BD09,
         manifestKeyName = "com.baidu.lbs.API_KEY",
         keyHint = "百度开放平台：应用管理 -> 创建应用 -> Android 端 -> 填包名与 SHA1",
+        routeManifestKeyName = "com.thirdchair.route.baidu",
+        routeKeyHint = "百度开放平台：应用管理 -> 服务端 AK（不是浏览器端）",
     ),
     TENCENT(
         id = "tencent",
@@ -38,6 +55,8 @@ enum class MapProvider(
         nativeCoordinateSystem = CoordinateSystem.GCJ02,
         manifestKeyName = "com.tencent.lbs.APPKEY",
         keyHint = "腾讯位置服务：应用管理 -> 创建应用 -> 勾选「产品 -> 定位」",
+        routeManifestKeyName = "com.thirdchair.route.tencent",
+        routeKeyHint = "腾讯位置服务：应用管理 -> 创建应用 -> 启用「路线规划」产品",
     );
 
     companion object {

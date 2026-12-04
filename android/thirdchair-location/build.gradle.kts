@@ -63,4 +63,8 @@ dependencies {
     implementation("com.tencent.lbs:tencent-location-sdk:6.5.0")
 
     testImplementation("junit:junit:4.13.2")
+    // org.json 的真实实现（JVM 单测用）。
+    // Android 的 android.jar 里的 org.json 是空壳，不加这个依赖的话，
+    // RouteResponseParserTest 会全部拒绝运行（报 "not mocked"）。
+    testImplementation("org.json:json:20240303")
 }

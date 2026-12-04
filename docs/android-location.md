@@ -206,10 +206,29 @@ interface IRoutePlanner {
 }
 ```
 
-- **高德**：Web 服务 API v5（`/v5/direction/{driving|walking|bicycling}`）。
-  不用 SDK 里的路线规划——那个要起地图引擎，我们只要距离和时长。
-- **百度 / 腾讯**：同样抽象，本轮只实现了高德；
-  百度收 BD-09，调用前要转。
+**三家都实现了**（都是 Web 服务，不用 SDK 里的路线规划——
+那个要起地图引擎，我们只要距离和时长）：
+
+| 供应商 | 接口 | 参数坐标顺序 | 坐标系 | 成功标志 |
+|---|---|---|---|---|
+| 高德 | `restapi.amap.com/v5/direction/{driving|walking|bicycling}` | `lon,lat` | GCJ-02 | `status` 是**字符串** `"1"` |
+| 百度 | `api.map.baidu.com/directionlite/v1/{driving|walking|riding}` | **`lat,lng`** | **BD-09** | `status` 是**数字** `0` |
+| 腾讯 | `apis.map.qq.com/ws/direction/v1/{driving|walking|biking}` | **`lat,lng`** | GCJ-02 | `status` 是**数字** `0` |
+
+**三个容易误的地方（都在代码里注释了）**：
+
+1. **坐标顺序**：高德要 `lon,lat`，百度和腾讯要 `lat,lng`。
+   写反了**不会报错**，只会算出一条「看着合理但完全错」的路线。
+2. **坐标系**：百度要 BD-09，所以要先转（进口统一是 GCJ-02）。
+3. **成功标志的类型**：高德是字符串「1」，百度 / 腾讯是数字 0。
+   写死一个类型就会把「成功」误判成「失败」。
+
+三家的解析抽成了 `RouteResponseParser`（**纯函数**，能在 JVM 单测里跑），
+所以这些点有测试兑着（`RouteResponseParserTest`）。
+
+**两把钥匙**：路线接口要 **Web 服务 key**，不是定位 SDK 那把。
+用户只配了定位 key 也能用（采集正常，里程停在估算值上）——
+`RoutePlannerFactory` 会自动退到有路线 key 的那家，都没有就走估算。
 
 ### 断网 / 失败怎么办
 
