@@ -13,7 +13,7 @@
 export const colors = {
   /** 纸（App 的底）。 */
   kraftPaper: "#FFFFFF",
-  /** 奶��卡纸（最常用的一种）。 */
+  /** 奶油卡纸（最常用的一种）。 */
   creamCard: "#F5EFE0",
   /** 墨黑（正文）。 */
   inkCharcoal: "#3A3A3A",
