@@ -1,0 +1,157 @@
+/**
+ * 原生能力桥（Capacitor 插件）。
+ *
+ * 浏览器里没有原生层——所有调用都要能安全地退化成「不可用」，
+ * 不能让整个界面挂掉。所以每个函数都自己兜住异常。
+ *
+ * 对应的原生实现：
+ *   TCEngine      frontend/android/.../plugins/TCEnginePlugin.java
+ *   TCNotify      frontend/android/.../plugins/TCNotifyPlugin.java
+ *   TCPermissions frontend/android/.../plugins/TCPermissionsPlugin.java
+ */
+import { Capacitor, registerPlugin } from "@capacitor/core";
+
+import type { Card } from "./types";
+
+/** 设备域的地址与令牌。 */
+export interface EngineConfig {
+  baseUrl: string;
+  token: string;
+}
+
+interface TCEnginePlugin {
+  config(): Promise<{
+    ready: boolean;
+    baseUrl?: string;
+    token?: string;
+    reason?: string;
+  }>;
+}
+
+interface TCNotifyPlugin {
+  show(o: {
+    cards: {
+      id: string;
+      type: string;
+      title: string;
+      summary: string;
+      actions: { id: string; label: string; primary: boolean; executes: boolean }[];
+    }[];
+    baseUrl: string;
+    token: string;
+  }): Promise<void>;
+  cancel(o: { id: string }): Promise<void>;
+  cancelAll(): Promise<void>;
+}
+
+interface TCPermissionsPlugin {
+  check(): Promise<Record<string, string>>;
+  request(o: { permission: string }): Promise<
+    { granted: boolean; skipped?: string } & Record<string, string>
+  >;
+  requestBackgroundLocation(): Promise<Record<string, string>>;
+}
+
+const TCEngine = registerPlugin<TCEnginePlugin>("TCEngine");
+const TCNotify = registerPlugin<TCNotifyPlugin>("TCNotify");
+const TCPermissions = registerPlugin<TCPermissionsPlugin>("TCPermissions");
+
+/** 现在是不是跑在原生壳里。 */
+export function isNative(): boolean {
+  try {
+    return Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 拿设备域的地址与令牌。
+ *
+ * 引擎由 Chaquopy 拉起，监听随机端口、每次生成新令牌，
+ * 所以地址只能问原生要，不能写死。
+ *
+ * 拿不到（引擎没起来 / 不在原生里）就返回 null，
+ * 上层据此退回演示数据。
+ */
+export async function engineConfig(): Promise<EngineConfig | null> {
+  if (!isNative()) return null;
+  try {
+    const r = await TCEngine.config();
+    if (!r?.ready || !r.baseUrl || !r.token) return null;
+    return { baseUrl: r.baseUrl, token: r.token };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 把待确认的卡片变成手机系统提示。
+ *
+ * 原生那边只在**应用不在前台**时才发——
+ * 应用在前台时卡片就在界面上看得见，再发一条纯粹是噪音。
+ */
+export async function notifyCards(
+  cards: Card[],
+  baseUrl: string,
+  token: string,
+): Promise<void> {
+  if (!isNative() || cards.length === 0) return;
+  try {
+    await TCNotify.show({
+      cards: cards.map((c) => ({
+        id: c.id,
+        type: c.type,
+        title: c.title,
+        summary: c.summary,
+        actions: (c.actions ?? []).map((a) => ({
+          id: a.id,
+          label: a.label,
+          primary: !!a.primary,
+          executes: !!a.executes,
+        })),
+      })),
+      baseUrl,
+      token,
+    });
+  } catch {
+    /* 原生那边还没好——卡片还在界面里，不影响。 */
+  }
+}
+
+/** 要权限。alias 取值：camera / notifications / location。 */
+export async function requestPermission(
+  alias: "camera" | "notifications" | "location",
+): Promise<{ granted: boolean; skipped?: string }> {
+  if (!isNative()) return { granted: false };
+  try {
+    return await TCPermissions.request({ permission: alias });
+  } catch {
+    return { granted: false };
+  }
+}
+
+/** 查权限现状。 */
+export async function checkPermissions(): Promise<Record<string, string>> {
+  if (!isNative()) return {};
+  try {
+    return await TCPermissions.check();
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * 后台定位权限。
+ *
+ * Android 11 起系统不给弹窗，只能跳设置页让用户手动开，
+ * 所以这是一个**独立**的流程，不是 request 的一种。
+ */
+export async function requestBackgroundLocation(): Promise<void> {
+  if (!isNative()) return;
+  try {
+    await TCPermissions.requestBackgroundLocation();
+  } catch {
+    /* 用户拒绝或者系统不给开。 */
+  }
+}

@@ -22,7 +22,8 @@ import RelayCard from "@/components/RelayCard.vue";
 import ScissorAvatar from "@/components/ScissorAvatar.vue";
 import ToastHost from "@/components/ToastHost.vue";
 import TracePanel from "@/components/TracePanel.vue";
-import { EngineClient, nativeEngineConfig } from "@/engine/client";
+import { EngineClient } from "@/engine/client";
+import { engineConfig, notifyCards } from "@/engine/native";
 import {
   MOCK_CARDS,
   MOCK_CITED,
@@ -51,8 +52,14 @@ const FALLBACK_REPLIES = [
   "收到你的小情绪啦！我已经把它夹进今天的私密手账页里，等你想好怎么开口时，我们再一起挑几句温柔的话递过去。",
 ];
 
-const engineCfg = nativeEngineConfig();
-const client = engineCfg ? new EngineClient(engineCfg.baseUrl, engineCfg.token) : null;
+/**
+ * 设备域客户端。
+ *
+ * 引擎是 Chaquopy 拉起来的，起来要时间，地址也只能问原生要——
+ * 所以这里先空着，等拿到地址再 new 一个。
+ */
+const client = ref<EngineClient | null>(null);
+const engine = ref<{ baseUrl: string; token: string } | null>(null);
 
 const messages = ref<Msg[]>(
   MOCK_MESSAGES.map((m) => ({
@@ -149,8 +156,8 @@ async function send(text: string) {
     let traceId: string | undefined;
     let newCards: Card[] | undefined;
 
-    if (client) {
-      const reply = await client.chat(body, { mode: "chat" });
+    if (client.value) {
+      const reply = await client.value.chat(body, { mode: "chat" });
       replyText = reply.text ?? "";
       cite = reply.cited;
       traceId = reply.trace_id;
@@ -193,7 +200,7 @@ async function send(text: string) {
 
 async function onConfirm(card: Card, text: string) {
   try {
-    await client?.confirm(card.id, "confirm", { text });
+    await client.value?.confirm(card.id, "confirm", { text });
   } catch {
     /* 引擎没起来：卡片仍然可以确认，它们落在本机。 */
   }
@@ -203,7 +210,7 @@ async function onConfirm(card: Card, text: string) {
 
 async function onDecline(card: Card) {
   try {
-    await client?.confirm(card.id, "decline", {});
+    await client.value?.confirm(card.id, "decline", {});
   } catch {
     /* 同上。 */
   }
@@ -252,7 +259,7 @@ async function openTrace(m: Msg) {
   }
   trace.value = null;
   try {
-    trace.value = client ? await client.trace(m.traceId) : MOCK_TRACE;
+    trace.value = client.value ? await client.value.trace(m.traceId) : MOCK_TRACE;
   } catch {
     trace.value = MOCK_TRACE;
   }
@@ -301,10 +308,30 @@ function toggleCite(id: string) {
   citeOpen.value = { ...citeOpen.value, [id]: !citeOpen.value[id] };
 }
 
-onMounted(() => {
+onMounted(async () => {
+  document.addEventListener("visibilitychange", onVisibility);
   scrollToEnd();
+  const cfg = await engineConfig();
+  if (cfg) {
+    engine.value = cfg;
+    client.value = new EngineClient(cfg.baseUrl, cfg.token);
+  }
 });
+
+/**
+ * 应用退到后台时，把还挂着的卡片变成手机系统提示。
+ *
+ * 卡片生在对话里，但对话结束后应用可能已经退到后台——
+ * 没有系统提示，那张卡就只能等下次打开 App 才看得见，
+ * 而很多人不会再打开了。
+ */
+function onVisibility() {
+  if (document.visibilityState !== "hidden") return;
+  if (!cards.value.length || !engine.value) return;
+  void notifyCards(cards.value, engine.value.baseUrl, engine.value.token);
+}
 onUnmounted(() => {
+  document.removeEventListener("visibilitychange", onVisibility);
   if (toastTimer) window.clearTimeout(toastTimer);
   if (wobbleTimer) window.clearTimeout(wobbleTimer);
 });

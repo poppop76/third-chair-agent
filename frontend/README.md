@@ -38,6 +38,62 @@ npm run build        # 产出 dist/（纯静态）
 
 Node 要 20+（本机用 `E:\nvm\nvm\v24.21.0\node.exe`）。
 
+## 打包成 APK（Capacitor）
+
+```bash
+cd frontend
+npm run build                 # 产出 dist/
+npx cap sync android          # 把 dist/ 拷进原生工程
+cd android
+./gradlew assembleDebug       # 产物：android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+### 本机环境（不写进仓库的）
+
+| 东西 | 位置 | 为什么 |
+|---|---|---|
+| JDK 21 | `E:\JDK21\jdk-21.0.2` | Capacitor 7 要 Java 21；本机原来只有 JDK 17 |
+| Android SDK | `E:\Android\Sdk` | 写在 `android/local.properties`（已 gitignore） |
+| Gradle 发行版 | 8.14.3 | 腾讯云镜像；本机 JDK 不认 services.gradle.org 的证书 |
+| ASCII 目录联接 | `E:\tc-frontend` → 本目录 | **AGP 拒绝非 ASCII 路径** |
+
+构建时：
+
+```powershell
+$env:JAVA_HOME = "E:\JDK21\jdk-21.0.2"
+$env:ANDROID_HOME = "E:\Android\Sdk"
+cd E:\tc-frontend\android
+.\gradlew.bat assembleDebug
+```
+
+联接建一次就够（仓库路径变了再重建）：
+
+```powershell
+cmd /c 'mklink /J E:\tc-frontend "E:\PersonalProgram\第三把椅子\frontend"'
+```
+
+### 原生模块
+
+两个 Kotlin 模块在 `android/` 下，跟 App 一起编：
+
+- `thirdchair-notify` —— 手机系统提示（卡片落盘成通知，通知上直接回执）
+- `thirdchair-location` —— 定位核心（坐标归一、省电感知、权限、前台服务）
+
+三家的具体实现在 `thirdchair-location-providers`，**默认不参与编译**
+（它们的 SDK 是闭源 AAR，必须手动下载）。详见
+[`android/thirdchair-location-providers/README.md`](android/thirdchair-location-providers/README.md)。
+
+原生能力怎么暴露给 Vue：三个 Capacitor 插件
+（`android/app/src/main/java/com/thirdchair/plugins/`）：
+
+| 插件 | 干什么 |
+|---|---|
+| `TCEngine` | 设备域（Python 引擎）的地址与令牌。引擎由 Chaquopy 拉起，端口随机、令牌每次重生成，所以只能问原生要 |
+| `TCNotify` | 把待确认的卡片变成手机系统提示。**只在应用不在前台时发**——在前台时卡片就在界面上看得见，再发一条纯粹是噪音 |
+| `TCPermissions` | 权限弹窗：相机 / 通知 / 定位。后台定位在 Android 11+ 不给弹窗，只能跳设置页，所以是独立的一条流程 |
+
+前端封装在 [`src/engine/native.ts`](src/engine/native.ts)。
+
 ## 目录
 
 ```
@@ -46,7 +102,13 @@ frontend/
   vite.config.ts
   tailwind.config.js      # 原型的色板与字体族
   postcss.config.js
+  capacitor.config.ts     # appId / webDir / 权限别名
   tools/shot.mjs          # CDP 精确视口截图（见下）
+  android/                # Capacitor 的 Android 工程
+    app/                  # App 模块 + 三个 Capacitor 插件（Java）
+    thirdchair-notify/    # Kotlin：手机系统提示
+    thirdchair-location/  # Kotlin：定位核心
+    thirdchair-location-providers/  # Kotlin：三家的实现（默认不编译）
   src/
     main.ts
     App.vue               # 外壳：手机上全屏，桌面浏览器里居中
@@ -109,8 +171,10 @@ Android 自带 Noto Sans CJK SC，视觉几乎一样。
 
 ## 下一步
 
-1. 接 Capacitor：生成 Android 工程，把已有的 Kotlin 模块（定位前台服务、系统通知）
-   包成 Capacitor Plugin
-2. 接 Chaquopy：让设备域（Python 引擎）真跑起来，`/v1/chat` 通
-3. 迁其余 6 屏：产品介绍 / 登录注册 / 双人配对 / 足迹地图 / 记忆手账 / 我的
-4. 地图页接高德 / 百度 / 腾讯的 **Web JS API**（坐标本来就是 GCJ-02，和端侧采集对齐）
+1. 接 Chaquopy：让设备域（Python 引擎）真跑起来，`/v1/chat` 通
+   （`TCEngine` 插件已经在等引擎把地址和令牌写进 SharedPreferences）
+2. 迁其余 6 屏：产品介绍 / 登录注册 / 双人配对 / 足迹地图 / 记忆手账 / 我的
+3. 地图页接高德 / 百度 / 腾讯的 **Web JS API**（坐标本来就是 GCJ-02，和端侧采集对齐）
+4. 定位：用户把三家的 AAR 放进 `android/thirdchair-location-providers/libs/`，
+   打开 `settings.gradle` 里那行 `include`，采集就能用
+5. 上架前：换正式签名、`minifyEnabled`、限流与监控

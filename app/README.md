@@ -1,4 +1,14 @@
-# 第三把椅子 · Android App（React Native）
+# 第三把椅子 · Android App（React Native）—— **已废弃**
+
+> **这个工程不再维护了。** 前端已经改成 Vue 3 + Vite + Capacitor，
+> 见 [`../frontend/`](../frontend/README.md)。
+>
+> 原型是 HTML/CSS，而 RN 的渲染模型（Yoga）表达不了原型里那些东西——
+> 四角不等圆角、clip-path、radial-gradient、68 处 CSS 动画。
+> 换成 Web 技术栈后原型的 CSS 可以原样搬，保真度是天然的。
+>
+> 这个目录留着做**参考和退路**（RN 那套也能出 APK），
+> 等 Vue 这边 7 屏迁完、Capacitor 链路验证通过之后删掉。
 
 原生外壳 + 设备域（Chaquopy 里的 Python 引擎）。
 
