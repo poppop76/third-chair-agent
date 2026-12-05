@@ -1,0 +1,19 @@
+include ':app'
+include ':capacitor-cordova-android-plugins'
+project(':capacitor-cordova-android-plugins').projectDir = new File('./capacitor-cordova-android-plugins/')
+
+apply from: 'capacitor.settings.gradle'
+
+// Kotlin 原生模块。
+//
+// 源码就在这个工程目录下（thirdchair-notify / thirdchair-location），
+// 不跨目录 include——
+// AGP 拒绝非 ASCII 路径，跨目录 include 在中文路径仓库里必炸。
+include ':thirdchair-notify'
+include ':thirdchair-location'
+
+// 三家的定位实现。**默认不参与编译**——
+// 高德/百度/腾讯的定位 SDK 是闭源 AAR，必须手动下载放进
+// thirdchair-location-providers/libs/。详见那个模块的 README.md。
+//
+// include ':thirdchair-location-providers'

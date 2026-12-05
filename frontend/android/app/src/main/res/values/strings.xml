@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">第三把椅子</string>
+    <string name="title_activity_main">第三把椅子</string>
+    <string name="package_name">com.thirdchair</string>
+    <string name="custom_url_scheme">com.thirdchair</string>
+</resources>
