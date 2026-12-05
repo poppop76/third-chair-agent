@@ -1,0 +1,241 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+  App 自带的两套手写体。
+
+  原型走的是 Google Fonts CDN（Inter / Noto Sans SC / Caveat / Ma Shan Zheng），
+  打包进 APK 不能依赖 CDN，所以手写体改成随包分发：
+    - Caveat        拉丁字母手写（数字、英文、时间戳）
+    - Ma Shan Zheng 中文手写（正文里那些手写体）
+  正文（clean 字体）用系统字体：Android 自带 Noto Sans CJK，
+  打包一套 Noto Sans SC 要 10MB，不值。
+*/
+@font-face {
+  font-family: "Inter";
+  src: url("../assets/fonts/inter.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Caveat";
+  src: url("../assets/fonts/caveat.ttf") format("truetype");
+  font-display: swap;
+}
+@font-face {
+  font-family: "Ma Shan Zheng";
+  src: url("../assets/fonts/mashanzheng.ttf") format("truetype");
+  font-display: swap;
+}
+
+/* 数字用等宽字形，时间戳不会因为宽度变化而抖动 */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 桌面浏览器里模拟手机；真机（Capacitor）上就是全屏 */
+#app {
+  min-height: 100dvh;
+}
+@media (min-width: 460px) {
+  #app {
+    background: #d9c9a8;
+  }
+}
+
+/*
+  原型的自定义类，**原样搬过来**。
+
+  这些是「手绘纸片感」的来源：
+    - scissor-circle  剪刀剪出来的圆形头像（clip-path）
+    - washi-tape      和纸胶带
+    - torn-scrap-1/2  撕纸边（四角不等圆角 + 虚线毛边）
+    - torn-strip      撕纸条
+    - kraft-workbench 牛皮纸工作台（径向暗角 + 手写纸纹）
+
+  原型是 Tailwind Play CDN，这些类写在 <style> 里；
+  这里改成 Tailwind 的 @layer components，行为一样。
+*/
+
+@layer components {
+  /* 牛皮纸工作台：径向压痕 + 手写纸纹 SVG */
+  .kraft-workbench {
+    background-color: #d9c9a8;
+    background-image:
+      radial-gradient(ellipse at center, transparent 62%, rgba(58, 42, 24, 0.08) 100%),
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cg stroke='%233A2A18' stroke-width='0.6' stroke-opacity='0.06' stroke-linecap='round'%3E%3Cpath d='M10 14l8-2M46 20l6 4M86 12l9-3M24 52l7 3M70 48l10-2M102 62l-7 5M16 92l9 2M58 98l11-3M96 104l6 4'/%3E%3C/g%3E%3C/svg%3E");
+    background-size:
+      100% 100%,
+      120px 120px;
+  }
+
+  .paper-shadow-sm {
+    box-shadow: 2px 2px 3px rgba(58, 42, 24, 0.16);
+  }
+  .paper-shadow-md {
+    box-shadow: 3px 3px 4px rgba(58, 42, 24, 0.18);
+  }
+  .paper-shadow-curl {
+    box-shadow: 2px 4px 5px rgba(58, 42, 24, 0.22);
+  }
+
+  /* 剪纸圆 */
+  .scissor-circle {
+    clip-path: polygon(
+      50% 1%,
+      68% 4%,
+      84% 14%,
+      95% 30%,
+      99% 50%,
+      95% 70%,
+      84% 86%,
+      68% 96%,
+      50% 99%,
+      32% 96%,
+      16% 86%,
+      5% 70%,
+      1% 50%,
+      5% 30%,
+      16% 14%,
+      32% 4%
+    );
+  }
+
+  /* 和纸胶带 */
+  .washi-tape {
+    background: rgba(245, 239, 224, 0.72);
+    border-left: 1px dashed rgba(58, 42, 24, 0.15);
+    border-right: 1px dashed rgba(58, 42, 24, 0.15);
+    box-shadow: 0 1px 2px rgba(58, 42, 24, 0.1);
+  }
+
+  /* 撕纸边：四角不等圆角是手绘感的核心 */
+  .torn-scrap-1 {
+    border-radius: 3px 10px 4px 8px;
+    border: 1.5px dashed rgba(255, 255, 255, 0.65);
+  }
+  .torn-scrap-2 {
+    border-radius: 9px 3px 8px 4px;
+    border: 1.5px dashed rgba(255, 255, 255, 0.65);
+  }
+  .torn-strip {
+    border-radius: 6px 14px 4px 12px;
+    border-top: 1.5px dashed rgba(255, 255, 255, 0.55);
+    border-bottom: 1.5px dashed rgba(255, 255, 255, 0.55);
+    transition:
+      transform 130ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  .torn-strip:active {
+    transform: scale(0.95) translateY(2px);
+  }
+
+  .paper-btn-tag {
+    transition: transform 140ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  .paper-btn-tag:active {
+    transform: scale(0.9) rotate(-4deg);
+  }
+
+  .sticky-note {
+    box-shadow: 1px 3px 3px rgba(58, 42, 24, 0.18);
+  }
+
+  .sticker-wobble {
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform;
+  }
+
+  @keyframes paperFlip {
+    0%,
+    100% {
+      transform: rotateY(0deg);
+    }
+    45% {
+      transform: rotateY(180deg);
+    }
+  }
+  .flip-scrap-1 {
+    animation: paperFlip 1.6s ease-in-out 0s infinite;
+  }
+  .flip-scrap-2 {
+    animation: paperFlip 1.6s ease-in-out 0.35s infinite;
+  }
+  .flip-scrap-3 {
+    animation: paperFlip 1.6s ease-in-out 0.7s infinite;
+  }
+  .is-typing .flip-scrap-1 {
+    animation-duration: 0.7s;
+  }
+  .is-typing .flip-scrap-2 {
+    animation-duration: 0.7s;
+    animation-delay: 0.15s;
+  }
+  .is-typing .flip-scrap-3 {
+    animation-duration: 0.7s;
+    animation-delay: 0.3s;
+  }
+
+  .cutout-heart-btn {
+    transition:
+      transform 140ms cubic-bezier(0.34, 1.56, 0.64, 1),
+      box-shadow 140ms ease;
+  }
+  .cutout-heart-btn:active {
+    transform: scale(0.86) rotate(-8deg);
+  }
+
+  @keyframes paperDrop {
+    0% {
+      opacity: 0;
+      transform: translateY(-16px) rotate(-2deg);
+    }
+    70% {
+      opacity: 1;
+      transform: translateY(2px) rotate(0.8deg);
+    }
+    100% {
+      opacity: 1;
+      transform: translateY(0) rotate(var(--tw-rotate, 0deg));
+    }
+  }
+  @keyframes paperUnfold {
+    0% {
+      opacity: 0;
+      transform: scaleY(0.85) translateY(-4px);
+    }
+    100% {
+      opacity: 1;
+      transform: scaleY(1) translateY(0);
+    }
+  }
+  @keyframes flyAway {
+    0% {
+      opacity: 1;
+      transform: translate(0, 0) scale(1);
+    }
+    100% {
+      opacity: 0;
+      transform: translate(40px, -24px) rotate(8deg) scale(0.9);
+    }
+  }
+
+  .paper-drop {
+    animation: paperDrop 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .paper-unfold {
+    transform-origin: top center;
+    animation: paperUnfold 0.25s ease-out both;
+  }
+  .fly-away {
+    animation: flyAway 0.36s ease-in forwards;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+}

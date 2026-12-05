@@ -1,0 +1,8 @@
+# 构建产物
+dist/
+.vite/
+
+# 本机环境
+.env
+.env.local
+*.local

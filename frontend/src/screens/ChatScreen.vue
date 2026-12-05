@@ -1,0 +1,552 @@
+<script setup lang="ts">
+/**
+ * 对话页。
+ *
+ * ## 布局
+ *
+ * 照原型的 DOM 结构抄的（顶栏 / 消息流 / 输入区 / 底部导航），
+ * 视觉元素一个没改：剪纸圆头像、撕纸边、和纸胶带、纸片便签、歪斜角度。
+ *
+ * ## 和原型的功能差别
+ *
+ * 1. 原型的「帮你递一句」是一条固定演示；
+ *    这里接的是设备域返回的**真卡片**（`/v1/chat` 的 `cards`）。
+ *    卡片是两类（提醒（暗示型）/ 显示提醒），标题与说明由设备域决定。
+ * 2. 卡片里的文案**可以改**，改完点「温柔递出」才执行。
+ * 3. 每条 AI 回复下面加了三个操作：复制 / 重新生成 / 查看完整调用链。
+ */
+import { nextTick, onMounted, onUnmounted, ref } from "vue";
+
+import BottomNav, { type TabKey } from "@/components/BottomNav.vue";
+import RelayCard from "@/components/RelayCard.vue";
+import ScissorAvatar from "@/components/ScissorAvatar.vue";
+import ToastHost from "@/components/ToastHost.vue";
+import TracePanel from "@/components/TracePanel.vue";
+import { EngineClient, nativeEngineConfig } from "@/engine/client";
+import {
+  MOCK_CARDS,
+  MOCK_CITED,
+  MOCK_MESSAGES,
+  MOCK_QUICK_REPLIES,
+  MOCK_TRACE,
+} from "@/engine/mock";
+import type { Card, CitedRef, TraceReply } from "@/engine/types";
+
+type Msg = {
+  id: string;
+  side: "me" | "her";
+  text: string;
+  at: string;
+  /** 纸片的颜色。 */
+  tone: "coral" | "pink" | "cream";
+  /** 这一条引用了哪几段记忆。 */
+  cite?: CitedRef[];
+  /** 这一条的调用链 id（点「调用链」时用）。 */
+  traceId?: string;
+};
+
+/** 引擎没起来时的兜底回复（原型里也是这么演示的）。 */
+const FALLBACK_REPLIES = [
+  "这张纸条我替你用胶带稳稳贴好了。先深呼吸一下，原话不会给对方看到；需要的话，我可以帮你润色成更软一点的话。",
+  "收到你的小情绪啦！我已经把它夹进今天的私密手账页里，等你想好怎么开口时，我们再一起挑几句温柔的话递过去。",
+];
+
+const engineCfg = nativeEngineConfig();
+const client = engineCfg ? new EngineClient(engineCfg.baseUrl, engineCfg.token) : null;
+
+const messages = ref<Msg[]>(
+  MOCK_MESSAGES.map((m) => ({
+    id: m.id,
+    side: m.side,
+    text: m.text,
+    at: m.at,
+    tone: m.tone === "blue" ? "cream" : m.tone,
+    cite: m.cite ? MOCK_CITED.slice(0, m.cite) : undefined,
+    traceId: m.traceId,
+  })),
+);
+const cards = ref<Card[]>([...MOCK_CARDS]);
+const input = ref("");
+const busy = ref(false);
+const typing = ref(false);
+const tab = ref<TabKey>("chat");
+
+/** 每条消息的「引用记忆」是否展开。 */
+const citeOpen = ref<Record<string, boolean>>({});
+
+/** 调用链面板。 */
+const trace = ref<TraceReply | null>(null);
+const traceOpen = ref(false);
+
+const toast = ref({ message: "", visible: false });
+let toastTimer: number | undefined;
+
+const stream = ref<HTMLElement | null>(null);
+
+function say(message: string) {
+  toast.value = { message, visible: true };
+  if (toastTimer) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    toast.value = { ...toast.value, visible: false };
+  }, 1800);
+}
+
+function now(): string {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function scrollToEnd() {
+  nextTick(() => {
+    const el = stream.value;
+    if (el) el.scrollTop = el.scrollHeight;
+  });
+}
+
+/** 打字机：原型里 AI 回复是一个字一个字蹦出来的。 */
+function typeInto(id: string, full: string, done?: () => void) {
+  const step = 2;
+  const tick = 35;
+  let idx = 0;
+  const timer = window.setInterval(() => {
+    idx += step;
+    const m = messages.value.find((x) => x.id === id);
+    if (!m) {
+      window.clearInterval(timer);
+      return;
+    }
+    m.text = full.slice(0, idx);
+    scrollToEnd();
+    if (idx >= full.length) {
+      window.clearInterval(timer);
+      typing.value = false;
+      done?.();
+    }
+  }, tick);
+}
+
+async function send(text: string) {
+  const body = text.trim();
+  if (!body || busy.value) return;
+  input.value = "";
+
+  messages.value.push({
+    id: `m${Date.now()}`,
+    side: "me",
+    text: body,
+    at: now(),
+    tone: "coral",
+  });
+  scrollToEnd();
+
+  busy.value = true;
+  typing.value = true;
+
+  const aiId = `m${Date.now()}-a`;
+  try {
+    let replyText: string;
+    let cite: CitedRef[] | undefined;
+    let traceId: string | undefined;
+    let newCards: Card[] | undefined;
+
+    if (client) {
+      const reply = await client.chat(body, { mode: "chat" });
+      replyText = reply.text ?? "";
+      cite = reply.cited;
+      traceId = reply.trace_id;
+      newCards = reply.cards;
+    } else {
+      // 引擎没起来：走演示数据，界面照样能跑。
+      replyText = FALLBACK_REPLIES[messages.value.length % FALLBACK_REPLIES.length];
+      cite = MOCK_CITED;
+      traceId = MOCK_TRACE.trace_id;
+    }
+
+    messages.value.push({
+      id: aiId,
+      side: "her",
+      text: "",
+      at: now(),
+      tone: "pink",
+      cite,
+      traceId,
+    });
+    scrollToEnd();
+
+    typeInto(aiId, replyText, () => {
+      if (newCards?.length) cards.value = newCards;
+    });
+  } catch (err) {
+    typing.value = false;
+    messages.value.push({
+      id: aiId,
+      side: "her",
+      text: `（设备域没起来：${(err as Error).message}）`,
+      at: now(),
+      tone: "cream",
+    });
+    scrollToEnd();
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function onConfirm(card: Card, text: string) {
+  try {
+    await client?.confirm(card.id, "confirm", { text });
+  } catch {
+    /* 引擎没起来：卡片仍然可以确认，它们落在本机。 */
+  }
+  cards.value = cards.value.filter((c) => c.id !== card.id);
+  say("已温柔递出这句暗号 ✉️");
+}
+
+async function onDecline(card: Card) {
+  try {
+    await client?.confirm(card.id, "decline", {});
+  } catch {
+    /* 同上。 */
+  }
+  cards.value = cards.value.filter((c) => c.id !== card.id);
+  say("已先留在手账本，不急着发");
+}
+
+/** 复制。WebView 里 clipboard API 可能不可用，退回老办法。 */
+async function copyText(text: string) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+    say("已复制");
+  } catch {
+    say("复制失败，长按选中吧");
+  }
+}
+
+/** 重新生成：对同一个问题再问一次。 */
+async function regenerate(m: Msg) {
+  if (busy.value) return;
+  const idx = messages.value.findIndex((x) => x.id === m.id);
+  if (idx < 0) return;
+  const question = [...messages.value.slice(0, idx)].reverse().find((x) => x.side === "me");
+  if (!question) return;
+
+  messages.value.splice(idx, 1);
+  await send(question.text);
+}
+
+/** 打开完整调用链。 */
+async function openTrace(m: Msg) {
+  if (!m.traceId) {
+    say("这一条没有调用链记录");
+    return;
+  }
+  trace.value = null;
+  try {
+    trace.value = client ? await client.trace(m.traceId) : MOCK_TRACE;
+  } catch {
+    trace.value = MOCK_TRACE;
+  }
+  traceOpen.value = true;
+}
+
+/**
+ * 滚动时纸片跟着摆一下。
+ *
+ * 原型的做法：监听滚动，算出这轮滚了多少像素，
+ * 按这个量给每张贴纸转一个小角度，停下来 140ms 后复位。
+ */
+let lastY = 0;
+let wobbleTimer: number | undefined;
+
+function onScroll() {
+  const el = stream.value;
+  if (!el) return;
+  const dy = el.scrollTop - lastY;
+  lastY = el.scrollTop;
+  const deg = Math.max(-4.5, Math.min(4.5, dy * 0.22));
+  el.querySelectorAll<HTMLElement>(".sticker-wobble").forEach((node, i) => {
+    node.style.transform = `rotate(${deg * (i % 2 === 0 ? 1 : -1)}deg)`;
+  });
+  if (wobbleTimer) window.clearTimeout(wobbleTimer);
+  wobbleTimer = window.setTimeout(() => {
+    el.querySelectorAll<HTMLElement>(".sticker-wobble").forEach((node) => {
+      node.style.transform = "";
+    });
+  }, 140);
+}
+
+const TAB_LABEL: Record<TabKey, string> = {
+  chat: "对话",
+  map: "足迹地图",
+  memory: "记忆手账",
+  me: "我的权限与设置",
+};
+
+function onTab(k: TabKey) {
+  tab.value = k;
+  if (k !== "chat") say(`前往${TAB_LABEL[k]}`);
+}
+
+function toggleCite(id: string) {
+  citeOpen.value = { ...citeOpen.value, [id]: !citeOpen.value[id] };
+}
+
+onMounted(() => {
+  scrollToEnd();
+});
+onUnmounted(() => {
+  if (toastTimer) window.clearTimeout(toastTimer);
+  if (wobbleTimer) window.clearTimeout(wobbleTimer);
+});
+</script>
+
+<template>
+  <div
+    class="kraft-workbench relative flex min-h-[100dvh] w-full flex-col overflow-hidden"
+  >
+    <!-- 背景里那几片半透明的纸屑 -->
+    <div class="pointer-events-none absolute inset-0 z-0 overflow-hidden" aria-hidden="true">
+      <div class="absolute -left-4 top-20 h-5 w-24 -rotate-12 bg-cream-card/20" />
+      <div class="absolute -right-5 top-1/2 h-5 w-28 rotate-12 bg-cream-card/20" />
+      <div class="absolute bottom-36 left-6 h-4 w-20 rotate-6 bg-cream-card/20" />
+    </div>
+
+    <!-- 顶栏 -->
+    <header
+      class="relative z-20 flex shrink-0 items-center justify-between gap-2 px-4 pb-2 pt-5"
+    >
+      <div class="flex items-center gap-3">
+        <ScissorAvatar />
+
+        <div class="flex flex-col gap-1.5">
+          <div class="flex items-center gap-1" aria-label="第三把椅子">
+            <span
+              class="paper-shadow-sm -rotate-3 bg-cream-card px-1.5 py-0.5 text-[13px] font-medium leading-none text-ink-charcoal"
+              >第</span
+            >
+            <span
+              class="paper-shadow-sm rotate-3 -translate-y-0.5 bg-card-yellow px-1.5 py-0.5 text-[13px] font-medium leading-none text-ink-charcoal"
+              >三</span
+            >
+            <span
+              class="paper-shadow-sm -rotate-2 bg-card-pink px-1.5 py-0.5 text-[13px] font-medium leading-none text-ink-charcoal"
+              >把</span
+            >
+            <span
+              class="paper-shadow-sm rotate-2 -translate-y-0.5 bg-card-blue px-1.5 py-0.5 text-[13px] font-medium leading-none text-ink-charcoal"
+              >椅</span
+            >
+            <span
+              class="paper-shadow-sm -rotate-3 bg-cream-card px-1.5 py-0.5 text-[13px] font-medium leading-none text-ink-charcoal"
+              >子</span
+            >
+            <span
+              class="paper-shadow-sm ml-1 bg-cream-card/85 px-1.5 py-0.5 text-[9px] leading-none text-pencil-gray"
+              >私密态</span
+            >
+          </div>
+          <div class="flex items-center">
+            <span class="washi-tape -rotate-1 px-2 py-0.5 text-[10px] leading-none text-ink-charcoal">
+              在线 · 桌边守候
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        class="paper-btn-tag paper-shadow-sm rotate-1 bg-cream-card px-2.5 py-1 text-[11px] text-ink-charcoal"
+        @click="say('已点亮匿名隐私保护')"
+      >
+        私密锁
+      </button>
+    </header>
+
+    <!-- 消息流 -->
+    <main
+      ref="stream"
+      class="relative z-10 flex flex-1 flex-col gap-3.5 overflow-y-auto px-4 pb-3 pt-2 no-scrollbar"
+      @scroll.passive="onScroll"
+    >
+      <template v-for="m in messages" :key="m.id">
+        <!-- 我说的 -->
+        <div v-if="m.side === 'me'" class="sticker-wobble flex flex-col items-end gap-1.5">
+          <div
+            class="torn-strip paper-shadow-curl -rotate-1 max-w-[82%] bg-card-coral px-4 py-2.5"
+          >
+            <p class="font-hand text-[15px] leading-relaxed text-neutral-950">{{ m.text }}</p>
+          </div>
+          <div
+            class="sticky-note mr-2 flex h-6 w-6 rotate-6 items-center justify-center bg-card-yellow"
+          >
+            <span class="font-hand text-[9px] leading-none text-pencil-gray tabular-nums">{{ m.at }}</span>
+          </div>
+        </div>
+
+        <!-- 她说的 -->
+        <div v-else class="sticker-wobble flex flex-col items-start gap-2">
+          <article
+            class="torn-scrap-1 paper-shadow-md relative -rotate-1 max-w-[88%] bg-card-pink p-3.5"
+          >
+            <span
+              class="washi-tape absolute -top-1.5 left-4 h-2.5 w-5 -rotate-12"
+              aria-hidden="true"
+            />
+            <p class="text-[14px] font-light leading-relaxed text-ink-charcoal">{{ m.text }}</p>
+          </article>
+
+          <div class="flex items-center gap-2.5 pl-1">
+            <div
+              class="sticky-note -rotate-6 flex h-6 w-6 items-center justify-center bg-card-yellow"
+            >
+              <span class="font-hand text-[9px] leading-none text-pencil-gray tabular-nums">{{ m.at }}</span>
+            </div>
+            <button
+              v-if="m.cite?.length"
+              type="button"
+              class="paper-btn-tag paper-shadow-sm rotate-1 bg-cream-card px-2.5 py-1 text-[11px] text-ink-charcoal"
+              @click="toggleCite(m.id)"
+            >
+              引用 {{ m.cite.length }} 段记忆 ·
+              {{ citeOpen[m.id] ? "收起" : "展开" }}
+            </button>
+          </div>
+
+          <!-- 引用的记忆：只有你可见 -->
+          <div
+            v-if="m.cite?.length && citeOpen[m.id]"
+            class="torn-scrap-1 paper-shadow-sm flex max-w-[88%] flex-col gap-1 bg-cream-card p-3 text-[13px] text-ink-charcoal"
+          >
+            <span class="text-[10px] text-pencil-gray">仅你可见 · {{ m.at }}</span>
+            <p v-for="(c, i) in m.cite" :key="i">原文：「{{ c.text }}」</p>
+          </div>
+
+          <!-- 三个操作 -->
+          <div class="flex items-center gap-1.5 pl-1">
+            <button
+              type="button"
+              class="paper-btn-tag paper-shadow-sm -rotate-1 bg-cream-card px-2 py-0.5 text-[10px] text-ink-charcoal"
+              @click="copyText(m.text)"
+            >
+              复制
+            </button>
+            <button
+              type="button"
+              class="paper-btn-tag paper-shadow-sm rotate-1 bg-cream-card px-2 py-0.5 text-[10px] text-ink-charcoal"
+              @click="regenerate(m)"
+            >
+              重新生成
+            </button>
+            <button
+              type="button"
+              class="paper-btn-tag paper-shadow-sm -rotate-1 bg-cream-card px-2 py-0.5 text-[10px] text-ink-charcoal"
+              @click="openTrace(m)"
+            >
+              调用链
+            </button>
+          </div>
+        </div>
+      </template>
+
+      <!-- 卡片：AI 起草的那一句 -->
+      <div
+        v-for="c in cards"
+        :key="c.id"
+        class="sticker-wobble flex flex-col items-start gap-2"
+      >
+        <RelayCard :card="c" :busy="busy" @confirm="onConfirm" @decline="onDecline" />
+      </div>
+    </main>
+
+    <!-- 输入区 -->
+    <section class="relative z-20 flex shrink-0 flex-col gap-2 px-3.5 pb-2 pt-1.5">
+      <div class="flex items-center justify-between px-1">
+        <div class="flex items-center gap-2" :class="{ 'is-typing': typing }">
+          <div class="flex items-center gap-1" aria-hidden="true">
+            <span class="flip-scrap-1 paper-shadow-sm inline-block h-2.5 w-2 bg-card-pink" />
+            <span class="flip-scrap-2 paper-shadow-sm inline-block h-2.5 w-2 bg-card-blue" />
+            <span class="flip-scrap-3 paper-shadow-sm inline-block h-2.5 w-2 bg-card-yellow" />
+          </div>
+          <span class="text-[11px] leading-none text-ink-charcoal">
+            {{ typing ? "正在裁剪润色纸片…" : "桌边安静倾听中…" }}
+          </span>
+        </div>
+
+        <div class="flex items-center gap-1.5">
+          <button
+            v-for="q in MOCK_QUICK_REPLIES"
+            :key="q"
+            type="button"
+            class="paper-btn-tag paper-shadow-sm px-2 py-0.5 text-[10px] text-ink-charcoal"
+            :class="[
+              q === MOCK_QUICK_REPLIES[0] ? 'bg-card-pink -rotate-1' : 'bg-card-blue rotate-1',
+            ]"
+            @click="send(q)"
+          >
+            {{ q }}
+          </button>
+        </div>
+      </div>
+
+      <form
+        class="torn-strip paper-shadow-md flex min-h-11 items-center gap-2 bg-cream-card px-3 py-1"
+        @submit.prevent="send(input)"
+      >
+        <button
+          type="button"
+          class="paper-btn-tag paper-shadow-sm flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-card-yellow text-ink-charcoal"
+          aria-label="表情"
+          @click="say('剪纸小表情')"
+        >
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <circle cx="9" cy="10" r="1.4" />
+            <circle cx="15" cy="10" r="1.4" />
+            <path
+              d="M8.5 14.5c1 1.4 2.2 2 3.5 2s2.5-.6 3.5-2"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+            />
+          </svg>
+        </button>
+
+        <input
+          v-model="input"
+          type="text"
+          placeholder="写点什么…"
+          aria-label="输入要说的话"
+          class="min-w-0 flex-1 border-0 bg-transparent p-0 font-hand text-[15px] text-ink-charcoal placeholder:text-pencil-gray focus:outline-none focus:ring-0"
+        />
+
+        <button
+          type="submit"
+          aria-label="贴上纸条"
+          class="cutout-heart-btn paper-shadow-sm flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 border-cream-card bg-card-coral text-neutral-950"
+        >
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path
+              d="M12 20.3l-1.45-1.32C5.4 14.36 2 11.28 2 7.5 2 4.42 4.42 2 7.5 2c1.74 0 3.41.81 4.5 2.09C13.09 2.81 14.76 2 16.5 2 19.58 2 22 4.42 22 7.5c0 3.78-3.4 6.86-8.55 11.54L12 20.3z"
+            />
+          </svg>
+        </button>
+      </form>
+    </section>
+
+    <BottomNav :active="tab" @change="onTab" />
+
+    <ToastHost :message="toast.message" :visible="toast.visible" />
+    <TracePanel :trace="trace" :open="traceOpen" @close="traceOpen = false" />
+  </div>
+</template>
+
