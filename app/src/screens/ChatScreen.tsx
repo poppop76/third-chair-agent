@@ -86,13 +86,13 @@ export default function ChatScreen({ paired }: { paired: boolean }) {
         ]);
         if (reply.cards?.length) setCards(reply.cards);
       } catch {
-        // \u5f15\u64ce\u6ca1\u8d77\u6765\u65f6\u5c31\u56de\u539f\u8bdd\u2014\u2014\u539f\u8bdd\u4e0d\u4f1a\u56e0\u4e3a\u8f93\u9001\u5931\u8d25\u800c\u4e22\u4e86\u3002
+        // 引擎没起来时就回原话——原话不会因为输送失败而丢了。
         setMsgs((v) => [
           ...v,
           {
             id: `m${Date.now()}-a`,
             side: "her",
-            text: "\uff08\u8bbe\u5907\u57df\u6ca1\u8d77\u6765\uff0c\u8fd9\u53e5\u662f\u6f14\u793a\u5185\u5bb9\uff09",
+            text: "（设备域没起来，这句是演示内容）",
             at: new Date().toTimeString().slice(0, 5),
             tone: "cream",
           },
@@ -111,7 +111,7 @@ export default function ChatScreen({ paired }: { paired: boolean }) {
       try {
         await client?.confirm(card.id, action, { text });
       } catch {
-        /* \u5f15\u64ce\u6ca1\u8d77\u6765\uff1a\u5361\u7247\u4ecd\u7136\u53ef\u4ee5\u786e\u8ba4\uff0c\u5b83\u4eec\u843d\u5728\u672c\u673a\u3002 */
+        /* 引擎没起来：卡片仍然可以确认，它们落在本机。 */
       }
       setCards((v) => v.filter((c) => c.id !== card.id));
     },
@@ -123,19 +123,19 @@ export default function ChatScreen({ paired }: { paired: boolean }) {
       style={styles.root}
       behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
-      {/* \u9876\u90e8\uff1a\u79c1\u5bc6\u6001\u4e0e\u4fdd\u62a4\u6001 */}
+      {/* 顶部：私密态与保护态 */}
       <View style={styles.header}>
         <Sticker tone="pink" rotate={-3}>
-          \u79c1\u5bc6\u6001
+          私密态
         </Sticker>
         <View style={styles.headerMid}>
-          <Text style={styles.headerTitle}>\u7b2c\u4e09\u628a\u6905\u5b50</Text>
+          <Text style={styles.headerTitle}>第三把椅子</Text>
           <Text style={styles.headerSub}>
-            {paired ? "\u5728\u7ebf \u00b7 \u684c\u8fb9\u5b88\u5019" : "\u8fd8\u6ca1\u914d\u5bf9\uff0c\u5148\u8f6c\u5730\u56fe"}
+            {paired ? "在线 · 桌边守候" : "还没配对，先转地图"}
           </Text>
         </View>
         <Sticker tone="blue" rotate={2}>
-          \u79c1\u5bc6\u9501
+          私密锁
         </Sticker>
       </View>
 
@@ -149,11 +149,11 @@ export default function ChatScreen({ paired }: { paired: boolean }) {
         renderItem={({ item }) => <Bubble msg={item} />}
         ListHeaderComponent={
           <View style={styles.citeBlock}>
-            <Text style={styles.citeTitle}>\u5f15\u7528 2 \u6bb5\u8bb0\u5fc6 \u00b7 \u5c55\u5f00</Text>
+            <Text style={styles.citeTitle}>引用 2 段记忆 · 展开</Text>
             <Paper tone="cream" torn elevation="sm" style={styles.citeCard}>
-              <Text style={styles.citeLabel}>\u4ec5\u4f60\u53ef\u89c1 \u00b7 11-18</Text>
+              <Text style={styles.citeLabel}>仅你可见 · 11-18</Text>
               <Text style={styles.citeText}>
-                \u539f\u6587\uff1a\u300c\u6bcf\u6b21\u52a0\u73ed\u665a\u5f52\u5982\u679c\u6536\u5230\u4e00\u53e5\u300e\u5230\u5bb6\u544a\u8bc9\u6211\u300d\uff0c\u5fc3\u91cc\u4f1a\u592f\u5b9e\u5f88\u591a\u3002\u300d
+                原文：「每次加班晚归如果收到一句『到家告诉我」，心里会夯实很多。」
               </Text>
             </Paper>
           </View>
@@ -165,14 +165,14 @@ export default function ChatScreen({ paired }: { paired: boolean }) {
             ))}
             {busy ? (
               <View style={styles.typing}>
-                <TypingScrap text="\u684c\u8fb9\u5b89\u9759\u503e\u542c\u4e2d\u2026" />
+                <TypingScrap text="桌边安静倾听中…" />
               </View>
             ) : null}
           </View>
         }
       />
 
-      {/* \u5feb\u6377\u56de\u590d */}
+      {/* 快捷回复 */}
       <View style={styles.quickRow}>
         {MOCK_QUICK_REPLIES.map((q) => (
           <Pressable key={q} onPress={() => send(q)}>
@@ -183,21 +183,21 @@ export default function ChatScreen({ paired }: { paired: boolean }) {
         ))}
       </View>
 
-      {/* \u8f93\u5165 */}
+      {/* 输入 */}
       <View style={styles.inputRow}>
         <View style={[styles.inputBox, shadow.sm]}>
           <TextInput
             style={styles.input}
             value={input}
             onChangeText={setInput}
-            placeholder="\u5199\u70b9\u4ec0\u4e48\u2026"
+            placeholder="写点什么…"
             placeholderTextColor="#B3A88F"
             multiline
           />
         </View>
         <Pressable onPress={() => send(input)}>
           <View style={[styles.send, shadow.sm]}>
-            <Text style={styles.sendText}>\u9012</Text>
+            <Text style={styles.sendText}>递</Text>
           </View>
         </Pressable>
       </View>
@@ -205,7 +205,7 @@ export default function ChatScreen({ paired }: { paired: boolean }) {
   );
 }
 
-/** \u4e00\u53e5\u8bdd\uff08\u7eb8\u7247\uff09\u3002 */
+/** 一句话（纸片）。 */
 function Bubble({ msg }: { msg: Msg }) {
   const mine = msg.side === "me";
   return (
@@ -225,7 +225,7 @@ function Bubble({ msg }: { msg: Msg }) {
 }
 
 /**
- * \u63d0\u9192\u5361\u2014\u2014AI \u8d77\u8349\u7684\u90a3\u4e00\u53e5\uff0c\u4f60\u6539\u3001\u4f60\u70b9\u300c\u6e29\u67d4\u9012\u51fa\u300d\u300d
+ * 提醒卡——AI 起草的那一句，你改、你点「温柔递出」」
  */
 function RelayCard({
   card,
@@ -262,7 +262,7 @@ function RelayCard({
     >
       <Paper tone="yellow" torn elevation="md" style={styles.relayCard}>
         <Tape style={styles.relayTape} />
-        <Text style={styles.relayTag}>AI \u8d77\u8349\u7684\u90a3\u4e00\u53e5</Text>
+        <Text style={styles.relayTag}>AI 起草的那一句</Text>
         <Text style={styles.relayTitle}>{card.title}</Text>
         <TextInput
           style={styles.relayInput}
@@ -273,12 +273,12 @@ function RelayCard({
         {card.note ? <Text style={styles.relayNote}>{card.note}</Text> : null}
         <View style={styles.relayBtns}>
           <PaperButton
-            label="\u5148\u7559\u7740"
+            label="先留着"
             tone="cream"
             onPress={() => onAction(card, "decline")}
           />
           <PaperButton
-            label="\u6e29\u67d4\u9012\u51fa"
+            label="温柔递出"
             primary
             onPress={() => onAction(card, "confirm")}
           />
