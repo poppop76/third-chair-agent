@@ -1,0 +1,18 @@
+pluginManagement {
+    // 国内镜像：默认拉 google()/mavenCentral() 在国内很慢。
+    repositories {
+        // 镜像：本机连 Maven Central（Cloudflare）会卡在下载上（CLOSE_WAIT），
+        // 而华为云这一家不是 Cloudflare，稳。
+        // 官方源作为兜底，不拿到就会又去官方。
+        maven { url 'https://repo.huaweicloud.com/repository/maven/' }
+        gradlePluginPortal()
+        google()
+        mavenCentral()
+    }
+    includeBuild("../node_modules/@react-native/gradle-plugin")
+}
+plugins { id("com.facebook.react.settings") }
+extensions.configure(com.facebook.react.ReactSettingsExtension){ ex -> ex.autolinkLibrariesFromCommand() }
+rootProject.name = 'ThirdChair'
+include ':app'
+includeBuild('../node_modules/@react-native/gradle-plugin')

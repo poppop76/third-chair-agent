@@ -1,0 +1,39 @@
+buildscript {
+    ext {
+        buildToolsVersion = "36.0.0"
+        minSdkVersion = 24
+        compileSdkVersion = 36
+        targetSdkVersion = 36
+        ndkVersion = "27.1.12297006"
+        kotlinVersion = "2.1.20"
+    }
+    repositories {
+        maven { url 'https://repo.huaweicloud.com/repository/maven/' }
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath("com.android.tools.build:gradle")
+        classpath("com.facebook.react:react-native-gradle-plugin")
+        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin")
+    }
+}
+
+apply plugin: "com.facebook.react.rootproject"
+
+// 预下载的大构件位置（机器相关，路径在 local.properties）。
+//
+// 重要：不要自己往 allprojects.repositories 里塞仓库——
+//     RN 插件会把它们 **clear() 掉**（DependencyUtils.configureRepositories）。
+//     它自己提供了一个口子：react.internal.mavenLocalRepo——
+//     设了之后，它还会把 com.facebook.react 从 Maven Central 里排除。
+def tcLocalMaven = null
+def tcLocalProps = new File(rootDir, "local.properties")
+if (tcLocalProps.exists()) {
+    def tcProps = new Properties()
+    tcLocalProps.withInputStream { tcProps.load(it) }
+    tcLocalMaven = tcProps.getProperty("tcLocalMaven")
+}
+if (tcLocalMaven) {
+    rootProject.ext.set("react.internal.mavenLocalRepo", tcLocalMaven)
+}

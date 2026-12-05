@@ -115,3 +115,10 @@ account-service/*.tsbuildinfo
 # 任何位置的 node_modules / dist
 node_modules/
 dist/
+
+# 临时脚本（工作中用，不进版本库）
+.tmp_*.py
+.tmp_tests/
+
+# 原型的解包结果（原型本体在用户的桌面上，不进仓库）
+docs/prototype/
