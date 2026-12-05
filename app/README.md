@@ -61,6 +61,14 @@ APK 在 `app\android\app\build\outputs\apk\debug\app-debug.apk`。
 
 ---
 
+## 字体为什么要放两份
+
+RN 的字体是**直接从 `android/app/src/main/assets/fonts/` 读**的，
+字体名 = 文件名去掉扩展名（`caveat.ttf` -> `caveat`）。
+
+`react-native.config.js` 里的 `assets` 配置在新版 RN 已经不负责字体链接了，
+所以字体需要**手动放进 assets/fonts**（两份相同的文件）。
+
 ## 目录
 
 ```
@@ -74,7 +82,8 @@ app/
       client.ts           HTTP 客户端
       mock.ts             演示数据（引擎没起来时用）
     screens/              7 个界面
-  src/assets/fonts/       Caveat + Ma Shan Zheng
+  src/assets/fonts/       Caveat + Ma Shan Zheng（原始位）
+  android/app/src/main/assets/fonts/   同两个字体（**这里才会进包**）
   android/                Gradle 工程
 ```
 
