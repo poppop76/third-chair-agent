@@ -32,7 +32,10 @@ local.properties
 *.hprof
 .cxx/
 *.keystore
-!debug.keystore
+# 原来这里有 `!debug.keystore`（React Native 模板自带的例外，把 debug 签名文件
+# 故意加回版本库）。仓库根的 .gitignore 明确挡了 `*.keystore`——
+# 私钥材料一律不进版本库，冲突时以根规则为准。
+# 构建时 Gradle 会自己生成 debug.keystore，不影响。
 .kotlin/
 
 # node.js
