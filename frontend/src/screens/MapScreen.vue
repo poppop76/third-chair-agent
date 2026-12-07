@@ -8,13 +8,16 @@
  * 没 key / 没网 / key 失效时，退回原型的纸片拼贴示意——
  * **不能白屏**。
  *
- * ## 点位：现在还是演示坐标
+ * ## 点位：现在还没有
  *
  * 设备的观察数据只给**聚合值**（哪天出去多远、待了多久），
  * **不给坐标**——原始坐标不上云是产品的隐私承诺。
  *
- * 所以真地图上的点位暂时是演示坐标。要显示真实位置点，
- * 得让设备域开一个**只在本机**的端点（原始坐标本来就在本机 48 小时缓冲里）。
+ * 所以这里**不摆演示点位**。摆了就等于在正式界面里
+ * 显示用户没去过的地方。
+ *
+ * 真点位要等三件事接上：原生采集 -> 设备域算停留 -> 界面钉出来。
+ * 在那之前，这页就一张空地图 + 一句「还没有足迹」。
  */
 import { computed, onMounted, onUnmounted, ref } from "vue";
 
@@ -22,7 +25,11 @@ import BottomNav from "@/components/BottomNav.vue";
 import ToastHost from "@/components/ToastHost.vue";
 import { loadAmap, type AMapInstance } from "@/engine/amap";
 import { EngineClient } from "@/engine/client";
-import { engineConfig } from "@/engine/native";
+import {
+  checkPermissions,
+  engineConfig,
+  requestPermission,
+} from "@/engine/native";
 
 const emit = defineEmits<{
   (e: "change", tab: "chat" | "map" | "memory" | "me"): void;
@@ -45,65 +52,27 @@ type Pin = {
   tone: "yellow" | "pink" | "blue" | "coral";
 };
 
-const DEMO_PINS: Pin[] = [
-  {
-    key: "p1",
-    title: "云南菜小馆",
-    tag: "19:20 · 约会起点",
-    note: "上次你说加班太累，想这周六一起去喝热乎乎的菌汤。",
-    kind: "约会心愿",
-    lng: 116.397428,
-    lat: 39.90923,
-    x: 4,
-    y: 8,
-    tone: "yellow",
-  },
-  {
-    key: "p2",
-    title: "银杏路木长椅",
-    tag: "20:05 · 散步终点",
-    note: "吵架后各自冷静二十分钟，最后在这里买了两杯热可可和好。",
-    kind: "约会心愿",
-    lng: 116.403,
-    lat: 39.9165,
-    x: 80,
-    y: 9,
-    tone: "pink",
-  },
-  {
-    key: "p3",
-    title: "十点半地铁口",
-    tag: "22:38 · 情绪记录",
-    note: "加班晚归看到你睡了有点小委屈，但没有发脾气，先写进了第三把椅子。",
-    kind: "情绪打卡",
-    lng: 116.392,
-    lat: 39.9042,
-    x: 24,
-    y: 34,
-    tone: "blue",
-  },
-  {
-    key: "p4",
-    title: "江边落日双人座",
-    tag: "约会模式 · 推荐路线",
-    note: "约会模式已解锁：晚风吹过江面时，最适合并肩坐着喝一杯热拿铁。",
-    kind: "约会心愿",
-    lng: 116.4135,
-    lat: 39.9155,
-    x: 62,
-    y: 72,
-    tone: "coral",
-  },
-];
 
 const FILTERS = ["全部", "约会心愿", "情绪打卡"];
 
-const pins = ref<Pin[]>(DEMO_PINS);
+const pins = ref<Pin[]>([]);
 const filter = ref("全部");
 const dateMode = ref(false);
-const selected = ref<Pin | null>(DEMO_PINS[0]!);
+const selected = ref<Pin | null>(null);
 const demo = ref(true);
-const routeSummary = ref("全程 3.2km · 28min");
+const routeSummary = ref("还没有记录");
+
+/**
+ * 定位权限的现状。
+ *
+ * - unknown  还没查
+ * - granted  有
+ * - denied   用户拒绝过
+ * - prompt   可以弹窗申请
+ */
+const locPerm = ref<"unknown" | "granted" | "denied" | "prompt">("unknown");
+/** 观察层有数据没有。 */
+const hasDays = ref(false);
 
 // ---- 真地图 ----
 const mapEl = ref<HTMLElement | null>(null);
@@ -193,8 +162,41 @@ async function initMap() {
   }
 }
 
+/**
+ * 查定位权限。
+ *
+ * **只查，不弹。** 一进 App 就弹系统对话框是骚扰——
+ * 用户还不知道这 App 要定位干嘛。
+ * 弹窗的时机是「他点了要这个功能」。
+ */
+async function refreshPermission() {
+  const st = await checkPermissions();
+  const v = st["location"];
+  if (v === "granted") locPerm.value = "granted";
+  else if (v === "denied") locPerm.value = "denied";
+  else locPerm.value = "prompt";
+}
+
+/**
+ * 申请定位权限 —— **系统的那个弹窗**。
+ *
+ * 什么时候弹：用户在这页上点了「要记录足迹」，
+ * 说明他已经知道为什么要定位了。这时候弹系统对话框才不突兀。
+ */
+async function askLocation() {
+  const r = await requestPermission("location");
+  if (r.granted) {
+    locPerm.value = "granted";
+    say("定位开了，采集器会自己在后台记");
+  } else {
+    locPerm.value = "denied";
+    say("没拿到定位权限，足迹就记不了");
+  }
+}
+
 onMounted(async () => {
   void initMap();
+  void refreshPermission();
 
   const cfg = await engineConfig();
   if (!cfg) return;
@@ -204,6 +206,7 @@ onMounted(async () => {
       mine?: { days?: { date: string; driving_km?: number; outings?: number }[] };
     };
     const days = obs.mine?.days ?? [];
+    hasDays.value = days.length > 0;
     if (days.length) {
       const today = days[days.length - 1]!;
       const km = today.driving_km ?? 0;
@@ -211,7 +214,7 @@ onMounted(async () => {
       demo.value = false;
     }
   } catch {
-    /* 观察数据取不到，保留演示数据。 */
+    /* 观察数据取不到——下面会显示「还没有记录」。 */
   }
 });
 
@@ -289,6 +292,48 @@ onUnmounted(() => {
         <span class="washi-tape px-2 py-0.5 text-[10px] text-ink-charcoal">{{ routeSummary }}</span>
       </div>
 
+      <!--
+        权限卡片。
+
+        **不主动弹系统对话框**——一进 App 就弹是骚扰。
+        这里只说清楚「为什么需要」和「现在什么状态」，
+        用户点了按钮，系统那个弹窗才出来。
+      -->
+      <section
+        v-if="locPerm !== 'granted'"
+        class="sticker-wobble torn-scrap-2 paper-shadow-md flex flex-col gap-2.5 bg-card-yellow p-3.5"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[13px] font-medium text-ink-charcoal">要记足迹，先得知道你在哪</span>
+          <span class="paper-shadow-sm bg-cream-card px-2 py-0.5 text-[10px] text-ink-charcoal">
+            {{ locPerm === "denied" ? "已拒绝" : "未开启" }}
+          </span>
+        </div>
+        <p class="font-hand text-[12px] leading-snug text-ink-charcoal">
+          {{
+            locPerm === "denied"
+              ? "定位被拒绝了，足迹就记不了。到系统设置里可以再打开。"
+              : "开了定位，App 才认得出「你们在同一个地方待了多久」。原始坐标只留在这台设备上。"
+          }}
+        </p>
+        <button
+          v-if="locPerm === 'prompt'"
+          type="button"
+          class="torn-strip paper-shadow-sm self-start bg-card-coral px-4 py-1.5 text-[12px] font-medium text-neutral-950"
+          @click="askLocation"
+        >
+          打开定位权限
+        </button>
+        <button
+          v-else
+          type="button"
+          class="torn-strip paper-shadow-sm self-start bg-cream-card px-4 py-1.5 text-[12px] font-medium text-ink-charcoal"
+          @click="say('到系统设置 → 应用 → 权限 → 定位里打开')"
+        >
+          去系统设置里开
+        </button>
+      </section>
+
       <!-- 装进剪纸相框里的地图 -->
       <section
         class="sticker-wobble torn-scrap-1 paper-shadow-md relative bg-cream-card p-2.5"
@@ -344,12 +389,8 @@ onUnmounted(() => {
           </svg>
 
           <span
-            class="paper-shadow-sm pointer-events-none absolute left-12 top-28 -rotate-3 bg-cream-card/95 px-1.5 py-0.5 font-hand text-[9px] text-ink-charcoal"
-            >19:20 · 1.4km</span
-          >
-          <span
-            class="paper-shadow-sm pointer-events-none absolute right-14 top-24 rotate-3 bg-cream-card/95 px-1.5 py-0.5 font-hand text-[9px] text-ink-charcoal"
-            >20:05 · 1.8km</span
+            class="paper-shadow-sm pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 bg-cream-card/95 px-2 py-1 font-hand text-[11px] text-ink-charcoal"
+            >底图还没加载出来</span
           >
         </div>
 
@@ -383,7 +424,7 @@ onUnmounted(() => {
           />
         </button>
 
-        <!-- 实体图钉控制钮 -->
+      <!-- 实体图钉控制钮 -->
         <div class="absolute bottom-5 right-1.5 z-20 flex flex-col gap-1.5">
           <button
             type="button"
@@ -410,6 +451,31 @@ onUnmounted(() => {
             ◎
           </button>
         </div>
+      </section>
+
+      <!--
+        没有足迹的时候说清楚为什么。
+
+        **不要拿编的地点顶上**——那是用户没去过的地方。
+
+        放在地图框**外面**：放里面会盖住高德的版权署名。
+      -->
+      <section
+        v-if="!pins.length"
+        class="sticker-wobble torn-scrap-1 paper-shadow-sm flex flex-col gap-1.5 bg-cream-card p-3.5"
+      >
+        <span class="text-[13px] font-medium text-ink-charcoal">
+          {{ hasDays ? "这一天还没留下可钉的点" : "还没有足迹" }}
+        </span>
+        <span class="font-hand text-[12px] leading-snug text-pencil-gray">
+          {{
+            hasDays
+              ? "停留点和路线还在算，算好了就钉上来"
+              : locPerm === "granted"
+                ? "定位开着，等采集器记下第一段停留"
+                : "先在上面把定位权限打开"
+          }}
+        </span>
       </section>
 
       <!-- 约会模式专属横幅 -->
@@ -464,7 +530,7 @@ onUnmounted(() => {
       </section>
 
       <p v-if="demo" class="px-1 text-[10px] text-pencil-gray">
-        点位还是演示坐标——设备只给聚合值，原始坐标不上云。
+        点位只在本机算——设备域给的是聚合值，原始坐标不上云。
       </p>
     </main>
 
