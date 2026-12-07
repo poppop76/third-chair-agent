@@ -341,14 +341,16 @@ onUnmounted(() => {
     </div>
 
     <!-- 固定顶部剪纸导航 -->
-    <header class="relative z-20 flex shrink-0 items-center justify-between gap-2 px-4 pb-3 pt-7">
-      <button
-        type="button"
-        class="paper-btn-tag paper-shadow-sm -rotate-1 bg-cream-card px-3 py-1 text-[13px] text-ink-charcoal"
-        @click="emit('back')"
-      >
-        ← 返回
-      </button>
+    <!--
+      顶栏没有返回按钮。
+
+      下面已经有「暂不匹配，先自己待着」了，顶栏再摆一个「← 返回」是重复的；
+      而且它指向的「上一屏」在三种来路下分别是介绍页 / 登录页 / 主界面——
+      三种含义，一个按钮说不清。
+
+      要往回走，用**系统侧滑返回**就行（那边按层级走）。
+    -->
+    <header class="relative z-20 flex shrink-0 items-center justify-end gap-2 px-4 pb-3 pt-7">
       <span class="washi-tape rotate-1 px-2.5 py-1 text-[11px] leading-none text-ink-charcoal">
         {{ paired ? "已入座" : "等待连接" }}
       </span>

@@ -51,6 +51,9 @@ public class TCBackPlugin extends Plugin {
         if (!instance.hasListeners("back")) {
             return false;
         }
+        // 留一句日志：返回键这条链路跨了原生和网页两条边界，
+        // 出问题时两边都说不清「到底谁没接住」。
+        android.util.Log.i("TCBack", "返回键转给网页");
         instance.notifyListeners("back", new JSObject());
         return true;
     }

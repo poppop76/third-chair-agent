@@ -74,6 +74,9 @@ const rootClass = computed(() => [fontClass(prefs.value.font), sizeClass(prefs.v
 /** 「已经看过哪一版的介绍页」。 */
 const INTRO_SEEN_KEY = "tc_intro_seen";
 
+/** 开发通道（?flow= / ?screen=）指定过要去哪。 */
+const devOverride = ref(false);
+
 function introSeen(): boolean {
   try {
     return window.localStorage.getItem(INTRO_SEEN_KEY) === APP_VERSION;
@@ -143,6 +146,12 @@ async function afterLogin() {
  * 没登录 -> 介绍页（只在该展示的时候）-> 登录页。
  */
 async function decideStart() {
+  // 开发通道指定过要去哪就别自作主张。
+  // （不然 ?flow=login 会被这里改回去，调试的时候很迷惑。）
+  //
+  // 注意是 **.value** —— ref 对象本身永远为真，
+  // 写成 `if (devOverride)` 的话这里恒成立，App 会永远停在启动页。
+  if (devOverride.value) return;
   if (!isLoggedIn()) {
     goto(introSeen() ? "login" : "intro");
     return;
@@ -160,6 +169,10 @@ onMounted(() => {
   stopInsets = setupInsets();
   stopBack = setupBackButton();
   setBackHandler(() => {
+    // 返回键这条链路跨了原生和网页两条边界。
+    // 两边都留一句日志（网页这边的会出现在 logcat 的 chromium 标签里），
+    // 出问题时能一眼看出「到底谁没接住」。
+    console.log("[TCBack] 返回键 ->", screen.value);
     back();
     return true;
   });
@@ -170,10 +183,12 @@ onMounted(() => {
   if (s === "chat" || s === "map" || s === "memory" || s === "me") {
     tab.value = s;
     screen.value = "main";
+    devOverride.value = true;
   }
   const f = params.get("flow");
   if (f === "intro" || f === "login" || f === "pair") {
     screen.value = f;
+    devOverride.value = true;
   }
 
   stopWatcher = startPairWatcher({
