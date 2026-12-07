@@ -259,6 +259,10 @@ def _p_backup_import(query: dict, body: dict, path: dict) -> dict:
     }
 
 
+def _p_forget(query: dict, body: dict, path: dict) -> dict:
+    return {"content_hash": str(path.get("content_hash", "") or "")}
+
+
 def _p_empty(query: dict, body: dict, path: dict) -> dict:
     return {}
 
@@ -276,6 +280,7 @@ _ROUTES: list[tuple[str, str, str, Callable[[dict, dict, dict], dict]]] = [
     ("GET", "/v1/memory/diary", "memory.diary", _p_memory_diary),
     ("GET", "/v1/memory/list", "memory.list", _p_memory_list),
     ("POST", "/v1/memory/search", "memory.search", _p_search),
+    ("DELETE", "/v1/memory/{content_hash}", "memory.forget", _p_forget),
     ("GET", "/v1/memory/impressions", "memory.impressions", _p_impressions),
     ("GET", "/v1/memory/episodes", "memory.episodes", _p_episodes),
     ("GET", "/v1/cards", "cards.get", _p_empty),
@@ -363,6 +368,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self) -> None:  # noqa: N802
         self._dispatch("PUT")
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        self._dispatch("DELETE")
 
     # ---- 主流程 ----
     def _dispatch(self, method: str) -> None:

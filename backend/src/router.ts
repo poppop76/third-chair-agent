@@ -188,6 +188,11 @@ export class Router {
             mode: (body as { mode?: string }).mode,
           });
           return;
+        case "DELETE /v1/memory/{content_hash}":
+          await this.#call(res, ctx, routeKey, "memory.forget", {
+            content_hash: pathParams["content_hash"] ?? "",
+          });
+          return;
         case "GET /v1/memory/impressions":
           await this.#call(res, ctx, routeKey, "memory.impressions", {
             user: url.searchParams.get("user") ?? undefined,

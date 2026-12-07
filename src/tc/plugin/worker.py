@@ -81,6 +81,7 @@ _METHOD_TABLE: dict[str, str] = {
     "cards.get": "_do_cards",
     "trace": "_do_trace",
     "memory.search": "_do_search",
+    "memory.forget": "_do_forget",
     "memory.impressions": "_do_impressions",
     "memory.episodes": "_do_episodes",
     "persona.get": "_do_persona",
@@ -745,6 +746,22 @@ class Worker:
             "reason": getattr(tr, "reason", "") or "",
             "attempts": int(getattr(tr, "attempts", 1) or 1),
         }
+
+    def _do_forget(self, params: dict) -> dict:
+        """删掉一条记忆。
+
+        按内容哈希删。**用户自己的东西，用户必须能删**——
+        「可随时注销」是产品承诺的一部分。
+
+        返回删掉的是哪一层（shared / private）；
+        本来就没有这条记忆时 ok=false——**不是错误**，
+        用户重复点两次删除不该报错。
+        """
+        content_hash = str(params.get("content_hash", "") or "")
+        if not content_hash:
+            raise BadRequest("缺 content_hash")
+        scope = self.chair.forget_memory(content_hash)
+        return {"ok": scope is not None, "scope": scope or ""}
 
     def _do_pending(self, params: dict) -> dict:
         cards = self.chair.pending_cards()

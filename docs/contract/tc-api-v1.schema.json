@@ -1549,6 +1549,21 @@
       "required": [
         "cards"
       ]
+    },
+    "ForgetReply": {
+      "type": "object",
+      "description": "删除结果。\n\nscope 是**被删掉的那一层**（shared / private）——私密层与共享层的意义完全不同，宿主要如实告诉用户删的是哪一层。\n本来就没有这条记忆时，ok=false、scope 为空串（**不是错误**：用户重复点两次删除不该报错）。",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "scope": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok"
+      ]
     }
   },
   "paths": {
@@ -1841,6 +1856,23 @@
                   "required": [
                     "items"
                   ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/memory/{content_hash}": {
+      "delete": {
+        "summary": "删掉一条记忆",
+        "responses": {
+          "200": {
+            "description": "删除结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/ForgetReply"
                 }
               }
             }

@@ -2010,6 +2010,16 @@ class ThirdChair:
             self._memory_api = MemoryAPI(self)
         return self._memory_api
 
+    def forget_memory(self, content_hash: str,
+                      scope: str | None = None) -> str | None:
+        """删掉一条记忆（按内容哈希）。
+
+        返回**被删掉的那一层**（shared / private）；没找到返回 None。
+        返回层而不是布尔值，是因为宿主需要告诉用户「删的是哪一层」——
+        私密层与共享层的意义完全不同。
+        """
+        return self.memory.forget(content_hash, scope)
+
     @property
     def mediation(self) -> "MediationAPI":
         if self._mediation_api is None:
@@ -2215,6 +2225,7 @@ class MemoryAPI:
     def forget_entry(self, scope: str, content_hash: str) -> bool:
         """删掉一条日记条目（按内容哈希）。"""
         return bool(self._chair.storage.remove(scope, content_hash))
+
 
     def edit_entry(self, scope: str, content_hash: str,
                    text: str, *, fact_type: str = "") -> bool:
