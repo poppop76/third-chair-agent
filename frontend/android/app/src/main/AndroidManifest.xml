@@ -39,4 +39,14 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+
+    <!--
+        扫码。TCPermissionsPlugin 里声明了 camera 这个权限别名，
+        但 Android 7 起权限必须**同时**在 manifest 里声明，
+        否则系统直接拒绝（不会弹窗）。
+    -->
+    <uses-permission android:name="android.permission.CAMERA" />
+
+    <!-- 扫码是可选功能：没有相机也能装 -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 </manifest>
