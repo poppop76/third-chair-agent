@@ -7,7 +7,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.os.System
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.ProcessLifecycleOwner
 
@@ -123,7 +122,7 @@ class CardNotificationManager(
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(true)
         runCatching {
-            n.notify((System.currentTimeMillis() and 0x7fffffff.toInt()), builder.build())
+            n.notify((System.currentTimeMillis() and 0x7fffffffL).toInt(), builder.build())
         }
     }
 

@@ -74,6 +74,14 @@ onMounted(() => {
       );
       flow.value = "pair";
     },
+    onResult: (r) => {
+      if (!isLoggedIn()) return;
+      if (r.state === "accepted") {
+        void notifySystem("配对成功", "对方接受了你的配对请求。");
+      } else if (r.state === "declined") {
+        void notifySystem("配对没成", "对方拒绝了这次配对。");
+      }
+    },
   });
 });
 

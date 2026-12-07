@@ -25,12 +25,60 @@
 import { accessToken, accountBaseUrl } from "./account";
 import type { BindRequest } from "./binding";
 
+/** 我发起的匹配，结果出来了。 */
+export type BindResult = {
+  id: string;
+  /** redeemed = 还在等对方拍板；accepted = 对方同意了；declined = 对方拒绝了。 */
+  state: string;
+  decided_at?: string;
+};
+
 export type PairWatcherHandlers = {
   /** 有人来连我了。 */
   onRequest: (r: BindRequest) => void;
+  /** 我发起的匹配有结果了（对方接受或拒绝）。 */
+  onResult: (r: BindResult) => void;
   /** 连接出问题（不致命，会自动重连）。 */
   onError?: (e: Error) => void;
 };
+
+/**
+ * 事件转发。
+ *
+ * watcher 是全局的（在 App.vue 里），但**配对页**要用这些事件：
+ * - 「有人来连我」-> 立刻弹窗
+ * - 「我发起的匹配有结果」-> 立刻改状态
+ *
+ * 配对页可能不在前台（用户切到别的屏了），所以事件要能送到它。
+ *
+ * 用一个极简的订阅表就够了——每件事只有一处订阅者。
+ */
+const resultHandlers = new Set<(r: BindResult) => void>();
+const requestHandlers = new Set<(r: BindRequest) => void>();
+
+/** 订阅「我发起的匹配的结果」。返回一个取消订阅的函数。 */
+export function onBindResult(fn: (r: BindResult) => void): () => void {
+  resultHandlers.add(fn);
+  return () => {
+    resultHandlers.delete(fn);
+  };
+}
+
+/**
+ * 订阅「有人来连我了」。返回一个取消订阅的函数。
+ *
+ * ## 为什么不靠配对页自己轮询
+ *
+ * 配对页有个 4 秒的轮询兜底，但**弹窗应该立刻出现**——
+ * 对方正盯着屏幕等你反应，等 4 秒是能被感觉到的迟钝。
+ * 推送已经到了，直接开弹窗；轮询只负责「推送漏了」的兜底。
+ */
+export function onBindRequest(fn: (r: BindRequest) => void): () => void {
+  requestHandlers.add(fn);
+  return () => {
+    requestHandlers.delete(fn);
+  };
+}
 
 type StreamEvent = { event: string; data: unknown };
 
@@ -69,7 +117,28 @@ export function startPairWatcher(handlers: PairWatcherHandlers): () => void {
         retryMs = 1000;
         for await (const ev of readEvents(res.body)) {
           if (ev.event === "bind_request" && ev.data) {
-            handlers.onRequest(ev.data as BindRequest);
+            const r = ev.data as BindRequest;
+            handlers.onRequest(r);
+            // 也转发给配对页——**它已经在屏幕上时，弹窗要立刻弹**，
+            // 不能等它自己那 4 秒的轮询。
+            for (const fn of requestHandlers) {
+              try {
+                fn(r);
+              } catch {
+                /* 一个订阅者出错不影响别人。 */
+              }
+            }
+          } else if (ev.event === "bind_result" && ev.data) {
+            const r = ev.data as BindResult;
+            handlers.onResult(r);
+            // 也转发给配对页——它可能不在前台，但要把结果显示出来。
+            for (const fn of resultHandlers) {
+              try {
+                fn(r);
+              } catch {
+                /* 一个订阅者出错不影响别人。 */
+              }
+            }
           }
         }
         // 流正常结束 = 服务器关了连接。重来。

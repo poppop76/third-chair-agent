@@ -35,6 +35,7 @@ import {
   type BindRequest,
   type Binding,
 } from "@/engine/binding";
+import { onBindRequest, onBindResult } from "@/engine/pairWatcher";
 
 const emit = defineEmits<{
   (e: "done"): void;    // 配好了 → 进对话
@@ -63,6 +64,23 @@ const binding = ref<Binding | null>(null);
 const asking = ref<BindRequest | null>(null);
 let pollTimer: number | undefined;
 
+/**
+ * 我发起的匹配，现在是什么状态。
+ *
+ * B 用 A 的码发起之后，就只能干等着——**结果要等 A 点确认**。
+ * 所以这里显示「等待对方确认」，收到结果再变。
+ */
+const awaiting = ref<{ state: string } | null>(null);
+
+/**
+ * 现在是不是「还在等对方拍板」。
+ *
+ * 只有这个状态才把输入框锁住——
+ * 被拒了（declined）就要能重新填码再试，
+ * 配好了（accepted）整个区块都会换掉。
+ */
+const waiting = computed(() => awaiting.value?.state === "redeemed");
+
 /** 倾听风格（陪伴官怎么接你的话）。 */
 const TONES = [
   { key: "温柔接住", desc: "先安抚委屈", cls: "torn-scrap-1 bg-card-pink -rotate-0" },
@@ -72,6 +90,12 @@ const TONES = [
 const tone = ref(TONES[0]!.key);
 
 const paired = computed(() => !!binding.value?.bound);
+
+/** 对方头像里的那个字（名字首字）。 */
+const peerInitial = computed(() => {
+  const n = asking.value?.peer_name?.trim();
+  return n ? n.slice(0, 1) : "？";
+});
 
 /**
  * 匹配码的本地缓存。
@@ -170,6 +194,9 @@ async function connect() {
     return;
   }
   busy.value = true;
+  // 上一次的等待状态清掉——
+  // 上一轮被拒了，这一轮要能重新填码、重新发起。
+  awaiting.value = null;
   try {
     const r = await redeem(code);
     if (!r.ok) {
@@ -187,6 +214,8 @@ async function connect() {
       );
       return;
     }
+    // 发起成功了，接下来只能等对方拍板。
+    awaiting.value = { state: "redeemed" };
     say(r.message || "已发起，等对方确认");
   } finally {
     busy.value = false;
@@ -218,19 +247,33 @@ async function refreshBinding() {
 }
 
 /**
- * 轮询待确认的匹配请求。
+ * 查一次待确认的匹配请求，有就弹窗。
  *
- * 服务器没推push（那要长连接和后台保活），所以用轮询——
- * 每 4 秒问一次「有没有人来连我」。用户点确认就立刻生效。
+ * 「待确认」= 对方拿了我的码，在等我点头。
+ */
+async function checkPendingOnce() {
+  try {
+    const reqs = await pending();
+    if (reqs.length && !asking.value) {
+      asking.value = reqs[0]!;
+    }
+  } catch {
+    /* 查不到就等下一轮轮询。 */
+  }
+}
+
+/**
+ * 轮询待确认的匹配请求（**兜底**）。
+ *
+ * 主路径是 SSE 推送——推送到了，弹窗立刻就出来。
+ * 轮询每 4 秒问一次服务器，专门接住「推送漏了」的情况：
+ * 手机切后台、网断了重连、App 被系统杀掉重开。
  */
 function startPolling() {
   stopPolling();
   pollTimer = window.setInterval(async () => {
     if (!isLoggedIn() || paired.value) return;
-    const reqs = await pending();
-    if (reqs.length && !asking.value) {
-      asking.value = reqs[0]!;
-    }
+    await checkPendingOnce();
   }, 4000);
 }
 
@@ -239,7 +282,31 @@ function stopPolling() {
   pollTimer = undefined;
 }
 
+// 对方点「确认配对」或「拒绝」之后，只有**发起方**会收到结果。
+// watcher 是全局的（在 App.vue），这里订阅转发过来的事件。
+let offResult: (() => void) | null = null;
+// 有人来连我了 -> 立刻弹窗。
+// 轮询（4 秒）只是兜底，推送已经到了就不该让人等。
+let offRequest: (() => void) | null = null;
+
 onMounted(async () => {
+  offRequest = onBindRequest((r) => {
+    // 已经有弹窗了就不重复弹；已经配好了也不该再弹。
+    if (asking.value || paired.value) return;
+    asking.value = r;
+  });
+
+  offResult = onBindResult((r) => {
+    if (r.state === "accepted") {
+      awaiting.value = { state: "accepted" };
+      void refreshBinding();
+      say("配对成功");
+    } else if (r.state === "declined") {
+      awaiting.value = { state: "declined" };
+      say("对方拒绝了这次配对");
+    }
+  });
+
   if (!isLoggedIn()) {
     say("要先登录才能配对");
     return;
@@ -247,6 +314,13 @@ onMounted(async () => {
   await refreshBinding();
   if (!paired.value) {
     await newInvite();
+    // **立刻查一次**，不要等 4 秒轮询的第一轮。
+    //
+    // 从别的屏被推过来进配对页时，推送事件已经在路上被消费掉了
+    //（那时候配对页还没挂载，没人有空订阅），
+    // 所以这里查一次兜底——否则用户会看到「什么都没有」，
+    // 然后莫名其妙地等 4 秒弹窗才出来。
+    await checkPendingOnce();
     startPolling();
   }
 });
@@ -254,6 +328,8 @@ onMounted(async () => {
 onUnmounted(() => {
   if (toastTimer) window.clearTimeout(toastTimer);
   stopPolling();
+  offResult?.();
+  offRequest?.();
 });
 </script>
 
@@ -470,16 +546,56 @@ onUnmounted(() => {
               id="partnerCode"
               v-model="partnerCode"
               type="text"
+              :disabled="waiting"
               placeholder="例如 8 位码"
-              class="paper-input flex-1 px-3 py-2 font-hand text-[16px] text-ink-charcoal placeholder:text-pencil-gray/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-charcoal"
+              class="paper-input flex-1 px-3 py-2 font-hand text-[16px] text-ink-charcoal placeholder:text-pencil-gray/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-charcoal disabled:opacity-60"
             />
             <button
               type="button"
-              class="torn-strip paper-shadow-sm shrink-0 bg-card-coral px-4 py-2 text-[12px] font-medium text-neutral-950"
+              class="torn-strip paper-shadow-sm shrink-0 bg-card-coral px-4 py-2 text-[12px] font-medium text-neutral-950 disabled:opacity-60"
+              :disabled="waiting"
               @click="connect"
             >
               连接座位
             </button>
+          </div>
+
+          <!--
+            我发起之后，就只能等对方拍板了。
+            结果**要等对方点了接受或拒绝**才有——发起不算数。
+          -->
+          <div
+            v-if="awaiting"
+            class="torn-scrap-2 paper-shadow-md flex flex-col items-center gap-2 bg-card-blue p-4"
+          >
+            <div
+              class="heart-beat torn-scrap-1 flex h-10 w-10 items-center justify-center bg-card-rose"
+              aria-hidden="true"
+            >
+              <svg class="h-5 w-5 text-cream-card" viewBox="0 0 24 24" fill="currentColor">
+                <path
+                  d="M12 20.3l-1.45-1.32C5.4 14.36 2 11.28 2 7.5 2 4.42 4.42 2 7.5 2c1.74 0 3.41.81 4.5 2.09C13.09 2.81 14.76 2 16.5 2 19.58 2 22 4.42 22 7.5c0 3.78-3.4 6.86-8.55 11.54L12 20.3z"
+                />
+              </svg>
+            </div>
+            <span class="text-[13px] font-medium text-ink-charcoal">
+              {{
+                awaiting.state === "accepted"
+                  ? "配对成功"
+                  : awaiting.state === "declined"
+                    ? "对方拒绝了这次配对"
+                    : "等待对方确认…"
+              }}
+            </span>
+            <span class="text-center font-hand text-[12px] text-pencil-gray">
+              {{
+                awaiting.state === "redeemed"
+                  ? "对方点了「确认配对」，这里就会变"
+                  : awaiting.state === "declined"
+                    ? "可以换一个码再试一次"
+                    : "两个人的座位已经连上了"
+              }}
+            </span>
           </div>
         </div>
       </section>
@@ -520,22 +636,62 @@ onUnmounted(() => {
       </div>
     </main>
 
-    <!-- 对方来连我了：弹窗确认 -->
+    <!--
+      对方来连我了：弹窗确认。
+
+      **只能选拒绝或接受**——背景只是变暗，点了不会关。
+      不是忘了做「以后再说」，是**故意不给**：
+      有人来连你却没看见，等对方等到睡着，是很糟的体验。
+    -->
     <Teleport to="body">
       <div v-if="asking" class="fixed inset-0 z-50 flex items-center justify-center p-6">
-        <div class="absolute inset-0 bg-neutral-950/30" />
+        <div class="absolute inset-0 bg-neutral-950/35" />
         <section
-          class="sticker-wobble torn-scrap-1 paper-shadow-md relative flex flex-col gap-3 bg-cream-card p-5"
+          class="sticker-wobble torn-scrap-1 paper-shadow-md relative flex w-full max-w-[320px] flex-col items-center gap-3 bg-cream-card px-6 pb-5 pt-9"
         >
-          <span class="washi-tape absolute -top-1.5 left-6 h-3 w-8 -rotate-6" aria-hidden="true" />
-          <span class="text-[15px] font-medium text-ink-charcoal">有人来连你了</span>
-          <p class="font-hand text-[14px] text-pencil-gray">
-            {{ asking.peer_name ?? "对方" }} 想和你配对。
+          <span
+            class="washi-tape absolute -top-1.5 left-1/2 h-3 w-12 -translate-x-1/2 -rotate-3"
+            aria-hidden="true"
+          />
+
+          <!-- 对方头像：剪纸圆 + 名字首字 -->
+          <div
+            class="avatar-sway relative h-16 w-16 shrink-0"
+            style="filter: drop-shadow(2px 2px 3px rgba(58, 42, 24, 0.18))"
+          >
+            <div
+              class="scissor-circle flex h-16 w-16 items-center justify-center border-2 border-card-pink bg-card-yellow"
+            >
+              <span class="font-hand text-[24px] text-ink-charcoal">{{ peerInitial }}</span>
+            </div>
+          </div>
+
+          <!-- 对方名字 -->
+          <span class="text-[16px] font-medium text-ink-charcoal">
+            {{ asking.peer_name ?? "对方" }}
+          </span>
+
+          <!-- 等待的爱心 -->
+          <div
+            class="heart-beat torn-scrap-2 flex h-11 w-11 items-center justify-center border-2 border-dashed border-cream-card bg-card-coral"
+            aria-hidden="true"
+          >
+            <svg class="h-5 w-5 text-cream-card" viewBox="0 0 24 24" fill="currentColor">
+              <path
+                d="M12 20.3l-1.45-1.32C5.4 14.36 2 11.28 2 7.5 2 4.42 4.42 2 7.5 2c1.74 0 3.41.81 4.5 2.09C13.09 2.81 14.76 2 16.5 2 19.58 2 22 4.42 22 7.5c0 3.78-3.4 6.86-8.55 11.54L12 20.3z"
+              />
+            </svg>
+          </div>
+
+          <!-- 说清楚这是什么事 -->
+          <p class="text-center text-[12px] font-light leading-relaxed text-ink-charcoal">
+            {{ asking.peer_name ?? "对方" }} 想和你配对。<br />
+            连上以后，你们可以互递悄悄话、共享约会足迹。<br />
+            随时可以解除。
           </p>
-          <p class="text-[11px] leading-relaxed text-pencil-gray">
-            配对之后，两个人才能互递悄悄话、共享约会足迹。随时可以解除。
-          </p>
-          <div class="flex items-center justify-end gap-2 pt-1">
+
+          <!-- 两个按钮 -->
+          <div class="flex w-full items-center justify-end gap-2 pt-1">
             <button
               type="button"
               class="paper-btn-tag paper-shadow-sm bg-cream-card px-3 py-1.5 text-[12px] text-pencil-gray"
