@@ -18,7 +18,12 @@
 import { ref } from "vue";
 
 import ToastHost from "@/components/ToastHost.vue";
-import { login, register, saveTokens } from "@/engine/account";
+import {
+  accountBaseUrl,
+  login,
+  register,
+  setAccountBaseUrl,
+} from "@/engine/account";
 
 const emit = defineEmits<{
   (e: "done"): void;   // 登录成功 → 进配对
@@ -45,6 +50,23 @@ const nickname = ref("");
 const showPwd = ref(false);
 const agreed = ref(true);
 const busy = ref(false);
+
+/**
+ * 账号域服务器地址。
+ *
+ * 开源项目不替用户部署服务器——他们填自己的。
+ * （等有了官方部署，这个入口可以退成「高级设置」。）
+ */
+const serverUrl = ref(accountBaseUrl());
+const showServer = ref(!serverUrl.value);
+
+function saveServer() {
+  const u = serverUrl.value.trim().replace(/\/+$/, "");
+  setAccountBaseUrl(u);
+  serverUrl.value = u;
+  showServer.value = false;
+  say(u ? "服务器地址已记下" : "没填地址，登录会连不上");
+}
 
 const toast = ref({ message: "", visible: false });
 let toastTimer: number | undefined;
@@ -83,6 +105,12 @@ async function submit() {
     return;
   }
 
+  if (!accountBaseUrl()) {
+    showServer.value = true;
+    say("先填账号服务器地址");
+    return;
+  }
+
   busy.value = true;
   try {
     const r =
@@ -93,7 +121,7 @@ async function submit() {
       say(r.detail || "登录失败");
       return;
     }
-    saveTokens(r.reply);
+    // 令牌在 account.ts 里已经存好了（login/register 内部就存）。
     emit("done");
   } finally {
     busy.value = false;
@@ -287,7 +315,38 @@ async function submit() {
         </form>
       </section>
 
-      <!-- 3. 端侧安全贴纸条 -->
+      <!-- 3. 账号服务器地址（开源项目：用户填自己的） -->
+      <section class="sticker-wobble torn-scrap-1 paper-shadow-sm flex flex-col gap-2 bg-cream-card p-3.5">
+        <button
+          type="button"
+          class="flex items-center justify-between gap-2 text-left"
+          @click="showServer = !showServer"
+        >
+          <span class="text-[12px] font-medium text-ink-charcoal">账号服务器地址</span>
+          <span class="text-[11px] text-pencil-gray">{{ showServer ? "收起 ▲" : "设置 ▼" }}</span>
+        </button>
+        <div v-if="showServer" class="flex flex-col gap-2">
+          <input
+            v-model="serverUrl"
+            type="url"
+            inputmode="url"
+            placeholder="http://127.0.0.1:8099"
+            class="paper-input w-full px-3 py-2 font-hand text-[14px] text-ink-charcoal placeholder:text-pencil-gray/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-charcoal"
+          />
+          <button
+            type="button"
+            class="torn-strip paper-shadow-sm self-end bg-card-coral px-3.5 py-1 text-[11px] font-medium text-neutral-950"
+            @click="saveServer"
+          >
+            记下
+          </button>
+        </div>
+        <p v-else class="text-[11px] text-pencil-gray">
+          {{ serverUrl || "还没配——登录会连不上" }}
+        </p>
+      </section>
+
+      <!-- 4. 端侧安全贴纸条 -->
       <section class="sticker-wobble grid grid-cols-2 gap-2.5 pb-2">
         <div class="torn-scrap-2 paper-shadow-sm -rotate-1 flex flex-col gap-0.5 bg-card-blue p-3">
           <span class="text-[12px] font-medium text-ink-charcoal">端侧本地锁存</span>

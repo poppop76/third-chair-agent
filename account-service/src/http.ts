@@ -61,6 +61,34 @@ export async function readJsonBody(
   }
 }
 
+/**
+ * CORS 头。
+ *
+ * ## 为什么需要
+ *
+ * App 的页面来自 WebView（`http://localhost`），
+ * 账号域在**另一台机器**的 `http://服务器:端口`——
+ * 一定是跨域的。开发时也一样：前端跑在 vite dev server（5180），
+ * 账号域在 8099。
+ *
+ * 不给 CORS 头，浏览器直接 `Failed to fetch`——**请求根本没发出去**，
+ * 连服务器都收不到。
+ *
+ * ## 放开 Origin 安全吗
+ *
+ * 安全。真正的门是 **Bearer 令牌**：
+ * 它只存在这台设备上（App 的本地存储），别的网页读不到。
+ * 就算别人从自己的网页调这个接口，没有令牌也是 401。
+ *
+ * 所以这里放 `*` 是安全的——**前提是每个接口都要验令牌**。
+ */
+export const CORS_HEADERS: Record<string, string> = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-headers": "authorization, content-type, x-trace-id",
+  "access-control-allow-methods": "GET, POST, PUT, DELETE, PATCH, OPTIONS",
+  "access-control-max-age": "86400",
+};
+
 /** 答一个 JSON。 */
 export function sendJson(
   res: ServerResponse,
@@ -71,6 +99,7 @@ export function sendJson(
   const text = JSON.stringify(body ?? null);
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
+    ...CORS_HEADERS,
     ...headers,
   });
   res.end(text);

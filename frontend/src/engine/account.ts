@@ -14,10 +14,16 @@
  *
  * ## 令牌
  *
- * - `access_token`：短期（小时级），每个请求都带
- * - `refresh_token`：长期（30~90 天），**每次刷新都会轮换**，旧的作废
+ * - `access_token`：短期（默认 15 分钟），每个请求都带
+ * - `refresh_token`：长期（默认 90 天），**每次刷新都会轮换**，旧的作废
  *
- * 登录一次长期不用重登，靠的就是 refresh。
+ * 「登录一次长期不用重登」靠的就是 refresh。
+ *
+ * ## 过期了怎么办
+ *
+ * access_token 到期时服务端回 401。这里自动：
+ * 拿 refresh 换新的 -> 重放一次原请求。
+ * 多个请求同时过期只刷一次——refresh 本身会轮换，并发刷新会互相作废。
  */
 import { memberId } from "./native";
 
@@ -27,8 +33,7 @@ export function accountBaseUrl(): string {
     const params = new URLSearchParams(window.location.search);
     const fromUrl = params.get("account");
     if (fromUrl) return fromUrl;
-    const saved = window.localStorage.getItem("tc_account_base");
-    return saved ?? "";
+    return window.localStorage.getItem("tc_account_base") ?? "";
   } catch {
     return "";
   }
@@ -48,57 +53,171 @@ export type AuthReply = {
   refresh_token: string;
   expires_in: number;
   account: { id: string; phone?: string; nickname?: string };
-  device: { id: string };
+  device: { id: string; display_name?: string };
 };
 
 export type AuthResult =
   | { ok: true; reply: AuthReply }
   | { ok: false; code: string; detail: string };
 
-async function post(path: string, body: unknown, token?: string): Promise<AuthResult> {
+// ---------------- 令牌存哪 ----------------
+
+const KEY_ACCESS = "tc_access_token";
+const KEY_REFRESH = "tc_refresh_token";
+
+function readToken(key: string): string {
+  try {
+    return window.localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeTokens(access: string, refresh: string) {
+  try {
+    window.localStorage.setItem(KEY_ACCESS, access);
+    window.localStorage.setItem(KEY_REFRESH, refresh);
+  } catch {
+    /* 存不了就退化成「每次都要登」。 */
+  }
+}
+
+export function accessToken(): string {
+  return readToken(KEY_ACCESS);
+}
+
+export function refreshToken(): string {
+  return readToken(KEY_REFRESH);
+}
+
+export function isLoggedIn(): boolean {
+  return !!readToken(KEY_ACCESS);
+}
+
+export function saveTokens(reply: AuthReply) {
+  writeTokens(reply.access_token, reply.refresh_token);
+}
+
+export function clearTokens() {
+  try {
+    window.localStorage.removeItem(KEY_ACCESS);
+    window.localStorage.removeItem(KEY_REFRESH);
+  } catch {
+    /* 忽略。 */
+  }
+}
+
+// ---------------- 请求 ----------------
+
+type Reply = { status: number; data: any };
+
+async function raw(
+  path: string,
+  method: string,
+  body: unknown,
+  token: string,
+): Promise<Reply> {
   const base = accountBaseUrl();
   if (!base) {
-    return { ok: false, code: "not_configured", detail: "还没配置账号服务器地址" };
+    return {
+      status: 0,
+      data: { error_code: "not_configured", error_detail: "还没配置账号服务器地址" },
+    };
   }
   try {
     const res = await fetch(`${base}${path}`, {
-      method: "POST",
+      method,
       headers: {
         "content-type": "application/json",
         ...(token ? { authorization: `Bearer ${token}` } : {}),
       },
-      body: JSON.stringify(body),
+      body: body === undefined ? undefined : JSON.stringify(body),
     });
     const text = await res.text();
-    const data = text ? JSON.parse(text) : {};
-    if (!res.ok) {
-      return {
-        ok: false,
-        code: String(data?.error_code ?? `http_${res.status}`),
-        detail: String(data?.error_detail ?? "登录失败"),
-      };
+    let data: any = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      data = { error_detail: text.slice(0, 200) };
     }
-    return { ok: true, reply: data as AuthReply };
+    return { status: res.status, data };
   } catch (err) {
     return {
-      ok: false,
-      code: "network",
-      detail: `连不上账号服务器：${(err as Error).message}`,
+      status: 0,
+      data: {
+        error_code: "network",
+        error_detail: `连不上账号服务器：${(err as Error).message}`,
+      },
     };
   }
 }
+
+/** 正在进行的刷新。并发请求共用同一个——refresh 会轮换，并发刷会互相作废。 */
+let refreshing: Promise<boolean> | null = null;
+
+async function doRefresh(): Promise<boolean> {
+  if (refreshing) return refreshing;
+  const rt = refreshToken();
+  if (!rt) return false;
+  refreshing = (async () => {
+    const r = await raw("/v1/auth/refresh", "POST", { refresh_token: rt }, "");
+    if (r.status === 200 && r.data?.access_token) {
+      writeTokens(r.data.access_token, r.data.refresh_token ?? "");
+      return true;
+    }
+    return false;
+  })();
+  try {
+    return await refreshing;
+  } finally {
+    refreshing = null;
+  }
+}
+
+/**
+ * 带令牌请求；401 时自动刷新并重放一次。
+ *
+ * 返回 { ok, data, status }。ok=false 时 data 里有 error_code / error_detail。
+ */
+export async function callAccount(
+  path: string,
+  options: { method?: string; body?: unknown; auth?: boolean } = {},
+): Promise<{ ok: boolean; data: any; status: number }> {
+  const method = options.method ?? "GET";
+  const auth = options.auth !== false;
+  let r = await raw(path, method, options.body, auth ? accessToken() : "");
+
+  if (r.status === 401 && auth && refreshToken()) {
+    if (await doRefresh()) {
+      r = await raw(path, method, options.body, accessToken());
+    }
+  }
+  return { ok: r.status >= 200 && r.status < 300, data: r.data, status: r.status };
+}
+
+function toResult(r: { ok: boolean; data: any }): AuthResult {
+  if (r.ok) return { ok: true, reply: r.data as AuthReply };
+  return {
+    ok: false,
+    code: String(r.data?.error_code ?? "unknown"),
+    detail: String(r.data?.error_detail ?? "登录失败"),
+  };
+}
+
+// ---------------- 登录 / 注册 / 登出 ----------------
 
 export async function login(phone: string, password: string): Promise<AuthResult> {
   const mid = await memberId();
   if (!mid) {
     return { ok: false, code: "no_device", detail: "设备域还没起来，稍后再试" };
   }
-  return post("/v1/auth/login", {
-    phone,
-    password,
-    member_id: mid,
-    platform: "android",
+  const r = await callAccount("/v1/auth/login", {
+    method: "POST",
+    body: { phone, password, member_id: mid, platform: "android" },
+    auth: false,
   });
+  if (r.ok) saveTokens(r.data as AuthReply);
+  return toResult(r);
 }
 
 export async function register(
@@ -110,41 +229,48 @@ export async function register(
   if (!mid) {
     return { ok: false, code: "no_device", detail: "设备域还没起来，稍后再试" };
   }
-  const r = await post("/v1/auth/register", {
-    phone,
-    password,
-    member_id: mid,
-    platform: "android",
+  const r = await callAccount("/v1/auth/register", {
+    method: "POST",
+    body: { phone, password, member_id: mid, platform: "android" },
+    auth: false,
   });
-  // 昵称不进契约（契约里 register 只要 phone/password/member_id/platform），
-  // 但产品上要显示，所以单独发一次更新；失败不影响注册本身。
-  if (r.ok && nickname.trim()) {
-    try {
-      await post("/v1/account/nickname", {
-        nickname: nickname.trim(),
-        member_id: mid,
-      }, r.reply.access_token);
-    } catch {
-      /* 昵称是锦上添花。 */
-    }
+  if (!r.ok) return toResult(r);
+
+  // **先存令牌**——下面设昵称要用它。
+  // 顺序反了的话这里会 401（令牌还没落到本地）。
+  saveTokens(r.data as AuthReply);
+
+  // 昵称单独设一次（注册接口不收昵称）。
+  // 失败不影响注册本身——昵称是锦上添花。
+  if (nickname.trim()) {
+    await callAccount("/v1/me/profile", {
+      method: "PUT",
+      body: { display_name: nickname.trim() },
+    });
   }
-  return r;
+  return toResult(r);
 }
 
-/** 令牌存哪。 */
-export function saveTokens(reply: AuthReply) {
-  try {
-    window.localStorage.setItem("tc_access_token", reply.access_token);
-    window.localStorage.setItem("tc_refresh_token", reply.refresh_token);
-  } catch {
-    /* 存不了就退化成「每次都要登」。 */
+export async function logout(): Promise<void> {
+  const rt = refreshToken();
+  if (rt) {
+    await callAccount("/v1/auth/logout", { method: "POST", body: { refresh_token: rt } });
   }
+  clearTokens();
 }
 
-export function accessToken(): string {
-  try {
-    return window.localStorage.getItem("tc_access_token") ?? "";
-  } catch {
-    return "";
-  }
+/** 账号信息（含昵称）。 */
+export async function me(): Promise<{ id: string; nickname?: string } | null> {
+  const r = await callAccount("/v1/me");
+  if (!r.ok) return null;
+  return r.data as { id: string; nickname?: string };
+}
+
+/** 改昵称。 */
+export async function setNickname(displayName: string): Promise<boolean> {
+  const r = await callAccount("/v1/me/profile", {
+    method: "PUT",
+    body: { display_name: displayName },
+  });
+  return r.ok;
 }

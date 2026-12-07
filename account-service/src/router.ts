@@ -30,7 +30,7 @@ import {
   normalizeBody,
 } from "../../shared/contract/validate.ts";
 import { AccountError, internal, protocol, unauthorized } from "./errors.ts";
-import { readJsonBody, sendError, sendJson } from "./http.ts";
+import { CORS_HEADERS, readJsonBody, sendError, sendJson } from "./http.ts";
 import { resolveTraceId, TRACE_HEADER } from "./trace.ts";
 import type { AccessClaims } from "./jwt.ts";
 
@@ -94,6 +94,14 @@ export class Router {
       const url = new URL(req.url ?? "/", "http://localhost");
       const method = (req.method ?? "GET").toUpperCase();
       const pathname = url.pathname;
+
+      // CORS 预检：浏览器问「这个 method + 这些 header 行不行」。
+      // 不回它，真正的请求根本不会发出去（Failed to fetch）。
+      if (method === "OPTIONS") {
+        res.writeHead(204, { ...CORS_HEADERS });
+        res.end();
+        return;
+      }
 
       const hit = this.#match(method, pathname);
       if (!hit) {
