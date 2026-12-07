@@ -55,6 +55,7 @@ cd android
 | JDK 21 | `E:\JDK21\jdk-21.0.2` | Capacitor 7 要 Java 21；本机原来只有 JDK 17 |
 | Android SDK | `E:\Android\Sdk` | 写在 `android/local.properties`（已 gitignore） |
 | 构建用 Python | `C:/Users/36056/AppData/Local/Programs/Python/Python312/python.exe` | Chaquopy 要**同版本**的 Python 跑 pip；写在 `android/local.properties` |
+| 构建产物目录 | `E:/tc-build` | **ASCII 路径**。Chaquopy 的 pip 阶段要在 build/python 下搬大量小文件，而 Python 解析路径用的是**真实路径**（含中文），搬移会偶发 WinError 5 |
 | Gradle 发行版 | 8.14.3 | 腾讯云镜像；本机 JDK 不认 services.gradle.org 的证书 |
 | **ASCII 目录联接** | `E:\tc-repo` → **仓库根** | **AGP 拒绝非 ASCII 路径** |
 
@@ -95,8 +96,39 @@ cd E:\tc-repo\frontend\android
 
 原生侧起服务 → 前端通过 `TCEngine` 插件问出地址 → 直连 `127.0.0.1`。
 
-产物大小：debug **67MB**（含 Python 运行时、numpy、两个 ABI、未混淆），
-release 会小不少。上架前只留 `arm64-v8a`。
+产物大小：debug **67MB** / release **66MB**
+（含 Python 运行时、numpy、两个 ABI、未混淆）。
+
+产物在 `E:\tc-build\app\outputs\apk\`，不在工程目录里——
+见上面「构建产物目录」那一条。
+
+### 上架前要瘦身的
+
+| | 现在 | 上架前 | 省 |
+|---|---|---|---|
+| ABI | arm64-v8a + x86_64 | 只留 arm64-v8a | ~30MB |
+| 字体 | mashanzheng.ttf 5.8MB | 转 woff2 | ~3MB |
+| 混淆 | 关 | 开 | 一点 |
+
+### 开发通道：浏览器里直连设备域
+
+真机上的设备域地址是原生侧给的（`TCEngine` 插件）。
+但在电脑上开发时没有原生层——这时可以从 URL 参数指定：
+
+```
+http://127.0.0.1:5180/?engine=http://127.0.0.1:52200&token=devtoken
+```
+
+设备域在电脑上这样起：
+
+```powershell
+$env:PYTHONPATH = "$PWD\src"
+python -m tc.plugin.http_api --root . --token devtoken --mock
+```
+
+这样不用手机就能把「前端 -> HTTP -> Python 引擎 -> 卡片 -> 确认」
+整条链路验一遍——接真机之前就该发现契约上的问题，
+而不是等到装机之后才发现。
 
 ### 原生模块
 

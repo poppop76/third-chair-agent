@@ -74,7 +74,36 @@ export function isNative(): boolean {
  * 拿不到（引擎没起来 / 不在原生里）就返回 null，
  * 上层据此退回演示数据。
  */
+/**
+ * 开发通道：浏览器里直连设备域。
+ *
+ * 真机上的地址是原生侧给的（TCEngine 插件），
+ * 但在电脑上开发时没有原生层——这时可以从 URL 参数指定：
+ *
+ *     http://127.0.0.1:5180/?engine=http://127.0.0.1:54807&token=devtoken
+ *
+ * 这样不用手机就能把「前端 -> HTTP -> Python 引擎 -> 卡片 -> 确认」
+ * 整条链路验一遍——接真机之前就该发现契约上的问题，
+ * 而不是等到装机之后才发现。
+ *
+ * 设备域在电脑上这样起：
+ *     python -m tc.plugin.http_api --root . --token devtoken --mock
+ */
+function devEngineConfig(): EngineConfig | null {
+  if (isNative()) return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const baseUrl = params.get("engine");
+    if (!baseUrl) return null;
+    return { baseUrl, token: params.get("token") ?? "" };
+  } catch {
+    return null;
+  }
+}
+
 export async function engineConfig(): Promise<EngineConfig | null> {
+  const dev = devEngineConfig();
+  if (dev) return dev;
   if (!isNative()) return null;
   // 引擎是后台线程起的（解包 Python 运行时、加载模型），
   // 头几秒问它都会得到「还没就绪」。这里轮询等它。

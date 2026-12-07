@@ -14,7 +14,7 @@
  *   - 偷偷告诉他 → 暗示型（提醒）。争吵中识别出的需求，递过去让对方自己想到。
  *   - 让他知道   → 显示提醒。用户明说「帮我跟他说一声」。
  */
-import { computed, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 
 import type { Card } from "@/engine/types";
 
@@ -34,6 +34,19 @@ function initialText(c: Card): string {
 }
 
 const draft = ref(initialText(props.card));
+
+/** 文本框按内容长高，别留空行。 */
+const area = ref<HTMLTextAreaElement | null>(null);
+
+function autoGrow() {
+  const el = area.value;
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = `${el.scrollHeight}px`;
+}
+
+onMounted(autoGrow);
+watch(draft, () => nextTick(autoGrow));
 
 watch(
   () => props.card,
@@ -86,11 +99,12 @@ onUnmounted(() => {
 
     <!-- 可编辑：用户改完再递 -->
     <textarea
+      ref="area"
       v-model="draft"
-      rows="2"
+      rows="1"
       spellcheck="false"
       aria-label="提醒内容"
-      class="w-full resize-none border-0 bg-transparent p-0 text-[13px] font-light leading-relaxed text-ink-charcoal outline-none placeholder:text-pencil-gray/60"
+      class="w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[13px] font-light leading-relaxed text-ink-charcoal outline-none placeholder:text-pencil-gray/60"
       :class="edited ? 'underline decoration-dotted underline-offset-4' : ''"
       placeholder="写点什么…"
     />

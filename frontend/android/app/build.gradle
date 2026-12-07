@@ -41,6 +41,24 @@ if (_lpFile.exists()) {
     _localProps.load(new FileInputStream(_lpFile))
 }
 
+// ---------------------------------------------------------------------------
+// 构建产物放哪
+// ---------------------------------------------------------------------------
+//
+// 默认是 <工程目录>/build，但这个项目的构建产物**不放在那里**。
+//
+// 原因：Chaquopy 的 pip 阶段要在 build/python 下装包、并把纯 Python 部分
+// 从「ABI 目录」搬到「common 目录」。Python 解析路径时用的是**真实路径**
+//（仓库在中文路径下），大量小文件跨目录搬移在中文路径上会偶发
+// WinError 5（拒绝访问）。
+//
+// 所以产物挪到 ASCII 路径（路径写在 local.properties，机器相关、不进版本库）。
+// 挪了之后 pip 的整个流程都在 ASCII 路径上，稳。
+def _buildRoot = _localProps.getProperty("tcBuildRoot")
+if (_buildRoot) {
+    layout.buildDirectory.set(new File(_buildRoot, "app"))
+}
+
 android {
     namespace "com.thirdchair"
     compileSdk rootProject.ext.compileSdkVersion
