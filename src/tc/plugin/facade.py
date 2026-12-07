@@ -1153,9 +1153,20 @@ class ThirdChair:
             # 「目标是本地的，可以随便带私密内容」，
             # 而实际上它是云端模型，内容要出网。
             return None, remote
-        raise PluginError(
-            "ThirdChair 需要一个模型端点：provider= / target= / local= / remote=。"
-            "插件不读环境变量，也不探测本地模型——端点由宿主显式给。")
+        # 一个端点都没有 —— **这不是启动错误**。
+        #
+        # 手机上就是这样：用户还没填自己的 API Key
+        # （那是「我的 → 模型与 API」里填的，第一次打开必然是空的），
+        # 但引擎得先把记忆、设置、卡片、调用链准备好，
+        # 等他填了 Key 才能对话。
+        #
+        # 「还没配模型」是**正常使用过程中的一步**，不是「装错了」。
+        # 拿它当启动错误，等于说「用户没填 Key 之前整个 App 不能打开」。
+        #
+        # **端点仍然不猜**：不读环境变量、不探测本地模型——
+        # 那条规矩不动。只是把「没有端点」从启动时挪到调用时：
+        # 真要调模型时，client 会抛 TargetError("没有可用的模型端点")。
+        return None, None
 
     @staticmethod
     def _resolve_storage(storage, root, embedder, top_k, cosine_floor):

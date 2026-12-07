@@ -45,8 +45,6 @@ import os
 from datetime import datetime, timezone
 from typing import Any
 
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 # 迁移包的格式标记。版本变了这里也要变——
 # 解密时先看它，不认就报错，不要「尽力解析」。
@@ -81,6 +79,36 @@ class WrongPassphrase(Exception):
     这两种情况**没法区分**，也不该区分——
     对外都是同一句「口令不对」。
     """
+
+
+class MissingCrypto(Exception):
+    """这台设备上没有加密库，迁移包用不了。
+
+    **为什么会有这个情况**：cryptography 没有 Android 的 wheel，
+    Chaquopy 打 APK 时不一定带得上（要现场编译 Rust，很重）。
+
+    所以顶层**不 import** 它——不然一个只有迁移包才用得上的库
+    会把整个引擎拖死（真机上就是这么炸的：设备域根本没起来，
+    聊天、记忆、调用链全用不了）。
+
+    到真要用迁移包的时候再报这个错。
+    """
+
+
+def _crypto():
+    """拿加密库——**用到才 import**。
+
+    见 MissingCrypto 的说明：顶层 import 会拖死整个引擎。
+    """
+    try:
+        from cryptography.exceptions import InvalidTag
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except ImportError as exc:
+        raise MissingCrypto(
+            "这台设备上没有加密库，迁移包用不了"
+            "（记忆、聊天、其余功能不受影响）"
+        ) from exc
+    return AESGCM, InvalidTag
 
 
 def _derive(passphrase: str, salt: bytes) -> bytes:
@@ -126,6 +154,7 @@ def encrypt_bundle(bundle: dict, passphrase: str, *,
                        separators=(",", ":")).encode("utf-8")
     salt = os.urandom(SALT_LEN)
     nonce = os.urandom(NONCE_LEN)
+    AESGCM, _ = _crypto()
     cipher = AESGCM(_derive(passphrase, salt)).encrypt(nonce, plain, _aad(secs))
     return {
         "format": PACK_FORMAT,
@@ -156,6 +185,7 @@ def decrypt_bundle(package: dict, passphrase: str) -> dict:
     except Exception as exc:
         raise WrongPassphrase("迁移包缺东西") from exc
     secs = [str(x) for x in (package.get("sections") or MIGRATION_SECTIONS)]
+    AESGCM, InvalidTag = _crypto()
     try:
         plain = AESGCM(_derive(passphrase, salt)).decrypt(
             nonce, cipher, _aad(secs))

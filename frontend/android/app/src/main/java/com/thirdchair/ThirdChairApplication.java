@@ -7,6 +7,8 @@ import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
 import com.chaquo.python.android.AndroidPlatform;
 
+import org.json.JSONObject;
+
 import java.io.File;
 import java.security.SecureRandom;
 import java.util.Base64;
@@ -77,10 +79,33 @@ public class ThirdChairApplication extends Application {
             String token = newToken();
 
             PyObject mod = Python.getInstance().getModule("tc.plugin.http_api");
-            PyObject res = mod.callAttr(
-                    "serve_in_background", root.getAbsolutePath(), token);
-            String baseUrl = res.get("base_url").toString();
-            String issued = res.get("token").toString();
+            PyObject res;
+            try {
+                // **用 callAttrThrows，不用 callAttr**——
+                // callAttr 遇到 Python 异常会返回 null 并把异常只打进日志，
+                // 于是下一行就成了「NullPointerException」：
+                // 真正的原因（缺依赖、没配端点……）被吃掉了，
+                // 排查时只能看到一句莫名其妙的空指针。
+                res = mod.callAttrThrows(
+                        "serve_in_background", root.getAbsolutePath(), token);
+            } catch (Throwable t) {
+                Log.e(TAG, "设备域启动失败", t);
+                return;
+            }
+            // Python 那边给的是一段 JSON（Chaquopy 转字典有坑，
+            // 见 serve_in_background 的说明）。用 Android 自带的 org.json 解析，
+            // 名字清楚，不依赖任何类型转换魔法。
+            String baseUrl;
+            String issued;
+            try {
+                JSONObject info = new JSONObject(res.toString());
+                baseUrl = info.getString("base_url");
+                issued = info.getString("token");
+            } catch (Exception e) {
+                // Python 那边改了返回结构。别让这里变成一句空指针。
+                Log.e(TAG, "设备域返回的东西不对: " + res, e);
+                return;
+            }
 
             getSharedPreferences(PREFS, MODE_PRIVATE)
                     .edit()

@@ -544,11 +544,15 @@ class DeviceHttpServer:
 _KEEPALIVE: tuple[Any, Any] | None = None
 
 
-def serve_in_background(root: str, token: str, mock: bool = False) -> dict:
-    """起设备域 HTTP 服务，返回 {"base_url": ..., "port": ..., "token": ...}。
+def serve_in_background(root: str, token: str, mock: bool = False) -> str:
+    """起设备域 HTTP 服务，返回一段 JSON。
 
     给 Android（Chaquopy）用：Java 侧调它，把地址写进 SharedPreferences，
     前端就知道往哪发请求了。
+
+    **返回 JSON 字符串而不是字典**：Chaquopy 那边把 Python 字典转成
+    Java Map 有坑（逐个 get 取不到、toJava(Map.class) 直接抛
+    TypeError），而 JSON 字符串 + org.json 一步到位。
 
     参数
         root  数据根目录。手机上应该是 App 的私有目录。
@@ -570,7 +574,8 @@ def serve_in_background(root: str, token: str, mock: bool = False) -> dict:
 
     _KEEPALIVE = (app, server)
     port = int(base_url.rsplit(":", 1)[1])
-    return {"base_url": base_url, "port": port, "token": tok}
+    # JSON 字符串（见 docstring：Chaquopy 转字典有坑）。
+    return json.dumps({"base_url": base_url, "port": port, "token": tok})
 
 
 def main(argv: list[str] | None = None) -> int:
