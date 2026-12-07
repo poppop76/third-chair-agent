@@ -76,13 +76,23 @@ export function isNative(): boolean {
  */
 export async function engineConfig(): Promise<EngineConfig | null> {
   if (!isNative()) return null;
-  try {
-    const r = await TCEngine.config();
-    if (!r?.ready || !r.baseUrl || !r.token) return null;
-    return { baseUrl: r.baseUrl, token: r.token };
-  } catch {
-    return null;
+  // 引擎是后台线程起的（解包 Python 运行时、加载模型），
+  // 头几秒问它都会得到「还没就绪」。这里轮询等它。
+  //
+  // 10 秒还没起来就放弃——那多半是真的出问题了，
+  // 一直等着只会让界面卡在「等引擎」而不是给出能用的东西。
+  for (let i = 0; i < 20; i++) {
+    try {
+      const r = await TCEngine.config();
+      if (r?.ready && r.baseUrl && r.token) {
+        return { baseUrl: r.baseUrl, token: r.token };
+      }
+    } catch {
+      /* 插件还没注册上，或者原生那边在重启引擎。 */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
   }
+  return null;
 }
 
 /**

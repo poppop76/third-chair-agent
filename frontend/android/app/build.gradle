@@ -1,4 +1,45 @@
 apply plugin: 'com.android.application'
+apply plugin: 'com.chaquo.python'
+
+// ---------------------------------------------------------------------------
+// Python 源码从哪来
+// ---------------------------------------------------------------------------
+//
+// 引擎（设备域）在仓库根的 `src/tc`，不在这个 Gradle 工程里。
+//
+// 麻烦在于**构建路径和仓库路径不一致**：
+//   - 构建走的是 ASCII 目录联接（AGP 硬性拒绝非 ASCII 路径）
+//   - 但仓库本身在中文路径下
+//
+// 解法：联接指向**仓库根**（不是 frontend），这样
+// `<工程目录>/../../..` 就是仓库根，相对路径两种构建方式都对。
+//
+// 联接怎么建（一次性）：
+//   cmd /c 'mklink /J E:\tc-repo "E:\PersonalProgram\第三把椅子"'
+//
+// 注意用 Path.normalize() 而不是 File.getCanonicalFile()：
+// 后者在这个 Windows 上**不解析目录联接**（junction），
+// 规范化之后还是联接路径，拼出来的 src 指向别处。
+// normalize() 是纯字符串操作，把 ".." 消掉，不碰文件系统。
+def repoSrc = java.nio.file.Paths.get(rootProject.projectDir.toString())
+        .normalize()
+        // rootProject 是 frontend/android，往上两级是仓库根。
+        .resolve("../../src")
+        .normalize()
+        .toFile()
+if (!new File(repoSrc, "tc").isDirectory()) {
+    throw new GradleException(
+        "找不到 Python 源码目录。期望 <仓库根>/src（里面要有 tc/），" +
+        "解析出来的是: " + repoSrc +
+        "。检查一下 ASCII 联接是不是指向仓库根（不是 frontend）。")
+}
+
+// 构建机器上的 Python。机器相关，路径写在 local.properties（不进版本库）。
+def _localProps = new Properties()
+def _lpFile = rootProject.file("local.properties")
+if (_lpFile.exists()) {
+    _localProps.load(new FileInputStream(_lpFile))
+}
 
 android {
     namespace "com.thirdchair"
@@ -7,6 +48,13 @@ android {
         applicationId "com.thirdchair"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
+
+        ndk {
+            // Python 解释器是原生组件，每个 ABI 加几 MB。
+            // Python 3.12+ 只支持 64 位，所以没有 armeabi-v7a。
+            // x86_64 是给模拟器用的。
+            abiFilters "arm64-v8a", "x86_64"
+        }
         versionCode 1
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
@@ -23,6 +71,34 @@ android {
             // 暂时用 debug 签名：这样 assembleRelease 出来的包能直接装机测试。
             // 上架前换成正式 keystore（keystore 不进版本库，见 README）。
             signingConfig signingConfigs.debug
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Chaquopy：把 Python 引擎装进 APK
+// ---------------------------------------------------------------------------
+//
+// 设备域（记忆 / 对话 / 调用链）跑在设备里的 Python 进程上，
+// 由 Chaquopy 提供解释器。原生侧启动它、把地址写进 SharedPreferences，
+// 前端就能直连 127.0.0.1 上的设备域。
+chaquopy {
+    defaultConfig {
+        // Python 版本。构建机器上要有**同版本**的 Python
+        // （Chaquopy 要用它跑 pip 和构建工具链）。
+        version = "3.12"
+        if (_localProps.getProperty("tcPython")) {
+            buildPython(_localProps.getProperty("tcPython"))
+        }
+        pip {
+            // 引擎唯一的第三方依赖（其余走标准库）。
+            install("numpy>=1.26,<2")
+        }
+    }
+    sourceSets {
+        getByName("main") {
+            // 仓库根的 src/（里面有 tc/）。不复制源码，构建时直接指过去。
+            srcDir(repoSrc)
         }
     }
 }

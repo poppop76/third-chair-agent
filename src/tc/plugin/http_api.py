@@ -529,6 +529,42 @@ class DeviceHttpServer:
             self._loop = None
 
 
+# 起了就不能让 GC 收走。
+#
+# app 持有记忆的存储句柄，server 持有线程和套接字——
+# 哪个被回收了，设备域就会「莫名其妙地停了」。
+_KEEPALIVE: tuple[Any, Any] | None = None
+
+
+def serve_in_background(root: str, token: str, mock: bool = False) -> dict:
+    """起设备域 HTTP 服务，返回 {"base_url": ..., "port": ..., "token": ...}。
+
+    给 Android（Chaquopy）用：Java 侧调它，把地址写进 SharedPreferences，
+    前端就知道往哪发请求了。
+
+    参数
+        root  数据根目录。手机上应该是 App 的私有目录。
+        token 请求令牌。每次启动重新生成，只在本机，不出设备。
+        mock  用 mock 端点（不打真实模型）。
+
+    为什么要起在**后台线程**：引擎的 asyncio 循环得有自己的线程，
+    而 HTTP 服务器是同步的（每请求一线程），
+    两边靠 run_coroutine_threadsafe 搭桥。
+    """
+    global _KEEPALIVE
+
+    from ..app import build
+
+    app = build(Path(root), use_mock=mock)
+    worker = Worker(app.chair, token=token)
+    server = DeviceHttpServer(worker)
+    base_url, tok = server.start()
+
+    _KEEPALIVE = (app, server)
+    port = int(base_url.rsplit(":", 1)[1])
+    return {"base_url": base_url, "port": port, "token": tok}
+
+
 def main(argv: list[str] | None = None) -> int:
     """独立跑起来（开发时用）。
 

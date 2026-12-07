@@ -54,23 +54,49 @@ cd android
 |---|---|---|
 | JDK 21 | `E:\JDK21\jdk-21.0.2` | Capacitor 7 要 Java 21；本机原来只有 JDK 17 |
 | Android SDK | `E:\Android\Sdk` | 写在 `android/local.properties`（已 gitignore） |
+| 构建用 Python | `C:/Users/36056/AppData/Local/Programs/Python/Python312/python.exe` | Chaquopy 要**同版本**的 Python 跑 pip；写在 `android/local.properties` |
 | Gradle 发行版 | 8.14.3 | 腾讯云镜像；本机 JDK 不认 services.gradle.org 的证书 |
-| ASCII 目录联接 | `E:\tc-frontend` → 本目录 | **AGP 拒绝非 ASCII 路径** |
+| **ASCII 目录联接** | `E:\tc-repo` → **仓库根** | **AGP 拒绝非 ASCII 路径** |
+
+### ASCII 联接：为什么指向「仓库根」而不是本目录
+
+AGP 硬性拒绝非 ASCII 的工程路径，所以构建得走 ASCII 路径。
+但 Python 源码在仓库根的 `src/tc`，不在 `frontend/` 里——
+如果联接指向 `frontend`，`<工程目录>/../../` 就不是仓库根了，
+Python 源码找不到。
+
+所以联接指向**仓库根**：
+
+```powershell
+cmd /c 'mklink /J E:\tc-repo "E:\PersonalProgram\第三把椅子"'
+```
+
+联接建一次就够（仓库路径变了再重建）。
 
 构建时：
 
 ```powershell
 $env:JAVA_HOME = "E:\JDK21\jdk-21.0.2"
 $env:ANDROID_HOME = "E:\Android\Sdk"
-cd E:\tc-frontend\android
+cd E:\tc-repo\frontend\android
 .\gradlew.bat assembleDebug
 ```
 
-联接建一次就够（仓库路径变了再重建）：
+### 设备域（Python 引擎）怎么进 APK
 
-```powershell
-cmd /c 'mklink /J E:\tc-frontend "E:\PersonalProgram\第三把椅子\frontend"'
-```
+**Chaquopy 17.2**——把 CPython 3.12 和引擎一起塞进 APK：
+
+| | |
+|---|---|
+| Python 源码 | 仓库根的 `src/tc`（`chaquopy.sourceSets` 指过去，不复制） |
+| 第三方依赖 | 只有 numpy（`chaquopy.defaultConfig.pip`） |
+| ABI | `arm64-v8a` + `x86_64`。Python 3.12+ 只支持 64 位 |
+| 启动 | `ThirdChairApplication.onCreate()` 里起后台线程 → `Python.start()` → 起设备域 HTTP 服务 → 把地址写进 SharedPreferences |
+
+原生侧起服务 → 前端通过 `TCEngine` 插件问出地址 → 直连 `127.0.0.1`。
+
+产物大小：debug **67MB**（含 Python 运行时、numpy、两个 ABI、未混淆），
+release 会小不少。上架前只留 `arm64-v8a`。
 
 ### 原生模块
 
