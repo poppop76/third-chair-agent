@@ -46,7 +46,10 @@ export function accountBaseUrl(): string {
     const params = new URLSearchParams(window.location.search);
     const fromUrl = params.get("account");
     if (fromUrl) return fromUrl;
-    return window.localStorage.getItem("tc_account_base") ?? DEFAULT_ACCOUNT_BASE;
+    const stored = window.localStorage.getItem("tc_account_base");
+    // 「存过但等于没存」跟「没存」是一回事。
+    // （`??` 只挡 null/undefined，挡不住空串。）
+    return stored && stored.trim() ? stored.trim() : DEFAULT_ACCOUNT_BASE;
   } catch {
     return DEFAULT_ACCOUNT_BASE;
   }
