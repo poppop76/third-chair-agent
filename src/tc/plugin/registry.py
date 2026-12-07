@@ -205,6 +205,8 @@ MAP_CATALOG: list[dict[str, Any]] = [
         "slots": [
             {"slot": "js", "title": "Web 端(JS API)",
              "hint": "高德开放平台 → Web服务(JS) 类型。地图底图用它。"},
+            {"slot": "js_security", "title": "JS 安全密钥",
+             "hint": "2021 年后申请的 JS key 要配它，否则请求会被拒。"},
             {"slot": "web", "title": "Web 服务",
              "hint": "高德开放平台 → Web服务 类型。路线规划/地理编码用它。"},
         ],
@@ -603,6 +605,39 @@ class ProviderRegistry:
         except Exception as e:
             raise ProviderError(str(e)) from e
         return {"ok": True, "model": model, "message": "连上了"}
+
+    def map_keys(self) -> dict:
+        """给**本机 App** 用的地图 key。
+
+        ## 为什么这把接口单独开一个
+
+        别的接口一律不回显 Key（只说「有没有」）。但地图的 key
+        **必须**回到网页层：
+          - JS API 的 key 要拼在加载脚本的 URL 上；
+          - Web 服务的 key 要拼在请求的 query 上。
+
+        所以它本来就要出现在网络请求里，回显给本机 App
+        **不构成新的泄露**——真正的边界是高德那套：
+        key 绑包名 + 签名 SHA1（或者 IP 白名单），别人拿到也用不了。
+
+        这个接口只被本机 App 调用（127.0.0.1 + 每次启动重新生成的令牌）。
+
+        ## 返回什么
+
+            js            Web 端(JS API) 的 key
+            js_security   JS 安全密钥
+            web           Web 服务（算路/地理编码）的 key
+        """
+        out: dict[str, dict[str, str]] = {}
+        for cat in MAP_CATALOG:
+            pid = cat["id"]
+            slots: dict[str, str] = {}
+            for slot in cat.get("slots", []):
+                name = str(slot.get("slot", ""))
+                slots[name] = self._key("map", pid, name)
+            if any(slots.values()):
+                out[pid] = slots
+        return out
 
     def test_map(self, provider_id: str, slot: str = "web") -> dict[str, Any]:
         """用地图 web 服务验一下 key。

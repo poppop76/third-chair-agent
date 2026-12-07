@@ -7,7 +7,9 @@ import type {
   MapProviderReply,
   ModelConfigView,
   ObservationView,
+  ProvidersView,
   TraceReply,
+  TrackView,
 } from "./types";
 
 /**
@@ -154,6 +156,128 @@ export class EngineClient {
       method: "PUT",
       body: JSON.stringify({ tone, user }),
     });
+  }
+
+  // ---------- 供应商 ----------
+
+  /**
+   * 供应商清单（模型 + 地图）。
+   *
+   * **永远不含 Key**——引擎那边就不回显，只说「有没有」。
+   */
+  providers() {
+    return this.call<ProvidersView>("/v1/providers");
+  }
+
+  /**
+   * 存供应商清单。
+   *
+   * 只存用户改过的部分：地址、开关、顺序、模型清单。
+   */
+  saveProviders(
+    kind: "model" | "map",
+    providers: unknown[],
+    active?: string,
+  ) {
+    return this.call<ProvidersView>("/v1/providers", {
+      method: "PUT",
+      body: JSON.stringify({ kind, providers, active: active ?? "" }),
+    });
+  }
+
+  /**
+   * 存一把 Key。
+   *
+   * Key 只进保管库，**不回来**——存完输入框就该清空。
+   */
+  setProviderKey(
+    kind: "model" | "map",
+    id: string,
+    value: string,
+    slot = "",
+  ) {
+    return this.call<{ ok: boolean; has_key: boolean }>("/v1/providers/keys", {
+      method: "POST",
+      body: JSON.stringify({ kind, id, slot, value }),
+    });
+  }
+
+  /** 删一把 Key。 */
+  deleteProviderKey(kind: "model" | "map", id: string, slot = "") {
+    return this.call<{ ok: boolean; deleted?: boolean }>(
+      "/v1/providers/keys",
+      {
+        method: "DELETE",
+        body: JSON.stringify({ kind, id, slot }),
+      },
+    );
+  }
+
+  /**
+   * 把某家设为当前生效的。
+   *
+   * 模型侧**当场生效**——不用重启 App。
+   */
+  activateProvider(kind: "model" | "map", id: string) {
+    return this.call<ProvidersView>("/v1/providers/activate", {
+      method: "POST",
+      body: JSON.stringify({ kind, id }),
+    });
+  }
+
+  /** 问供应商要模型清单。 */
+  fetchProviderModels(id: string) {
+    return this.call<{ models: string[]; count?: number }>(
+      `/v1/providers/models?id=${encodeURIComponent(id)}`,
+    );
+  }
+
+  /** 试一下这家能不能用。 */
+  testProvider(kind: "model" | "map", id: string, slot = "") {
+    return this.call<{ ok: boolean; model?: string; message?: string }>(
+      "/v1/providers/test",
+      {
+        method: "POST",
+        body: JSON.stringify({ kind, id, slot }),
+      },
+    );
+  }
+
+  /**
+   * 某一天的原始轨迹（坐标 + 停留 + 行程段）。
+   *
+   * **原始坐标只在本机**——这个端点只被本机 App 调用。
+   */
+  observationTrack(date?: string, user?: string) {
+    const q = new URLSearchParams();
+    if (date) q.set("date", date);
+    if (user) q.set("user", user);
+    const suffix = q.toString() ? `?${q.toString()}` : "";
+    return this.call<TrackView>(`/v1/observation/track${suffix}`);
+  }
+
+  // ---------- 约会模式 ----------
+
+  /** 当前进行中的约会模式（没有就是 null）。 */
+  dateMode() {
+    return this.call<{
+      id?: string;
+      start?: string;
+      minutes?: number;
+    } | null>("/v1/date-mode");
+  }
+
+  /** 开始一场约会。 */
+  startDateMode(partner?: string, minutes = 180) {
+    return this.call<{ id?: string; start?: string }>("/v1/date-mode", {
+      method: "POST",
+      body: JSON.stringify({ partner, minutes }),
+    });
+  }
+
+  /** 结束这场约会（权限还原要等系统回报）。 */
+  endDateMode() {
+    return this.call<{ id?: string }>("/v1/date-mode/end", { method: "POST" });
   }
 
   mapProvider() {

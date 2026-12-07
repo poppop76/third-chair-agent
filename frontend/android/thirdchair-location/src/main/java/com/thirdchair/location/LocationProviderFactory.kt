@@ -28,6 +28,10 @@ object LocationProviderFactory {
 
     /** 造一个定位实现；这家没接进来（模块没编 / 类不在）就返回 null。 */
     fun create(provider: MapProvider, context: Context): ILocationProvider? {
+        // 系统定位在**核心模块**里（零依赖、零 key），不用反射。
+        if (provider == MapProvider.SYSTEM) {
+            return SystemLocationProvider(context)
+        }
         val className = "com.thirdchair.location.providers.${provider.classSuffix}LocationProvider"
         return try {
             val type = Class.forName(className)
@@ -41,6 +45,7 @@ object LocationProviderFactory {
 
     /** 这个供应商的实现类在不在。 */
     fun isAvailable(provider: MapProvider): Boolean {
+        if (provider == MapProvider.SYSTEM) return true
         val className = "com.thirdchair.location.providers.${provider.classSuffix}LocationProvider"
         return try {
             Class.forName(className)

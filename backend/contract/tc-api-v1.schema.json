@@ -1954,6 +1954,175 @@
           "$ref": "#/$defs/MapProviderGroup"
         }
       }
+    },
+    "TrackPoint": {
+      "type": "object",
+      "description": "一个采集到的定位点（已经归一成 GCJ-02）。",
+      "properties": {
+        "ts": {
+          "type": "string",
+          "description": "ISO 时间。"
+        },
+        "lng": {
+          "type": "number"
+        },
+        "lat": {
+          "type": "number"
+        },
+        "accuracy_m": {
+          "type": "number"
+        },
+        "speed_mps": {
+          "type": "number"
+        },
+        "provider": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ts",
+        "lng",
+        "lat"
+      ]
+    },
+    "TrackStay": {
+      "type": "object",
+      "description": "一次停留。\n\n阈值：150 米内待够 8 分钟。",
+      "properties": {
+        "start": {
+          "type": "string"
+        },
+        "end": {
+          "type": "string"
+        },
+        "minutes": {
+          "type": "number"
+        },
+        "lng": {
+          "type": "number"
+        },
+        "lat": {
+          "type": "number"
+        },
+        "anchor": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "string",
+          "enum": [
+            "normal",
+            "low"
+          ]
+        }
+      },
+      "required": [
+        "start",
+        "end",
+        "minutes",
+        "lng",
+        "lat"
+      ]
+    },
+    "TrackTrip": {
+      "type": "object",
+      "description": "一段行程（移动段）。\n\n阈值：移动至少 200 米、且至少 1 分钟。\n出行方式按 85 百分位速度判定。",
+      "properties": {
+        "start": {
+          "type": "string"
+        },
+        "end": {
+          "type": "string"
+        },
+        "minutes": {
+          "type": "number"
+        },
+        "distance_m": {
+          "type": "number"
+        },
+        "mode": {
+          "type": "string",
+          "description": "walk / bike / car / unknown"
+        },
+        "mode_confidence": {
+          "type": "number"
+        },
+        "estimated": {
+          "type": "boolean",
+          "description": "是不是估算的（点不够时退化出来的）。"
+        },
+        "from_anchor": {
+          "type": "string"
+        },
+        "to_anchor": {
+          "type": "string"
+        },
+        "path": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          }
+        }
+      },
+      "required": [
+        "start",
+        "end",
+        "minutes",
+        "distance_m",
+        "mode",
+        "path"
+      ]
+    },
+    "TrackView": {
+      "type": "object",
+      "description": "某一天的原始轨迹。\n\n**原始坐标只在本机**——这个接口只被本机 App 调用。",
+      "properties": {
+        "date": {
+          "type": "string"
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TrackPoint"
+          }
+        },
+        "stays": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TrackStay"
+          }
+        },
+        "trips": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TrackTrip"
+          }
+        }
+      },
+      "required": [
+        "date",
+        "points",
+        "stays",
+        "trips"
+      ]
+    },
+    "MapKeysView": {
+      "type": "object",
+      "description": "本机 App 用的地图 key。\n\n**只有这一条接口回显 key**——JS API 的 key 本来就要拼在脚本 URL 上，\n回显不构成新的泄露（真正的边界是包名+签名 SHA1 / IP 白名单）。",
+      "properties": {
+        "amap": {
+          "type": "object",
+          "description": "{ js, js_security, web }"
+        },
+        "baidu": {
+          "type": "object"
+        },
+        "tencent": {
+          "type": "object"
+        }
+      }
     }
   },
   "paths": {
@@ -3449,6 +3618,42 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/$defs/ProviderTestReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/observation/track": {
+      "get": {
+        "summary": "某一天的原始轨迹",
+        "description": "坐标 + 停留 + 行程段。界面用它画「今天走过的路」。\n\n原始坐标**只在本机**：这个接口只被本机 App 调用。",
+        "responses": {
+          "200": {
+            "description": "轨迹",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/TrackView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/map-keys": {
+      "get": {
+        "summary": "本机 App 用的地图 key",
+        "description": "地图的 key 必须回到网页层（JS API 的 key 在脚本 URL 上，Web 服务的 key 在 query 上），\n所以这把接口单独回显。别的接口一律只说「有没有」。",
+        "responses": {
+          "200": {
+            "description": "key 清单",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/MapKeysView"
                 }
               }
             }

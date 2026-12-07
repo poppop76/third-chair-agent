@@ -371,6 +371,20 @@
       100% { transform: scale(1) rotate(0deg); }
     }
 .map-pin { animation: pinFloat 3.4s ease-in-out infinite; }
+
+/*
+ * 「我在这儿」的扩散光晕。
+
+ * 为什么要它：真实底图上一个小蓝点根本看不见——
+ * 之前那个 16px 的点，在高德底图上等于没有。
+ * 现在是一圈往外扩的蓝晕 + 一个深蓝实心点。
+ */
+@keyframes pinHalo {
+  0%   { transform: scale(0.45); opacity: 0.75; }
+  70%  { transform: scale(1.15); opacity: 0; }
+  100% { transform: scale(1.15); opacity: 0; }
+}
+.pin-halo { animation: pinHalo 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
 .map-pin:nth-of-type(2) { animation-delay: 0.7s; }
 .map-pin:nth-of-type(3) { animation-delay: 1.4s; }
 .route-dash { stroke-dasharray: 7 7; animation: dashMarch 1.4s linear infinite; }

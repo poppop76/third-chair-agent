@@ -73,7 +73,8 @@ object ProviderAvailability {
             ProviderStatus(
                 id = p.id,
                 displayName = p.displayName,
-                keyConfigured = !meta[p.manifestKeyName].isNullOrBlank(),
+                // 系统定位不要 key，所以恒为「配好了」。
+                keyConfigured = !p.needsKey || !meta[p.manifestKeyName].isNullOrBlank(),
                 routeKeyConfigured = !meta[p.routeManifestKeyName].isNullOrBlank(),
                 nativeCoordinateSystem = p.nativeCoordinateSystem.id,
                 keyHint = p.keyHint,

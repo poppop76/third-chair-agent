@@ -61,6 +61,32 @@ interface TCNotifyPlugin {
   notify(o: { title: string; text: string }): Promise<void>;
 }
 
+/** 后台定位采集的状态。 */
+export interface LocationStatus {
+  /** 前台定位（精确或大致，有一个就行）。 */
+  foreground: boolean;
+  /** 精确位置。 */
+  precise: boolean;
+  /** 后台定位（Android 11+ 要单独开「始终允许」）。 */
+  background: boolean;
+  /** 通知权限（Android 13+ 前台服务要靠它）。 */
+  notification: boolean;
+  /** 三样都齐了才能后台采集。 */
+  can_collect: boolean;
+  /** 采集服务是不是在跑。 */
+  service_running: boolean;
+  /** 现在用哪家定位。 */
+  provider: string;
+}
+
+interface TCLocationPlugin {
+  status(): Promise<LocationStatus>;
+  start(o: { provider?: string; intervalMs?: number }): Promise<void>;
+  stop(): Promise<void>;
+  openBackgroundSettings(): Promise<void>;
+  requestIgnoreBatteryOptimizations(): Promise<void>;
+}
+
 interface TCPermissionsPlugin {
   check(): Promise<Record<string, string>>;
   request(o: { permission: string }): Promise<
@@ -72,6 +98,7 @@ interface TCPermissionsPlugin {
 const TCEngine = registerPlugin<TCEnginePlugin>("TCEngine");
 const TCNotify = registerPlugin<TCNotifyPlugin>("TCNotify");
 const TCPermissions = registerPlugin<TCPermissionsPlugin>("TCPermissions");
+const TCLocation = registerPlugin<TCLocationPlugin>("TCLocation");
 
 /** 现在是不是跑在原生壳里。 */
 export function isNative(): boolean {
@@ -231,5 +258,94 @@ export async function requestBackgroundLocation(): Promise<void> {
     await TCPermissions.requestBackgroundLocation();
   } catch {
     /* 用户拒绝或者系统不给开。 */
+  }
+}
+
+// --------------------------------------------------------------------------
+// 后台定位采集
+// --------------------------------------------------------------------------
+
+/**
+ * 后台定位采集的现状。
+ *
+ * 不在原生里（浏览器开发）时返回 null —— 那时候没有后台采集这回事，
+ * 上层据此只做「一次性定位」，不做「一直记着」。
+ */
+export async function locationStatus(): Promise<LocationStatus | null> {
+  if (!isNative()) return null;
+  try {
+    return await TCLocation.status();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 起后台采集。
+ *
+ * ## 为什么要「一直开着」
+ *
+ * 记录行程本来就需要后台采集——用户不可能一直把 App 开着。
+ * 权限是**两半**：
+ *   - 前台定位（弹窗）：能拿到位置；
+ *   - 后台定位（Android 11+ 跳设置页）：关了 App 还在记。
+ *
+ * 少了后半截，一退出 App 就不动了。
+ *
+ * ## 为什么在这里而不是让引擎自己起
+ *
+ * 前台服务是**系统概念**：要通知、要权限、要用户看得见的常驻条。
+ * 放在原生侧，网页层只管「要不要开」。
+ */
+export async function startBackgroundLocation(
+  provider = "system",
+  intervalMs = 20_000,
+): Promise<boolean> {
+  if (!isNative()) return false;
+  try {
+    await TCLocation.start({ provider, intervalMs });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 停掉后台采集（用户不想被记的时候）。 */
+export async function stopBackgroundLocation(): Promise<void> {
+  if (!isNative()) return;
+  try {
+    await TCLocation.stop();
+  } catch {
+    /* 停了就行。 */
+  }
+}
+
+/**
+ * 跳到「本应用的位置权限」设置页。
+ *
+ * Android 11 起后台定位**不给弹窗**，只能让用户自己进设置里
+ * 把「位置信息 -> 权限」改成「始终允许」。
+ */
+export async function openBackgroundLocationSettings(): Promise<void> {
+  if (!isNative()) return;
+  try {
+    await TCLocation.openBackgroundSettings();
+  } catch {
+    /* 打不开就算了，界面里已经说了去哪开。 */
+  }
+}
+
+/**
+ * 让系统弹「忽略电池优化」的对话框。
+ *
+ * 不豁免的话，国产 ROM 几分钟就把采集服务杀了。
+ * 失败不报错——只是费电一点，功能不受影响。
+ */
+export async function requestIgnoreBatteryOptimizations(): Promise<void> {
+  if (!isNative()) return;
+  try {
+    await TCLocation.requestIgnoreBatteryOptimizations();
+  } catch {
+    /* 不给就算了。 */
   }
 }

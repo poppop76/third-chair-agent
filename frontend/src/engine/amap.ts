@@ -1,4 +1,5 @@
 import { wgs84ToGcj02 } from "./gcj02";
+import { engineConfig } from "./native";
 
 /**
  * 高德地图 JS API（浏览器端）。
@@ -10,12 +11,18 @@ import { wgs84ToGcj02 } from "./gcj02";
  *     })(["<你的key>", [地图边界], "https://webapi.amap.com", 1, "2.3.5.6", ...])
  *
  * 打进包里就等于把 key 焊死，换 key 要重新下载整个文件。
- * 所以走官方推荐的动态 script 注入，key 从构建配置里读。
+ * 所以走官方推荐的动态 script 注入，key 从**运行时**读。
  *
- * ## key 从哪来
+ * ## key 从哪来（两个来源，先到先得）
  *
- * `VITE_AMAP_JS_KEY`（`.env.local`，gitignore）。
- * 仓库里只留 `.env.example`（空占位）。
+ * 1. **用户在 App 里填的**（`/v1/map-keys`，设备域的保管库）
+ *    —— 这是开源项目该有的样子：每个用户用自己的 key。
+ * 2. **构建时注入的**（`VITE_AMAP_JS_KEY`，只在开发机上有）
+ *    —— 开发时图省事用的；正式发布不该指望它。
+ *
+ * 为什么运行时读得到：地图 key **本来就要**拼在脚本 URL 上
+ * （JS API 的 key 是 URL 参数），所以回显给本机 App 不构成新的泄露——
+ * 真正的边界是高德那套：key 绑包名 + 签名 SHA1，或者 IP 白名单。
  *
  * ## 加载失败怎么办
  *
@@ -23,8 +30,63 @@ import { wgs84ToGcj02 } from "./gcj02";
  * 退回纸片拼贴的示意地图，不能白屏。
  */
 
-/** 构建时注入的 JS API key。 */
-export function amapKey(): string {
+/** 运行时拿到的地图 key（缓存，避免每次都问一遍引擎）。 */
+let runtimeKeys: { js: string; js_security: string; web: string } | null = null;
+let runtimeKeysPromise: Promise<{
+  js: string;
+  js_security: string;
+  web: string;
+}> | null = null;
+
+/**
+ * 问设备域要地图 key。
+ *
+ * 设备域没起来 / 没配 key / 不在原生里 —— 都返回空串，
+ * 上层据此回落到构建时注入的那把。
+ */
+async function fetchRuntimeKeys(): Promise<{
+  js: string;
+  js_security: string;
+  web: string;
+}> {
+  if (runtimeKeys) return runtimeKeys;
+  if (runtimeKeysPromise) return runtimeKeysPromise;
+  runtimeKeysPromise = (async () => {
+    const empty = { js: "", js_security: "", web: "" };
+    try {
+      const cfg = await engineConfig();
+      if (!cfg) return empty;
+      const res = await fetch(`${cfg.baseUrl}/v1/map-keys`, {
+        headers: { authorization: `Bearer ${cfg.token}` },
+      });
+      if (!res.ok) return empty;
+      const data = (await res.json()) as Record<string, Record<string, string>>;
+      const amap = data["amap"] ?? {};
+      runtimeKeys = {
+        js: amap["js"] ?? "",
+        js_security: amap["js_security"] ?? "",
+        web: amap["web"] ?? "",
+      };
+      return runtimeKeys;
+    } catch {
+      return empty;
+    } finally {
+      runtimeKeysPromise = null;
+    }
+  })();
+  return runtimeKeysPromise;
+}
+
+/** 忘掉缓存的 key（用户在设置页改了 key 之后要调）。 */
+export function resetAmapKeys(): void {
+  runtimeKeys = null;
+  runtimeKeysPromise = null;
+}
+
+/** Web 端(JS API) 的 key。 */
+export async function amapKey(): Promise<string> {
+  const rt = await fetchRuntimeKeys();
+  if (rt.js) return rt.js;
   return (import.meta.env.VITE_AMAP_JS_KEY as string | undefined) ?? "";
 }
 
@@ -43,13 +105,25 @@ export function amapKey(): string {
  * 之后再设 `_AMapSecurityConfig` 没有任何效果，而且**不报错**，
  * 只是所有请求静默失败。这个坑很难查。
  */
-export function amapSecurityCode(): string {
+export async function amapSecurityCode(): Promise<string> {
+  const rt = await fetchRuntimeKeys();
+  if (rt.js_security) return rt.js_security;
   return (import.meta.env.VITE_AMAP_SECURITY_CODE as string | undefined) ?? "";
+}
+
+/** Web 服务的 key（算路、逆地理编码、POI 搜索）。 */
+export async function amapWebKey(): Promise<string> {
+  const rt = await fetchRuntimeKeys();
+  if (rt.web) return rt.web;
+  return (import.meta.env.VITE_AMAP_ROUTE_KEY as string | undefined) ?? "";
 }
 
 type AMapNS = {
   version?: string;
-  Map?: new (container: string | HTMLElement, opts: Record<string, unknown>) => AMapInstance;
+  Map?: new (
+    container: string | HTMLElement,
+    opts: Record<string, unknown>,
+  ) => AMapInstance;
   [k: string]: unknown;
 };
 
@@ -59,6 +133,14 @@ export interface Located {
   lat: number;
   /** 精度（米）。 */
   accuracy: number;
+}
+
+/** 折线。核心类（不是插件），所以在 WebView 里也能用。 */
+export interface AMapPolyline {
+  setPath?(path: unknown[]): void;
+  setOptions?(opts: Record<string, unknown>): void;
+  destroy?(): void;
+  on?(event: string, cb: (e: unknown) => void): void;
 }
 
 export interface AMapInstance {
@@ -81,6 +163,8 @@ export interface AMapInstance {
   destroy(): void;
   on?(event: string, cb: (e: unknown) => void): void;
   off?(event: string, cb: (e: unknown) => void): void;
+  /** 折线。**核心类**，不受插件 CDN 的影响。 */
+  Polyline?: new (opts: Record<string, unknown>) => AMapPolyline;
 }
 
 let loading: Promise<AMapNS> | null = null;
@@ -92,36 +176,37 @@ let loading: Promise<AMapNS> | null = null;
  */
 export function loadAmap(): Promise<AMapNS> {
   if (loading) return loading;
-  const key = amapKey();
-  if (!key) {
-    return Promise.reject(new Error("没配高德 JS API 的 key（VITE_AMAP_JS_KEY）"));
-  }
-  loading = new Promise<AMapNS>((resolve, reject) => {
+  loading = (async () => {
+    const key = await amapKey();
+    if (!key) {
+      throw new Error("没配高德 JS API 的 key（去「我的 → 地图与定位」填一下）");
+    }
     const w = window as unknown as {
       AMap?: AMapNS;
       _AMapSecurityConfig?: { securityJsCode: string };
     };
     if (w.AMap) {
-      resolve(w.AMap);
-      return;
+      return w.AMap;
     }
 
     // **先设安全密钥，再加载 JS。** 顺序反了不报错，只是全部请求静默失败。
-    const code = amapSecurityCode();
+    const code = await amapSecurityCode();
     if (code) {
       w._AMapSecurityConfig = { securityJsCode: code };
     }
 
-    const s = document.createElement("script");
-    s.src = `https://webapi.amap.com/maps?v=2.0&key=${encodeURIComponent(key)}`;
-    s.async = true;
-    s.onload = () => {
-      if (w.AMap) resolve(w.AMap);
-      else reject(new Error("高德 JS 加载了，但没有 AMap 全局对象"));
-    };
-    s.onerror = () => reject(new Error("高德 JS 加载失败（没网或 key 无效）"));
-    document.head.appendChild(s);
-  });
+    return new Promise<AMapNS>((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = `https://webapi.amap.com/maps?v=2.0&key=${encodeURIComponent(key)}`;
+      s.async = true;
+      s.onload = () => {
+        if (w.AMap) resolve(w.AMap);
+        else reject(new Error("高德 JS 加载了，但没有 AMap 全局对象"));
+      };
+      s.onerror = () => reject(new Error("高德 JS 加载失败（没网或 key 无效）"));
+      document.head.appendChild(s);
+    });
+  })();
   return loading;
 }
 
@@ -186,4 +271,90 @@ function browserGeolocation(timeoutMs: number): Promise<Located> {
       },
     );
   });
+}
+
+// --------------------------------------------------------------------------
+// Web 服务：算路、逆地理编码、POI 搜索
+// --------------------------------------------------------------------------
+
+/** 高德 Web 服务的统一入口。所有请求都带 key。 */
+async function amapWeb(
+  path: string,
+  params: Record<string, string>,
+): Promise<any | null> {
+  const key = await amapWebKey();
+  if (!key) return null;
+  const q = new URLSearchParams({ ...params, key });
+  try {
+    const res = await fetch(`https://restapi.amap.com${path}?${q.toString()}`);
+    const data = (await res.json()) as any;
+    if (String(data?.status) !== "1") return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 逆地理编码：坐标 -> 门牌地址。
+ *
+ * 用途：把「我在哪」变成「我在 XX 路 XX 号」——
+ * 用户看得懂，模型也读得懂（不用去猜坐标）。
+ */
+export async function amapRegeo(lng: number, lat: number): Promise<string> {
+  const data = await amapWeb("/v3/geocode/regeo", {
+    location: `${lng},${lat}`,
+    extensions: "base",
+  });
+  const comp = data?.regeocode?.addressComponent;
+  const poi = data?.regeocode?.formatted_address ?? "";
+  const parts: string[] = [];
+  if (poi) parts.push(String(poi));
+  if (!poi && comp) {
+    const seg = [comp.province, comp.city, comp.district, comp.township].filter(
+      Boolean,
+    );
+    if (seg.length) parts.push(seg.join(""));
+  }
+  return parts.join(" ");
+}
+
+/** 一个 POI。 */
+export interface Poi {
+  id: string;
+  name: string;
+  address: string;
+  lng: number;
+  lat: number;
+  type: string;
+}
+
+/**
+ * POI 搜索（周边）。
+ *
+ * 用途：约会的地点（「找个附近的咖啡馆」）、
+ * 以及把「他说去 XX」变成地图上的一个点。
+ */
+export async function amapPoiSearch(
+  keyword: string,
+  near: { lng: number; lat: number },
+  radius = 3000,
+): Promise<Poi[]> {
+  const data = await amapWeb("/v3/place/around", {
+    keywords: keyword,
+    location: `${near.lng},${near.lat}`,
+    radius: String(radius),
+    sortrule: "distance",
+    extensions: "base",
+  });
+  const list = data?.pois;
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, 20).map((p: any) => ({
+    id: String(p.id ?? ""),
+    name: String(p.name ?? ""),
+    address: String(p.address ?? ""),
+    lng: Number(p.location?.lng ?? 0),
+    lat: Number(p.location?.lat ?? 0),
+    type: String(p.type ?? ""),
+  }));
 }

@@ -174,6 +174,13 @@ def _p_observation_routes(query: dict, body: dict, path: dict) -> dict:
     return {"segments": body.get("segments")}
 
 
+def _p_observation_track(query: dict, body: dict, path: dict) -> dict:
+    return {
+        "user": _q(query, "user"),
+        "date": _q(query, "date") or "",
+    }
+
+
 def _p_map_provider_set(query: dict, body: dict, path: dict) -> dict:
     return {
         "selected": body.get("selected"),
@@ -343,6 +350,7 @@ _ROUTES: list[tuple[str, str, str, Callable[[dict, dict, dict], dict]]] = [
     ("GET", "/v1/observation", "observation", _p_observation),
     ("POST", "/v1/observation/points", "observation.points", _p_observation_points),
     ("POST", "/v1/observation/routes", "observation.routes", _p_observation_routes),
+    ("GET", "/v1/observation/track", "observation.track", _p_observation_track),
     ("GET", "/v1/map-provider", "map_provider.get", _p_empty),
     ("PUT", "/v1/map-provider", "map_provider.set", _p_map_provider_set),
     ("GET", "/v1/model-config", "model_config.get", _p_empty),
@@ -353,6 +361,7 @@ _ROUTES: list[tuple[str, str, str, Callable[[dict, dict, dict], dict]]] = [
     ("DELETE", "/v1/providers/keys", "providers.key.delete", _p_provider_key_delete),
     ("POST", "/v1/providers/activate", "providers.activate", _p_provider_activate),
     ("GET", "/v1/providers/models", "providers.models", _p_provider_models),
+    ("GET", "/v1/map-keys", "map_keys.get", _p_empty),
     ("POST", "/v1/providers/test", "providers.test", _p_provider_test),
     ("GET", "/v1/persona", "persona.get", _p_empty),
     ("PUT", "/v1/persona", "persona.set", _p_persona_set),

@@ -826,6 +826,101 @@ class ThirdChair:
         except KeyError as exc:
             raise ValueError(str(exc)) from exc
 
+    def observation_track(self, user: str | None = None,
+                          date: str = "") -> dict:
+        """某一天的**原始轨迹**（坐标 + 停留 + 行程段）。
+
+        ## 为什么 observation_view 不够
+
+        observation_view 给的是**锚点**（「家 -> 公司」这种），
+        界面画不出线——它没有坐标。
+
+        而这个接口给的是**坐标序列**（已经在采集层归一成 GCJ-02），
+        界面能直接画出「今天走过的路」，还能点开某一段看
+        「这段多长、多久、是什么方式」。
+
+        ## 隐私
+
+        原始坐标**只在本机**：这个接口只被本机的 App 调用，
+        地址是 127.0.0.1 上的随机端口 + 每次启动重新生成的令牌。
+        原始坐标不上云——这是产品的承诺，这条接口不破坏它。
+
+        ## 阈值（跟采集层一致）
+
+            停留  150 米内待够 8 分钟
+            行程  移动至少 200 米、且至少 1 分钟
+            方式  85 百分位速度：<7 走路 / 7~20 骑车 / >=20 开车
+        阈值不在这里重新定义 —— 直接用采集层的那一套，
+        免得两处漂移（这个项目最烦的就是「两个地方各写一个阈值」）。
+        """
+        if self.collector is None:
+            return {"date": date, "points": [], "stays": [], "trips": []}
+        from ..memory import collector as _collector
+        u = user or self.user
+        try:
+            allpts = self.collector.buffer.load(u)
+        except Exception:
+            allpts = []
+        if not allpts:
+            return {"date": date, "points": [], "stays": [], "trips": []}
+
+        # 按**本地日期**筛（用户看的是「今天」）。
+        def local_date(p) -> str:
+            return p.ts.astimezone().strftime("%Y-%m-%d")
+
+        if date:
+            pts = [p for p in allpts if local_date(p) == date]
+        else:
+            pts = [p for p in allpts
+                   if local_date(p) == local_date(allpts[-1])]
+        if not pts:
+            return {"date": date, "points": [], "stays": [], "trips": []}
+
+        stays, trips = _collector.segment(pts, finalize=True)
+
+        out_points = [
+            {
+                "ts": p.ts.isoformat(),
+                "lng": round(p.lon, 6),
+                "lat": round(p.lat, 6),
+                "accuracy_m": p.accuracy_m,
+                "speed_mps": p.speed_mps,
+                "provider": p.provider,
+            }
+            for p in pts
+        ]
+        out_stays = []
+        for seg in stays:
+            out_stays.append({
+                "start": seg.start.isoformat(),
+                "end": seg.end.isoformat(),
+                "minutes": round(seg.minutes, 1),
+                "lng": round(sum(p.lon for p in seg.points) / len(seg.points), 6),
+                "lat": round(sum(p.lat for p in seg.points) / len(seg.points), 6),
+                "anchor": seg.anchor,
+                "confidence": seg.confidence,
+            })
+        out_trips = []
+        for seg in trips:
+            out_trips.append({
+                "start": seg.start.isoformat(),
+                "end": seg.end.isoformat(),
+                "minutes": round(seg.minutes, 1),
+                "distance_m": round(seg.distance_m, 1),
+                "mode": seg.mode,
+                "mode_confidence": round(seg.mode_confidence, 3),
+                "estimated": seg.estimated,
+                "from_anchor": seg.from_anchor,
+                "to_anchor": seg.to_anchor,
+                "path": [[round(p.lon, 6), round(p.lat, 6)] for p in seg.points],
+            })
+        return {
+            "date": date or local_date(pts[-1]),
+            "points": out_points,
+            "stays": out_stays,
+            "trips": out_trips,
+        }
+
     def observation_view(self, user: str | None = None) -> dict:
         """给前端渲染用的数据视图（**按权限裁剪**）。
 
@@ -2266,6 +2361,10 @@ class ThirdChair:
         except Exception:
             pass
         return self.registry.view()
+
+    def map_keys(self) -> dict:
+        """给本机 App 用的地图 key（见 registry.map_keys 的说明）。"""
+        return self.registry.map_keys()
 
     def fetch_provider_models(self, provider_id: str) -> dict:
         """问供应商要模型清单。"""

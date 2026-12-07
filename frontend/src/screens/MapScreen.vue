@@ -2,65 +2,88 @@
 /**
  * 足迹地图页。
  *
+ * ## 这一页现在显示什么
+ *
+ * 三样，全是**真实数据**：
+ *
+ *  1. **我在这儿** —— 一次性定位（网页定位 + 本地转 GCJ-02）。
+ *  2. **今天走过的路** —— 设备域算出来的行程段，**点一段能看这段多长、多久**。
+ *  3. **停留点** —— 150 米内待够 8 分钟才算一个。
+ *
+ * ## 为什么地图上的东西这么少
+ *
+ * 因为真的就这么少。写死的假地点会让用户以为「App 知道我没去过的地方」，
+ * 那比空地图糟得多。
+ *
  * ## 底图：真地图，失败就退回纸片拼贴
  *
  * 有高德 JS API 的 key 时，相框里是**真地图**；
- * 没 key / 没网 / key 失效时，退回原型的纸片拼贴示意——
- * **不能白屏**。
+ * 没 key / 没网 / key 失效时，退回纸片示意——**不能白屏**。
  *
- * ## 点位：现在还没有
+ * ## 高德插件为什么用不了
  *
- * 设备的观察数据只给**聚合值**（哪天出去多远、待了多久），
- * **不给坐标**——原始坐标不上云是产品的隐私承诺。
+ * 高德 JS 的 `Driving` / `Walking` / `Transit` / `Geolocation` 都是**插件**，
+ * 插件脚本从 `jsapi-service.amap.com` 下载。那个 CDN 只对
+ * `https://webapi.amap.com` 的来源返回内容；Capacitor 的 WebView 来源是
+ * `https://localhost` —— 它**返回 0 字节的空脚本**，插件永远注册不上
+ * （真机抓包确认过）。
  *
- * 所以这里**不摆演示点位**。摆了就等于在正式界面里
- * 显示用户没去过的地方。
- *
- * 真点位要等三件事接上：原生采集 -> 设备域算停留 -> 界面钉出来。
- * 在那之前，这页就一张空地图 + 一句「还没有足迹」。
+ * 所以：算路 / 地理编码 / POI 搜索走**高德 Web 服务**（用户自己的 key），
+ * 画线用 JS API 的 **Polyline**（核心类，不是插件，一直都在）。
  */
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { showToast } from "@/engine/toast";
 
 import BottomNav from "@/components/BottomNav.vue";
-import { amapLocate, loadAmap, type AMapInstance, type Located } from "@/engine/amap";
+import {
+  amapLocate,
+  amapPoiSearch,
+  amapRegeo,
+  amapWebKey,
+  loadAmap,
+  type AMapInstance,
+  type AMapPolyline,
+  type Located,
+  type Poi,
+} from "@/engine/amap";
+import { currentBinding } from "@/engine/binding";
 import { EngineClient } from "@/engine/client";
 import {
   checkPermissions,
   engineConfig,
+  locationStatus,
+  openBackgroundLocationSettings,
+  requestBackgroundLocation,
+  requestIgnoreBatteryOptimizations,
   requestPermission,
+  startBackgroundLocation,
+  stopBackgroundLocation,
 } from "@/engine/native";
+import type { TrackStay, TrackTrip, TrackView } from "@/engine/types";
 
 const emit = defineEmits<{
   (e: "change", tab: "chat" | "map" | "memory" | "me"): void;
 }>();
 
-/** 地图上的一枚贴纸坐标。 */
+/** 地图上的一枚贴纸（这里只放停留点）。 */
 type Pin = {
   key: string;
   title: string;
-  tag: string;
   note: string;
-  /** 约会心愿 / 情绪打卡 */
-  kind: string;
-  /** 真地图用的经纬度 */
   lng: number;
   lat: number;
-  /** 纸片示意用的相框内百分比位置 */
-  x: number;
-  y: number;
-  tone: "yellow" | "pink" | "blue" | "coral";
 };
 
+const FILTERS = ["全部", "停留", "行程"];
 
-const FILTERS = ["全部", "约会心愿", "情绪打卡"];
-
-const pins = ref<Pin[]>([]);
 const filter = ref("全部");
 const dateMode = ref(false);
 const selected = ref<Pin | null>(null);
-const demo = ref(true);
-const routeSummary = ref("还没有记录");
+
+/** 有没有绑定对象。约会模式**必须**有对象才能开。 */
+const hasPartner = ref(false);
+
+// ---- 定位 ----
 
 /**
  * 定位权限的现状。
@@ -71,40 +94,178 @@ const routeSummary = ref("还没有记录");
  * - prompt   可以弹窗申请
  */
 const locPerm = ref<"unknown" | "granted" | "denied" | "prompt">("unknown");
-/** 观察层有数据没有。 */
-const hasDays = ref(false);
-
+/** 后台定位（Android 11+ 要单独开「始终允许」）。 */
+const backgroundLocation = ref(false);
+/** 采集服务是不是在跑。 */
+const serviceRunning = ref(false);
 /** 我现在在哪。坐标是 GCJ02（跟底图一套）。 */
 const myPos = ref<Located | null>(null);
 /** 正在定位。 */
 const locating = ref(false);
-/** 定位失败的原因。 */
-const locateError = ref("");
+/** 我在哪儿（逆地理编码出来的地址）。 */
+const myAddress = ref("");
+
+// ---- 轨迹（真实数据） ----
+
+const track = ref<TrackView | null>(null);
+const stays = computed<TrackStay[]>(() => track.value?.stays ?? []);
+const trips = computed<TrackTrip[]>(() => track.value?.trips ?? []);
+/** 正在看第几段行程（-1 = 没选）。 */
+const activeTrip = ref(-1);
+/** 正在看第几段路线。 */
+const activeLeg = ref(-1);
+
+// ---- 算路 ----
+
+/** 算路的两种方式。 */
+const ROUTE_MODES = [
+  { id: "walk", name: "步行" },
+  { id: "drive", name: "驾车" },
+  { id: "transit", name: "公交" },
+] as const;
+const ROUTE_MODE_NAME: Record<string, string> = {
+  walk: "步行",
+  drive: "驾车",
+  transit: "公交/地铁",
+};
+type RouteMode = "walk" | "drive" | "transit";
+const routeMode = ref<RouteMode>("walk");
+
+/** 路线的一段。 */
+type RouteLeg = {
+  /** 这一段多长（米）。 */
+  distance: number;
+  /** 这一段多久（分钟）。 */
+  minutes: number;
+  /** 这一段的说明。 */
+  instruction: string;
+  /** 坐的是哪条线（公交/地铁才有）。 */
+  transit: string;
+  /** 这一段的坐标。 */
+  path: [number, number][];
+};
+
+/** 画出来的路线（经纬度序列，GCJ02）。 */
+const routePts = ref<[number, number][]>([]);
+const routeLegs = ref<RouteLeg[]>([]);
+const routeInfo = ref("");
+const routing = ref(false);
+
+/** 搜地点。 */
+const placeKeyword = ref("");
+const places = ref<Poi[]>([]);
+const searching = ref(false);
+const searchedOnce = ref(false);
+
+// ---- 约会模式 ----
+
+type DateSession = { id: string; start: string; minutes: number };
+const dateModeSession = ref<DateSession | null>(null);
 
 // ---- 真地图 ----
+
 const mapEl = ref<HTMLElement | null>(null);
 const amap = ref<AMapInstance | null>(null);
 const mapReady = ref(false);
-/**
- * 地图动过的次数。
- *
- * 贴纸钉在**地点**上，不在屏幕上——地图一平移一缩放，
- * 贴纸的像素位置就得重算。这个计数器用来触发重渲染。
- */
+const mapFallbackText = ref("底图还没加载出来");
+/** 地图动过的次数（贴纸位置要跟着重算）。 */
 const mapTick = ref(0);
+/** 画出来的折线（画新的之前先把旧的清掉）。 */
+const polylines = ref<AMapPolyline[]>([]);
 
+// --------------------------------------------------------------------------
 
 const visiblePins = computed(() => {
-  let list = pins.value;
-  if (filter.value !== "全部") {
-    list = list.filter((p) => p.kind === filter.value);
-  }
-  if (!dateMode.value) {
-    // 约会模式的隐藏打卡点，只在约会模式开着时出现。
-    list = list.filter((p) => p.key !== "p4");
-  }
-  return list;
+  if (filter.value === "行程") return [];
+  return stays.value.map((s, i) => ({
+    key: `stay-${i}`,
+    title: formatDuration(s.minutes),
+    note: `${s.anchor || "待着的地方"} · ${formatClock(s.start)}`,
+    lng: s.lng,
+    lat: s.lat,
+  }));
 });
+
+/** 今天概览。 */
+const todaySummary = computed(() => {
+  if (!trips.value.length && !stays.value.length) return "今天还没有记录";
+  const km = trips.value.reduce((a, t) => a + (t.distance_m || 0), 0) / 1000;
+  return `今天 ${km.toFixed(1)}km · ${stays.value.length} 个停留`;
+});
+
+/** 该不该显示定位状态卡。 */
+const needPermissionHelp = computed(
+  () => locPerm.value !== "granted" || !backgroundLocation.value || locating.value,
+);
+
+const permissionTitle = computed(() => {
+  if (locPerm.value === "prompt") return "要记足迹，先得知道你在哪";
+  if (locPerm.value === "denied") return "定位被拒绝了";
+  if (!backgroundLocation.value) return "还差一步：让它关着 App 也记";
+  return "正在定位…";
+});
+
+const permissionBadge = computed(() => {
+  if (locPerm.value === "prompt") return "未开启";
+  if (locPerm.value === "denied") return "已拒绝";
+  if (!backgroundLocation.value) return "仅前台";
+  return "一直开着";
+});
+
+const permissionHint = computed(() => {
+  if (locPerm.value === "prompt")
+    return "开了定位，App 才认得出「你们在同一个地方待了多久」。原始坐标只留在这台设备上。";
+  if (locPerm.value === "denied")
+    return "定位被拒绝，足迹就记不了。到系统设置里可以再打开。";
+  if (!backgroundLocation.value)
+    return "Android 不给后台定位发弹窗，得去系统设置里把位置权限改成「始终允许」。这样把 App 关掉也在记。";
+  return "定位开着，采集器会在后台记。";
+});
+
+// --------------------------------------------------------------------------
+// 小工具
+// --------------------------------------------------------------------------
+
+const MODE_ICON: Record<string, string> = {
+  walk: "🚶",
+  bike: "🚲",
+  car: "🚗",
+  unknown: "•",
+};
+
+function formatDuration(minutes: number): string {
+  const m = Math.round(minutes);
+  if (m < 60) return `${m} 分钟`;
+  const h = Math.floor(m / 60);
+  const rest = m % 60;
+  return rest ? `${h} 小时 ${rest} 分` : `${h} 小时`;
+}
+
+function formatDistance(meters: number): string {
+  if (!meters) return "0 米";
+  if (meters < 1000) return `${Math.round(meters)} 米`;
+  return `${(meters / 1000).toFixed(1)} 公里`;
+}
+
+function formatClock(iso: string): string {
+  try {
+    const d = new Date(iso);
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  } catch {
+    return "";
+  }
+}
+
+function tripTitle(t: TrackTrip): string {
+  const from = t.from_anchor || "某处";
+  const to = t.to_anchor || "某处";
+  if (from === to) return `${from}附近转了转`;
+  return `${from} → ${to}`;
+}
+
+// --------------------------------------------------------------------------
+// 贴纸位置
+// --------------------------------------------------------------------------
 
 /**
  * 贴纸的位置。
@@ -113,29 +274,19 @@ const visiblePins = computed(() => {
  * 不能按百分比摆（那会随缩放漂移）。
  */
 function pinStyle(p: Pin) {
-  // 读一下 mapTick —— 地图动过就重新算位置（见 initMap 里的事件绑定）。
   void mapTick.value;
   if (amap.value) {
     try {
       const pt = amap.value.lngLatToContainer([p.lng, p.lat]);
       return { left: `${pt.x}px`, top: `${pt.y}px` };
     } catch {
-      /* 地图还没就绪，先按百分比摆。 */
+      /* 地图还没就绪。 */
     }
   }
-  return { left: `${p.x}%`, top: `${p.y}%` };
+  return { left: "50%", top: "50%" };
 }
 
-function pick(p: Pin) {
-  selected.value = p;
-}
-
-/**
- * 「我在这儿」贴纸的位置。
- *
- * 跟别的贴纸一样要用经纬度转屏幕像素——
- * 钉在**地点**上，不是钉在屏幕上。
- */
+/** 「我在这儿」贴纸的位置。 */
 function myPosStyle() {
   void mapTick.value;
   if (amap.value && myPos.value) {
@@ -149,10 +300,13 @@ function myPosStyle() {
   return { left: "50%", top: "50%" };
 }
 
-function toggleDateMode() {
-  dateMode.value = !dateMode.value;
-  showToast(dateMode.value ? "约会模式已开启" : "约会模式已关闭", "success");
+function pick(p: Pin) {
+  selected.value = p;
 }
+
+// --------------------------------------------------------------------------
+// 地图
+// --------------------------------------------------------------------------
 
 /** 加载真地图。失败就留在纸片示意上。 */
 async function initMap() {
@@ -174,45 +328,111 @@ async function initMap() {
     map.on?.("mapmove", onMove);
     map.on?.("zoomchange", onMove);
   } catch (err) {
-    // 没 key / 没网 / key 失效——纸片示意顶上，不白屏。
-    showToast((err as Error).message, "error");
+    mapFallbackText.value = (err as Error).message;
+    showToast((err as Error).message, "warn");
   }
 }
+
+/** 清掉画过的折线。 */
+function clearPolylines() {
+  for (const p of polylines.value) {
+    try {
+      p.destroy?.();
+    } catch {
+      /* 忽略。 */
+    }
+  }
+  polylines.value = [];
+}
+
+/**
+ * 画一条折线。
+ *
+ * Polyline 是**核心类**，不是插件 —— 在 WebView 里一直都在。
+ */
+function drawLine(
+  path: [number, number][],
+  color: string,
+  weight = 6,
+  showDir = false,
+): AMapPolyline | null {
+  const map = amap.value;
+  if (!map?.Polyline || !path.length) return null;
+  try {
+    const line = new map.Polyline({
+      path,
+      strokeColor: color,
+      strokeWeight: weight,
+      strokeOpacity: 0.92,
+      lineJoin: "round",
+      lineCap: "round",
+      showDir: showDir,
+      zIndex: 40,
+    });
+    polylines.value.push(line);
+    return line;
+  } catch {
+    return null;
+  }
+}
+
+/** 把地图挪到某一段上，并把它单独画亮。 */
+function focusPath(path: [number, number][], color = "#1D4ED8") {
+  clearPolylines();
+  if (!path.length) return;
+  drawLine(path, color, 8);
+  try {
+    amap.value?.setFitView?.();
+  } catch {
+    /* 忽略。 */
+  }
+}
+
+// --------------------------------------------------------------------------
+// 定位
+// --------------------------------------------------------------------------
 
 /**
  * 真的问一次「我在哪」。
  *
- * 定位完把地图挪过去，钉一个「我在这儿」的贴纸。
+ * 定位完把地图挪过去，钉一个「我在这儿」。
  */
 async function locate() {
   if (locating.value) return;
   locating.value = true;
-  locateError.value = "";
   try {
     const pos = await amapLocate();
     myPos.value = pos;
-    // 地图挪过去。挪不动就算了（贴纸还是会在正确的位置上）。
     try {
       amap.value?.setCenter?.([pos.lng, pos.lat]);
       amap.value?.setZoom?.(15);
     } catch {
       /* 地图还没就绪。 */
     }
-    showToast(`定位到了 · 精度 ${Math.round(pos.accuracy)} 米`, "success");
+    // 逆地理编码：把坐标变成「XX 路 XX 号」，用户看得懂。
+    try {
+      myAddress.value = await amapRegeo(pos.lng, pos.lat);
+    } catch {
+      myAddress.value = "";
+    }
+    showToast(
+      myAddress.value
+        ? `定位到了 · ${myAddress.value}`
+        : `定位到了 · 精度 ${Math.round(pos.accuracy)} 米`,
+      "success",
+    );
   } catch (err) {
-    locateError.value = (err as Error).message;
-    showToast(`定位没成功：${locateError.value}`, "error");
+    showToast(`定位没成功：${(err as Error).message}`, "error");
   } finally {
     locating.value = false;
   }
 }
 
 /**
- * 查定位权限。
+ * 查定位权限的现状。
  *
  * **只查，不弹。** 一进 App 就弹系统对话框是骚扰——
  * 用户还不知道这 App 要定位干嘛。
- * 弹窗的时机是「他点了要这个功能」。
  */
 async function refreshPermission() {
   const st = await checkPermissions();
@@ -220,17 +440,28 @@ async function refreshPermission() {
   if (v === "granted") locPerm.value = "granted";
   else if (v === "denied") locPerm.value = "denied";
   else locPerm.value = "prompt";
+
+  const ls = await locationStatus();
+  if (ls) {
+    backgroundLocation.value = !!ls.background;
+    serviceRunning.value = !!ls.service_running;
+  }
+
   // **有权限就直接定位一次。**
   // 之前是「权限开了也不定位」——地图停在写死的北京坐标上。
   if (locPerm.value === "granted") {
     void locate();
+    // 权限齐了就把后台采集起起来——「定位就一直开着」是用户明说的。
+    if (backgroundLocation.value) {
+      void startCollecting(true);
+    }
   }
 }
 
 /**
  * 申请定位权限 —— **系统的那个弹窗**。
  *
- * 什么时候弹：用户在这页上点了「要记录足迹」，
+ * 什么时候弹：用户在这页上点了「打开定位权限」，
  * 说明他已经知道为什么要定位了。这时候弹系统对话框才不突兀。
  */
 async function askLocation() {
@@ -239,38 +470,368 @@ async function askLocation() {
     locPerm.value = "granted";
     // 权限拿到了就**马上定位一次**——不然用户点了授权却什么都没发生。
     void locate();
-    showToast("定位开了，采集器会自己在后台记", "info");
+    showToast("定位开了，接着让它关着 App 也记", "success");
+    // 前台定位拿到了，接着去要后台定位（Android 11+ 会跳设置页）。
+    void askBackgroundLocation();
   } else {
     locPerm.value = "denied";
     showToast("没拿到定位权限，足迹就记不了", "error");
   }
 }
 
+/**
+ * 要后台定位。
+ *
+ * Android 11 起系统**不给弹窗**——只能跳到设置页让用户选「始终允许」。
+ * 跳转之前先把该说的说清楚，不然用户不知道为什么要跳。
+ */
+async function askBackgroundLocation() {
+  showToast("去系统设置里把位置权限改成「始终允许」", "info");
+  await requestBackgroundLocation();
+  await openBackgroundLocationSettings();
+  // 国产 ROM 还会把后台服务杀掉——顺带问一句电池优化。
+  void requestIgnoreBatteryOptimizations();
+}
+
+/** 起后台采集。 */
+async function startCollecting(silent = false) {
+  const ok = await startBackgroundLocation("system", 20_000);
+  serviceRunning.value = ok;
+  if (ok && !silent) showToast("后台记录开着呢", "success");
+  else if (!ok && !silent) showToast("后台记录没开起来（权限可能还差一步）", "warn");
+}
+
+/** 停后台采集。 */
+async function stopCollecting() {
+  await stopBackgroundLocation();
+  serviceRunning.value = false;
+  showToast("不记了", "info");
+}
+
+/** 去系统应用设置页。 */
+function openAppSettings() {
+  void openBackgroundLocationSettings();
+  showToast("在系统设置里找到「位置信息 → 权限」打开", "info");
+}
+
+// --------------------------------------------------------------------------
+// 算路 / 搜地点
+// --------------------------------------------------------------------------
+
+/** 搜附近的地点。 */
+async function searchPlaces() {
+  const kw = placeKeyword.value.trim();
+  if (!kw) return;
+  if (!myPos.value) {
+    showToast("先定位一下，找周边会准一些", "warn");
+    return;
+  }
+  searching.value = true;
+  searchedOnce.value = true;
+  try {
+    const list = await amapPoiSearch(kw, {
+      lng: myPos.value.lng,
+      lat: myPos.value.lat,
+    });
+    places.value = list;
+    if (!list.length) showToast("附近没找到这个地方", "warn");
+  } finally {
+    searching.value = false;
+  }
+}
+
+/** 选了一个地方 -> 算路。 */
+function choosePlace(poi: Poi) {
+  places.value = [];
+  placeKeyword.value = poi.name;
+  void routeTo({ lng: poi.lng, lat: poi.lat, accuracy: 0 }, poi.name);
+}
+
+/**
+ * 高德 Web 服务算路。
+ *
+ * ## 为什么走高德 Web 服务，而不是 JS API 的插件
+ *
+ * 见文件头的说明：插件在 WebView 里加载不到（CDN 只对 webapi.amap.com
+ * 的来源返回内容），真机抓包确认过。
+ *
+ * ## 地铁怎么认
+ *
+ * 公交/地铁接口每一段会带 `buslines`，里面每条线有 `type` 字段
+ * （1 = 地铁）和线路名。两个都判——不同版本接口的 type 含义不完全一样，
+ * **名字最稳**（带「地铁 / 号线 / Metro / Subway」）。
+ */
+async function fetchRoute(
+  from: Located,
+  to: Located,
+  mode: RouteMode,
+): Promise<{ points: [number, number][]; legs: RouteLeg[]; info: string } | null> {
+  const key = await amapWebKey();
+  if (!key) return null;
+  const o = `${from.lng},${from.lat}`;
+  const d = `${to.lng},${to.lat}`;
+  let url: string;
+  if (mode === "transit") {
+    // 公交/地铁：起点城市要一起给，不然接口不知道按哪套线路规划。
+    url =
+      "https://restapi.amap.com/v3/direction/transit/integrated" +
+      `?origin=${o}&destination=${d}&key=${key}&city=全国`;
+  } else {
+    const path = mode === "drive" ? "driving" : "walking";
+    url =
+      `https://restapi.amap.com/v3/direction/${path}` +
+      `?origin=${o}&destination=${d}&key=${key}&extensions=base`;
+  }
+  try {
+    const res = await fetch(url);
+    const data = (await res.json()) as any;
+    if (String(data.status) !== "1") return null;
+
+    if (mode === "transit") {
+      const transits = data.route?.transits ?? [];
+      const legs: RouteLeg[] = [];
+      const points: [number, number][] = [];
+      let metro = 0;
+      let bus = 0;
+      for (const seg of transits[0]?.segments ?? []) {
+        const lines: any[] = seg.buslines ?? [];
+        const isMetro = lines.some(
+          (l) => l.type === 1 || /地铁|号线|Metro|Subway/i.test(String(l.name ?? "")),
+        );
+        if (isMetro) metro += 1;
+        else bus += 1;
+        const path: [number, number][] = [];
+        for (const l of lines) {
+          if (l.polyline) path.push(...parsePolyline(String(l.polyline)));
+        }
+        legs.push({
+          distance: Math.round(Number(seg.distance ?? 0)),
+          minutes: Math.max(1, Math.round(Number(seg.duration ?? 0) / 60)),
+          instruction: String(seg.instruction ?? ""),
+          transit: lines
+            .map((l) => String(l.name ?? ""))
+            .filter(Boolean)
+            .join(" / "),
+          path,
+        });
+        points.push(...path);
+      }
+      const info =
+        `公交/地铁 · ${Math.round(Number(transits[0]?.distance ?? 0))} 米 · ` +
+        `${Math.round(Number(transits[0]?.duration ?? 0) / 60)} 分钟` +
+        (metro ? ` · 地铁 ${metro} 段` : "") +
+        (bus ? ` · 公交 ${bus} 段` : "");
+      return { points, legs, info };
+    }
+
+    const path = data.route?.paths?.[0];
+    const legs: RouteLeg[] = (path?.steps ?? []).map((st: any) => ({
+      distance: Math.round(Number(st.distance ?? 0)),
+      minutes: Math.max(1, Math.round(Number(st.duration ?? 0) / 60)),
+      instruction: String(st.instruction ?? ""),
+      transit: "",
+      path: parsePolyline(String(st.path ?? st.polyline ?? "")),
+    }));
+    const points: [number, number][] = (path?.steps ?? []).flatMap((st: any) =>
+      parsePolyline(String(st.path ?? st.polyline ?? "")),
+    );
+    const info =
+      `${mode === "drive" ? "驾车" : "步行"} · ${Math.round(Number(path?.distance ?? 0))} 米 · ` +
+      `${Math.round(Number(path?.duration ?? 0) / 60)} 分钟`;
+    return { points, legs, info };
+  } catch {
+    return null;
+  }
+}
+
+/** 高德的 polyline 是 "lng,lat;lng,lat" 这种串。 */
+function parsePolyline(text: string): [number, number][] {
+  if (!text) return [];
+  return text
+    .split(";")
+    .map((pair) => pair.split(",").map(Number))
+    .filter(
+      (xy) =>
+        xy.length === 2 && Number.isFinite(xy[0]) && Number.isFinite(xy[1]),
+    )
+    .map((xy) => [xy[0]!, xy[1]!] as [number, number]);
+}
+
+/** 从当前位置到某个点画一条路线。 */
+async function routeTo(to: Located, title = "目的地") {
+  if (!myPos.value) {
+    showToast("先定位一下，才知道从哪儿出发", "warn");
+    return;
+  }
+  routing.value = true;
+  try {
+    const r = await fetchRoute(myPos.value, to, routeMode.value);
+    if (!r || !r.points.length) {
+      showToast("这条路没算出来（可能太远，或者没配路线规划的 key）", "error");
+      return;
+    }
+    routePts.value = r.points;
+    routeLegs.value = r.legs;
+    routeInfo.value = `${title} · ${r.info}`;
+    activeLeg.value = -1;
+    showToast(r.info, "success");
+    clearPolylines();
+    drawLine(r.points, "#E2572B", 6, true);
+    try {
+      amap.value?.setFitView?.();
+    } catch {
+      /* 忽略。 */
+    }
+  } finally {
+    routing.value = false;
+  }
+}
+
+/** 点某一段路线 -> 只高亮那一段。 */
+function focusLeg(i: number) {
+  activeLeg.value = i;
+  activeTrip.value = -1;
+  const leg = routeLegs.value[i];
+  if (!leg) return;
+  focusPath(leg.path, "#1D4ED8");
+}
+
+/** 点某一段行程 -> 高亮那一段，并把这段的时长/距离说清楚。 */
+function focusTrip(i: number) {
+  activeTrip.value = i;
+  activeLeg.value = -1;
+  const t = trips.value[i];
+  if (!t) return;
+  focusPath(t.path, "#1D4ED8");
+  showToast(
+    `${tripTitle(t)} · ${formatDistance(t.distance_m)} · ${t.minutes} 分钟`,
+    "info",
+  );
+}
+
+/** 收起路线。 */
+function clearRoute() {
+  routeLegs.value = [];
+  routePts.value = [];
+  routeInfo.value = "";
+  activeLeg.value = -1;
+  clearPolylines();
+  drawTrack();
+}
+
+/** 把今天走过的路画出来。 */
+function drawTrack() {
+  clearPolylines();
+  for (const t of trips.value) {
+    drawLine(t.path, "#E2572B", 5);
+  }
+}
+
+// --------------------------------------------------------------------------
+// 约会模式
+// --------------------------------------------------------------------------
+
+async function toggleDateMode() {
+  // **约会模式要有绑定对象**——
+  // 约会模式的意义是「两个人在哪」，一个人没有对象可约。
+  if (!dateMode.value && !hasPartner.value) {
+    showToast("约会模式要两个人才能开 —— 先去配一把椅子", "warn");
+    return;
+  }
+  dateMode.value = !dateMode.value;
+  if (dateMode.value) {
+    await loadDateMode();
+    showToast("约会模式已开启", "success");
+  } else {
+    showToast("约会模式已关闭", "info");
+  }
+}
+
+async function loadDateMode() {
+  const c = await ensureClient();
+  if (!c) return;
+  try {
+    const dm = await c.dateMode();
+    dateModeSession.value = dm
+      ? { id: String(dm.id ?? ""), start: String(dm.start ?? ""), minutes: Number(dm.minutes ?? 0) }
+      : null;
+  } catch {
+    dateModeSession.value = null;
+  }
+}
+
+async function startDateMode() {
+  const c = await ensureClient();
+  if (!c) {
+    showToast("设备域还没起来", "error");
+    return;
+  }
+  try {
+    const r = await c.startDateMode();
+    if (r) {
+      await loadDateMode();
+      showToast("这一场约会开始了", "success");
+    } else {
+      showToast("约会模式没开起来", "error");
+    }
+  } catch (err) {
+    showToast(`没开起来：${(err as Error).message}`, "error");
+  }
+}
+
+async function endDateMode() {
+  const c = await ensureClient();
+  if (!c) return;
+  try {
+    await c.endDateMode();
+    await loadDateMode();
+    showToast("结束了。权限正在还原", "info");
+  } catch (err) {
+    showToast(`没结束掉：${(err as Error).message}`, "error");
+  }
+}
+
+// --------------------------------------------------------------------------
+// 数据
+// --------------------------------------------------------------------------
+
+let client: EngineClient | null = null;
+
+async function ensureClient(): Promise<EngineClient | null> {
+  if (client) return client;
+  const cfg = await engineConfig();
+  if (!cfg) return null;
+  client = new EngineClient(cfg.baseUrl, cfg.token);
+  return client;
+}
+
+/** 拉今天的轨迹。 */
+async function loadTrack() {
+  const c = await ensureClient();
+  if (!c) return;
+  try {
+    track.value = await c.observationTrack();
+    drawTrack();
+  } catch {
+    track.value = null;
+  }
+}
+
 onMounted(async () => {
   void initMap();
   void refreshPermission();
+  void loadTrack();
 
-  const cfg = await engineConfig();
-  if (!cfg) return;
   try {
-    const c = new EngineClient(cfg.baseUrl, cfg.token);
-    const obs = (await c.observation()) as {
-      mine?: { days?: { date: string; driving_km?: number; outings?: number }[] };
-    };
-    const days = obs.mine?.days ?? [];
-    hasDays.value = days.length > 0;
-    if (days.length) {
-      const today = days[days.length - 1]!;
-      const km = today.driving_km ?? 0;
-      routeSummary.value = `今日 ${km.toFixed(1)}km · ${today.outings ?? 0} 次外出`;
-      demo.value = false;
-    }
+    const b = await currentBinding();
+    hasPartner.value = !!b?.bound;
   } catch {
-    /* 观察数据取不到——下面会显示「还没有记录」。 */
+    hasPartner.value = false;
   }
 });
 
 onUnmounted(() => {
+  clearPolylines();
   try {
     amap.value?.destroy();
   } catch {
@@ -322,7 +883,7 @@ onUnmounted(() => {
     </header>
 
     <main class="relative z-10 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-2 no-scrollbar">
-      <!-- 筛选条 + 路线耗时 -->
+      <!-- 筛选条 + 今日概览 -->
       <div class="flex items-center justify-between gap-2">
         <div class="flex items-center gap-1.5">
           <button
@@ -340,77 +901,73 @@ onUnmounted(() => {
             {{ f }}
           </button>
         </div>
-        <span class="washi-tape px-2 py-0.5 text-[10px] text-ink-charcoal">{{ routeSummary }}</span>
+        <span class="washi-tape px-2 py-0.5 text-[10px] text-ink-charcoal">{{ todaySummary }}</span>
       </div>
 
       <!--
-        权限卡片。
+        定位状态卡。
 
-        **不主动弹系统对话框**——一进 App 就弹是骚扰。
-        这里只说清楚「为什么需要」和「现在什么状态」，
-        用户点了按钮，系统那个弹窗才出来。
+        **只在该说话的时候说话**：
+          没权限        -> 「打开定位权限」
+          有前台没后台  -> 「让它一直开着」（跳系统设置）
+          全齐了        -> 「后台记录中」+「停止记录」
+
+        **不放「重新定位」**——地图右边那个 ◎ 就是干这个的，
+        摆两个按钮干同一件事只会让人犹豫。
       -->
       <section
-        v-if="locPerm !== 'granted' || locateError || myPos"
+        v-if="needPermissionHelp"
         class="sticker-wobble torn-scrap-2 paper-shadow-md flex flex-col gap-2.5 p-3.5"
-        :class="locPerm !== 'granted' ? 'bg-card-yellow' : 'bg-cream-card'"
+        :class="locPerm === 'granted' ? 'bg-cream-card' : 'bg-card-yellow'"
       >
         <div class="flex items-center justify-between gap-2">
-          <span class="text-[13px] font-medium text-ink-charcoal">
-            {{
-              locPerm !== "granted"
-                ? "要记足迹，先得知道你在哪"
-                : locateError
-                  ? "没定位上"
-                  : "找到你了"
-            }}
-          </span>
+          <span class="text-[13px] font-medium text-ink-charcoal">{{ permissionTitle }}</span>
           <span class="paper-shadow-sm bg-cream-card px-2 py-0.5 text-[10px] text-ink-charcoal">
-            {{
-              locPerm === "granted"
-                ? myPos
-                  ? `精度 ${Math.round(myPos.accuracy)} 米`
-                  : "已开启"
-                : locPerm === "denied"
-                  ? "已拒绝"
-                  : "未开启"
-            }}
+            {{ permissionBadge }}
           </span>
         </div>
-        <p class="font-hand text-[12px] leading-snug text-ink-charcoal">
-          {{
-            locPerm === "denied"
-              ? "定位被拒绝了，足迹就记不了。到系统设置里可以再打开。"
-              : locateError
-                ? `定位没成功：${locateError}`
-                : "开了定位，App 才认得出「你们在同一个地方待了多久」。原始坐标只留在这台设备上。"
-          }}
-        </p>
-        <button
-          v-if="locPerm === 'prompt'"
-          type="button"
-          class="torn-strip paper-shadow-sm self-start bg-card-coral px-4 py-1.5 text-[12px] font-medium text-neutral-950"
-          @click="askLocation"
-        >
-          打开定位权限
-        </button>
-        <button
-          v-else-if="locPerm === 'denied'"
-          type="button"
-          class="torn-strip paper-shadow-sm self-start bg-cream-card px-4 py-1.5 text-[12px] font-medium text-ink-charcoal"
-          @click="showToast('到系统设置 → 应用 → 权限 → 定位里打开', 'info')"
-        >
-          去系统设置里开
-        </button>
-        <button
-          v-else
-          type="button"
-          :disabled="locating"
-          class="torn-strip paper-shadow-sm self-start bg-card-coral px-4 py-1.5 text-[12px] font-medium text-neutral-950 disabled:opacity-60"
-          @click="locate"
-        >
-          {{ locating ? "在找…" : "重新定位" }}
-        </button>
+        <p class="font-hand text-[12px] leading-snug text-ink-charcoal">{{ permissionHint }}</p>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            v-if="locPerm === 'prompt'"
+            type="button"
+            class="torn-strip paper-shadow-sm bg-card-coral px-4 py-1.5 text-[12px] font-medium text-neutral-950"
+            @click="askLocation"
+          >
+            打开定位权限
+          </button>
+          <button
+            v-else-if="locPerm === 'denied'"
+            type="button"
+            class="torn-strip paper-shadow-sm bg-cream-card px-4 py-1.5 text-[12px] font-medium text-ink-charcoal"
+            @click="openAppSettings"
+          >
+            去系统设置里开
+          </button>
+          <button
+            v-else-if="!backgroundLocation"
+            type="button"
+            class="torn-strip paper-shadow-sm bg-card-coral px-4 py-1.5 text-[12px] font-medium text-neutral-950"
+            @click="askBackgroundLocation"
+          >
+            让它一直开着
+          </button>
+          <template v-else>
+            <span
+              class="paper-shadow-sm flex items-center gap-1.5 bg-card-blue/70 px-3 py-1.5 text-[11px] font-medium text-ink-charcoal"
+            >
+              <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-600" />
+              后台记录中
+            </span>
+            <button
+              type="button"
+              class="paper-btn-tag paper-shadow-sm px-3 py-1.5 text-[11px] text-ink-charcoal"
+              @click="stopCollecting"
+            >
+              停止记录
+            </button>
+          </template>
+        </div>
       </section>
 
       <!-- 装进剪纸相框里的地图 -->
@@ -430,7 +987,7 @@ onUnmounted(() => {
         -->
         <div
           ref="mapEl"
-          class="relative h-[268px] w-full overflow-hidden border border-dashed border-ink-charcoal/20"
+          class="relative h-[300px] w-full overflow-hidden border border-dashed border-ink-charcoal/20"
         ></div>
 
         <!-- 纸片示意（地图加载中、或加载不了时顶上来） -->
@@ -441,115 +998,246 @@ onUnmounted(() => {
         >
           <svg
             class="pointer-events-none absolute inset-0 h-full w-full"
-            viewBox="0 0 340 268"
+            viewBox="0 0 340 300"
             fill="none"
             aria-hidden="true"
           >
             <path
-              d="M-10 210 C75 190, 145 235, 225 210 C280 190, 320 210, 355 200 L355 250 C305 260, 250 240, 190 258 C115 274, 55 235, -10 252 Z"
+              d="M-10 240 C75 220, 145 265, 225 240 C280 220, 320 240, 355 230 L355 280 C305 290, 250 270, 190 288 C115 304, 55 265, -10 282 Z"
               fill="#DCE9F5"
             />
-            <path d="M0 70H340M0 150H340M92 0V268M232 0V268" stroke="#E3E6EA" stroke-width="5" />
-            <path d="M40 0L140 268M295 0L245 268" stroke="#E8EAEE" stroke-width="3" />
-            <path
-              d="M64 76 Q 118 148, 168 158 T 264 82"
-              stroke="#D95B26"
-              stroke-width="2.5"
-              stroke-linecap="round"
-              class="route-dash"
-            />
-            <circle r="4.5" fill="#FF9A6C" stroke="#3A3A3A" stroke-width="1.5">
-              <animateMotion
-                dur="4.2s"
-                repeatCount="indefinite"
-                path="M64 76 Q 118 148, 168 158 T 264 82"
-              />
-            </circle>
+            <path d="M0 80H340M0 170H340M92 0V300M232 0V300" stroke="#E3E6EA" stroke-width="5" />
+            <path d="M40 0L140 300M295 0L245 300" stroke="#E8EAEE" stroke-width="3" />
           </svg>
 
           <span
             class="paper-shadow-sm pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 bg-cream-card/95 px-2 py-1 font-hand text-[11px] text-ink-charcoal"
-            >底图还没加载出来</span
+            >{{ mapFallbackText }}</span
           >
         </div>
 
-        <!-- 贴纸坐标（真地图和示意图共用） -->
+        <!--
+          「我在这儿」。
+
+          **要显眼**——之前那个 16px 的小蓝点在真实底图上根本看不见。
+          现在是：一圈扩散的蓝晕 + 一个深蓝实心点 + 白边。
+        -->
+        <div
+          v-if="myPos"
+          class="pointer-events-none absolute z-30 -translate-x-1/2 -translate-y-1/2"
+          :style="myPosStyle()"
+        >
+          <span class="relative flex h-9 w-9 items-center justify-center" aria-hidden="true">
+            <span class="pin-halo absolute h-9 w-9 rounded-full bg-blue-500/45" />
+            <span
+              class="relative h-4 w-4 rounded-full border-[3px] border-white bg-[#1D4ED8] shadow-[0_2px_6px_rgba(0,0,0,0.45)]"
+            />
+          </span>
+        </div>
+
+        <!-- 停留点：珊瑚色大头针，明显到不会看漏 -->
         <button
           v-for="p in visiblePins"
           :key="p.key"
           type="button"
-          class="map-pin absolute z-10 flex -translate-x-1/2 -translate-y-full flex-col items-center gap-1"
+          class="map-pin absolute z-20 flex -translate-x-1/2 -translate-y-full flex-col items-center"
           :style="pinStyle(p)"
+          :aria-label="`${p.title}，${p.note}`"
           @click="pick(p)"
         >
-          <span
-            class="paper-shadow-sm px-2 py-0.5 text-[11px] font-medium"
-            :class="[
-              p.tone === 'yellow' ? 'bg-card-yellow -rotate-2 text-ink-charcoal' : '',
-              p.tone === 'pink' ? 'bg-card-pink rotate-2 text-ink-charcoal' : '',
-              p.tone === 'blue' ? 'bg-card-blue -rotate-1 text-ink-charcoal' : '',
-              p.tone === 'coral' ? 'bg-card-coral rotate-1 text-neutral-950' : '',
-            ]"
-            >{{ p.title }}</span
-          >
-          <span
-            class="paper-shadow-sm h-3 w-3 rounded-full border-2"
-            :class="[
-              p.tone === 'yellow' ? 'border-cream-card bg-card-coral' : '',
-              p.tone === 'pink' ? 'border-ink-charcoal bg-card-pink' : '',
-              p.tone === 'blue' ? 'border-ink-charcoal bg-card-blue' : '',
-              p.tone === 'coral' ? 'border-cream-card bg-card-rose' : '',
-            ]"
-          />
+          <span class="relative flex flex-col items-center">
+            <svg
+              class="h-8 w-8 drop-shadow-[0_2px_4px_rgba(0,0,0,0.35)]"
+              viewBox="0 0 24 32"
+              aria-hidden="true"
+            >
+              <path
+                d="M12 1C5.9 1 1 5.9 1 12c0 8.4 11 19 11 19s11-10.6 11-19c0-6.1-4.9-11-11-11z"
+                fill="#E2572B"
+                stroke="#FFFFFF"
+                stroke-width="2"
+              />
+              <circle cx="12" cy="12" r="4.2" fill="#FFFFFF" />
+            </svg>
+            <span
+              class="paper-shadow-sm -mt-1 max-w-[110px] truncate bg-cream-card px-1.5 py-0.5 text-[10px] font-medium leading-none text-ink-charcoal"
+              >{{ p.title }}</span
+            >
+          </span>
         </button>
 
-      <!--
-        「我在这儿」。
+        <!--
+          右侧控制钮。
 
-        贴纸钉在**地点**上（经纬度转屏幕像素），
-        不是钉在屏幕上——地图一动它就跟着动。
-      -->
-      <div
-        v-if="myPos"
-        class="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2"
-        :style="myPosStyle()"
-      >
-        <span
-          class="map-pin paper-shadow-sm flex h-4 w-4 items-center justify-center rounded-full border-2 border-cream-card bg-card-blue"
-          aria-hidden="true"
-        >
-          <span class="h-1.5 w-1.5 rounded-full bg-cream-card" />
-        </span>
-      </div>
-
-      <!-- 实体图钉控制钮 -->
-        <div class="absolute bottom-5 right-1.5 z-20 flex flex-col gap-1.5">
-          <button
-            type="button"
-            aria-label="放大"
-            class="pushpin-btn flex h-7 w-7 items-center justify-center rounded-full border border-ink-charcoal/25 bg-cream-card text-[13px] font-semibold text-ink-charcoal"
-            @click="showToast('放大地图相框', 'info')"
-          >
-            +
-          </button>
-          <button
-            type="button"
-            aria-label="缩小"
-            class="pushpin-btn flex h-7 w-7 items-center justify-center rounded-full border border-ink-charcoal/25 bg-cream-card text-[13px] font-semibold text-ink-charcoal"
-            @click="showToast('缩小地图相框', 'info')"
-          >
-            −
-          </button>
+          **只留一个「回到定位」**：
+            - 放大/缩小去掉（手机可以直接双指缩放，那是地图的基本操作）；
+            - 定位按钮放大 —— 之前 h-7 w-7 在手机上根本点不准。
+        -->
+        <div class="absolute bottom-4 right-3 z-30 flex flex-col items-end gap-2">
           <button
             type="button"
             aria-label="回到定位"
             :disabled="locating"
-            class="pushpin-btn flex h-7 w-7 items-center justify-center rounded-full bg-card-coral text-[11px] font-semibold text-neutral-950 disabled:opacity-60"
+            class="flex h-12 w-12 items-center justify-center rounded-full border-[3px] border-white bg-card-coral text-[20px] font-bold text-neutral-950 shadow-[0_4px_10px_rgba(0,0,0,0.35)] disabled:opacity-60"
             @click="locate"
           >
-            ◎
+            <span v-if="!locating">◎</span>
+            <span v-else class="text-[13px]">…</span>
+          </button>
+          <div
+            class="paper-shadow-md flex overflow-hidden rounded-full border border-ink-charcoal/15 bg-cream-card"
+          >
+            <button
+              v-for="m in ROUTE_MODES"
+              :key="m.id"
+              type="button"
+              class="px-2.5 py-1.5 text-[11px] font-medium"
+              :class="
+                routeMode === m.id
+                  ? 'bg-card-coral text-neutral-950'
+                  : 'text-ink-charcoal/70'
+              "
+              @click="routeMode = m.id"
+            >
+              {{ m.name }}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 算一条路：搜地点 -> 算路 -> 每段可点 -->
+      <section
+        class="sticker-wobble torn-scrap-2 paper-shadow-md flex flex-col gap-2.5 bg-cream-card p-3.5"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[13px] font-medium text-ink-charcoal">算一条路</span>
+          <span class="paper-shadow-sm bg-card-blue px-2 py-0.5 text-[10px] text-ink-charcoal">
+            {{ ROUTE_MODE_NAME[routeMode] }}
+          </span>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <input
+            v-model="placeKeyword"
+            type="search"
+            placeholder="找个地方（咖啡馆 / 地铁站 / 餐厅）"
+            class="paper-input min-w-0 flex-1 px-3 py-2 font-hand text-[13px] text-ink-charcoal placeholder:text-pencil-gray/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-charcoal"
+            @keyup.enter="searchPlaces"
+          />
+          <button
+            type="button"
+            :disabled="searching"
+            class="torn-strip paper-shadow-sm shrink-0 bg-card-coral px-3 py-2 text-[11px] font-medium text-neutral-950 disabled:opacity-60"
+            @click="searchPlaces"
+          >
+            {{ searching ? "找着…" : "找" }}
           </button>
         </div>
+
+        <!-- 搜出来的候选地点 -->
+        <ul v-if="places.length" class="flex flex-col gap-1.5">
+          <li v-for="poi in places" :key="poi.id">
+            <button
+              type="button"
+              class="paper-btn-tag paper-shadow-sm flex w-full items-center gap-2 bg-card-yellow/70 px-2.5 py-1.5 text-left"
+              @click="choosePlace(poi)"
+            >
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-[12px] font-medium text-ink-charcoal">{{ poi.name }}</span>
+                <span class="block truncate text-[10px] text-pencil-gray">{{ poi.address }}</span>
+              </span>
+              <span class="shrink-0 text-[10px] text-ink-charcoal/70">算路</span>
+            </button>
+          </li>
+        </ul>
+        <p v-else-if="placeKeyword && searchedOnce" class="font-hand text-[12px] text-pencil-gray">
+          没找到这个地方。先定位一下，找周边会准一些。
+        </p>
+
+        <!-- 算出来的路线 -->
+        <div v-if="routeLegs.length" class="flex flex-col gap-2">
+          <div
+            class="torn-scrap-1 paper-shadow-sm flex items-center justify-between gap-2 bg-card-blue/70 px-3 py-2"
+          >
+            <span class="text-[12px] font-medium text-ink-charcoal">{{ routeInfo }}</span>
+            <button
+              type="button"
+              class="paper-btn-tag text-[11px] text-ink-charcoal/70"
+              @click="clearRoute"
+            >
+              收起
+            </button>
+          </div>
+          <ul class="flex flex-col gap-1">
+            <li v-for="(leg, i) in routeLegs" :key="i">
+              <button
+                type="button"
+                class="paper-btn-tag flex w-full items-center gap-2 px-2.5 py-1.5 text-left"
+                :class="activeLeg === i ? 'bg-card-coral/85' : 'bg-cream-card'"
+                @click="focusLeg(i)"
+              >
+                <span
+                  class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold"
+                  :class="leg.transit ? 'bg-[#1D4ED8] text-white' : 'bg-ink-charcoal/15 text-ink-charcoal'"
+                >
+                  {{ leg.transit ? "铁" : i + 1 }}
+                </span>
+                <span class="min-w-0 flex-1">
+                  <span class="block truncate text-[11px] text-ink-charcoal">
+                    {{ leg.transit || leg.instruction || "走一段" }}
+                  </span>
+                  <span v-if="leg.transit" class="block text-[10px] text-pencil-gray">
+                    坐了这条线
+                  </span>
+                </span>
+                <span class="shrink-0 text-[11px] font-medium text-ink-charcoal">
+                  {{ leg.distance }}m · {{ leg.minutes }}分
+                </span>
+              </button>
+            </li>
+          </ul>
+        </div>
+      </section>
+
+      <!--
+        今天走过的路（真实数据）。
+
+        **点一下某一段** -> 地图上高亮它，右边（这里）显示这段多长、多久。
+      -->
+      <section
+        v-if="trips.length"
+        class="sticker-wobble torn-scrap-1 paper-shadow-md flex flex-col gap-2.5 bg-cream-card p-3.5"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[13px] font-medium text-ink-charcoal">今天走过的路</span>
+          <span class="paper-shadow-sm bg-card-yellow px-2 py-0.5 text-[10px] text-ink-charcoal">
+            {{ trips.length }} 段
+          </span>
+        </div>
+        <ul class="flex flex-col gap-1">
+          <li v-for="(t, i) in trips" :key="i">
+            <button
+              type="button"
+              class="paper-btn-tag flex w-full items-center gap-2 px-2.5 py-1.5 text-left"
+              :class="activeTrip === i ? 'bg-card-coral/85' : 'bg-card-blue/55'"
+              @click="focusTrip(i)"
+            >
+              <span
+                class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-cream-card text-[12px]"
+                aria-hidden="true"
+              >{{ MODE_ICON[t.mode] ?? "•" }}</span>
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-[11px] font-medium text-ink-charcoal">
+                  {{ tripTitle(t) }}
+                </span>
+                <span class="block text-[10px] text-pencil-gray">
+                  {{ t.minutes }} 分钟 · {{ formatDistance(t.distance_m) }}
+                  <template v-if="t.estimated"> · 估算</template>
+                </span>
+              </span>
+            </button>
+          </li>
+        </ul>
       </section>
 
       <!--
@@ -560,76 +1248,63 @@ onUnmounted(() => {
         放在地图框**外面**：放里面会盖住高德的版权署名。
       -->
       <section
-        v-if="!pins.length"
+        v-if="!stays.length"
         class="sticker-wobble torn-scrap-1 paper-shadow-sm flex flex-col gap-1.5 bg-cream-card p-3.5"
       >
         <span class="text-[13px] font-medium text-ink-charcoal">
-          {{ hasDays ? "这一天还没留下可钉的点" : "还没有足迹" }}
+          {{ locPerm === "granted" ? "今天还没有留下停留点" : "还没有足迹" }}
         </span>
         <span class="font-hand text-[12px] leading-snug text-pencil-gray">
           {{
-            hasDays
-              ? "停留点和路线还在算，算好了就钉上来"
-              : locPerm === "granted"
-                ? "定位开着，等采集器记下第一段停留"
-                : "先在上面把定位权限打开"
+            locPerm === "granted"
+              ? "待够 8 分钟、圈子不超过 150 米，才会记下一个停留点。"
+              : "先在上面把定位权限打开"
           }}
         </span>
       </section>
 
-      <!-- 约会模式专属横幅 -->
+      <!-- 约会模式专属面板（**只放真实数据**） -->
       <section
         v-if="dateMode"
-        class="torn-scrap-1 paper-shadow-md -rotate-1 flex items-center justify-between gap-2 bg-card-pink p-3"
-      >
-        <div class="flex flex-col gap-0.5">
-          <span class="text-[12px] font-medium text-ink-charcoal">约会模式已开启 · 共享心动路线</span>
-          <span class="font-hand text-[12px] text-ink-charcoal">
-            已自动串联 19:20 云南菜 → 20:05 银杏长椅 → 江边落日座
-          </span>
-        </div>
-        <button
-          type="button"
-          class="torn-strip paper-shadow-sm shrink-0 bg-card-coral px-2.5 py-1 text-[10px] font-medium text-neutral-950"
-          @click="showToast('已生成约会邀请纸条', 'success')"
-        >
-          邀他同行
-        </button>
-      </section>
-
-      <!-- 选中坐标的详情卡 -->
-      <section
-        v-if="selected"
-        class="sticker-wobble torn-scrap-2 paper-shadow-md rotate-1 relative flex flex-col gap-1.5 bg-card-blue p-3.5"
+        class="torn-scrap-1 paper-shadow-md -rotate-1 flex flex-col gap-2 bg-card-pink p-3"
       >
         <div class="flex items-center justify-between gap-2">
-          <h2 class="text-[14px] font-medium text-ink-charcoal">{{ selected.title }}</h2>
-          <span
-            class="paper-shadow-sm bg-card-yellow px-2 py-0.5 text-[10px] font-medium text-ink-charcoal"
-            >{{ selected.tag }}</span
-          >
+          <span class="text-[12px] font-medium text-ink-charcoal">约会模式</span>
+          <span class="paper-shadow-sm bg-cream-card px-2 py-0.5 text-[10px] text-ink-charcoal">
+            {{ hasPartner ? "已连线" : "没有对象" }}
+          </span>
         </div>
-        <p class="text-[12px] font-light leading-relaxed text-ink-charcoal">{{ selected.note }}</p>
-        <div class="flex items-center justify-end gap-2 pt-1">
+        <p class="font-hand text-[12px] leading-snug text-ink-charcoal">
+          {{
+            hasPartner
+              ? dateModeSession
+                ? `这一场约会从 ${dateModeSession.start} 开始，约定 ${dateModeSession.minutes} 分钟。`
+                : "还没开始这一场。点下面开始，两边都能看见。"
+              : "约会模式是两个人用的。先去「我的」配一把椅子。"
+          }}
+        </p>
+        <div class="flex items-center justify-end gap-2">
           <button
+            v-if="hasPartner && !dateModeSession"
             type="button"
-            class="paper-btn-tag paper-shadow-sm -rotate-1 bg-cream-card px-2.5 py-1 text-[11px] text-ink-charcoal"
-            @click="showToast('已补记一笔手账心情', 'success')"
+            class="torn-strip paper-shadow-sm shrink-0 bg-card-coral px-3 py-1 text-[11px] font-medium text-neutral-950"
+            @click="startDateMode"
           >
-            补记心情
+            开始这一场
           </button>
           <button
+            v-else-if="dateModeSession"
             type="button"
-            class="torn-strip paper-shadow-sm bg-card-coral px-3.5 py-1 text-[11px] font-medium text-neutral-950"
-            @click="showToast('已润色成邀约，准备递出', 'success')"
+            class="torn-strip paper-shadow-sm shrink-0 bg-cream-card px-3 py-1 text-[11px] font-medium text-ink-charcoal"
+            @click="endDateMode"
           >
-            递给他一起去
+            结束
           </button>
         </div>
       </section>
 
-      <p v-if="demo" class="px-1 text-[10px] text-pencil-gray">
-        点位只在本机算——设备域给的是聚合值，原始坐标不上云。
+      <p class="px-1 text-[10px] text-pencil-gray">
+        点位只在本机算——原始坐标不上云，设备域给的是聚合值。
       </p>
     </main>
 

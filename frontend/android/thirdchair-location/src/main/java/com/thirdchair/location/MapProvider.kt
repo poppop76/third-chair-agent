@@ -57,6 +57,30 @@ enum class MapProvider(
         keyHint = "腾讯位置服务：应用管理 -> 创建应用 -> 勾选「产品 -> 定位」",
         routeManifestKeyName = "com.thirdchair.route.tencent",
         routeKeyHint = "腾讯位置服务：应用管理 -> 创建应用 -> 启用「路线规划」产品",
+    ),
+
+    /**
+     * 系统定位。
+     *
+     * **不是一家地图**——它没有底图、没有 POI、没有路线规划，
+     * 只负责「采集」这一环。
+     *
+     * 为什么把它列进同一个枚举：
+     *     用户可能一张地图 SDK 都没装（AAR 要手动下载），
+     *     但足迹、停留、行程这些还是要能记。
+     *     系统定位零依赖、零 key，装上 APK 就能用。
+     *
+     * 原生坐标系是 **WGS-84**（GPS 原始），
+     * 采集层照样统一换算成 GCJ-02 再往上送。
+     */
+    SYSTEM(
+        id = "system",
+        displayName = "系统定位",
+        nativeCoordinateSystem = CoordinateSystem.WGS84,
+        manifestKeyName = "",
+        keyHint = "不需要 key：用 Android 自带的定位服务",
+        routeManifestKeyName = "",
+        routeKeyHint = "系统定位不提供路线规划",
     );
 
     companion object {
@@ -77,5 +101,10 @@ enum class MapProvider(
             AMAP -> "Amap"
             BAIDU -> "Baidu"
             TENCENT -> "Tencent"
+            SYSTEM -> "System"
         }
+
+    /** 这一家要不要 key。系统定位不要。 */
+    val needsKey: Boolean
+        get() = this != SYSTEM
 }

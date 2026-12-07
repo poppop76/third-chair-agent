@@ -202,7 +202,7 @@ class LocationForegroundService : Service() {
             // 启动了也取不到位置，只会在日志里留一堆
             // 「KEY 错」。而且用户看到的必须是一句可执行的话：
             // 「你还没配地图 key」。
-            if (ProviderAvailability.readKey(this, mp).isBlank()) {
+            if (mp.needsKey && ProviderAvailability.readKey(this, mp).isBlank()) {
                 stopProvider()
                 provider = null
                 updateNotification(extra = "还没配地图 key（"

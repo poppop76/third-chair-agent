@@ -13,6 +13,7 @@ import com.getcapacitor.BridgeActivity;
 import com.thirdchair.plugins.TCBackPlugin;
 import com.thirdchair.plugins.TCEnginePlugin;
 import com.thirdchair.plugins.TCInsetsPlugin;
+import com.thirdchair.plugins.TCLocationPlugin;
 import com.thirdchair.plugins.TCNotifyPlugin;
 import com.thirdchair.plugins.TCPermissionsPlugin;
 
@@ -31,6 +32,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(TCPermissionsPlugin.class);
         registerPlugin(TCInsetsPlugin.class);
         registerPlugin(TCBackPlugin.class);
+        registerPlugin(TCLocationPlugin.class);
         super.onCreate(savedInstanceState);
 
         setupEdgeToEdge();

@@ -261,6 +261,18 @@ export class Router {
             route_provider: (body as { route_provider?: string }).route_provider,
           });
           return;
+        case "GET /v1/observation/track":
+          // 某一天的原始轨迹。**原始坐标只在本机**——这个端点只被本机 App 调用。
+          await this.#call(res, ctx, routeKey, "observation.track", {
+            user: url.searchParams.get("user") ?? undefined,
+            date: url.searchParams.get("date") ?? "",
+          });
+          return;
+        case "GET /v1/map-keys":
+          // 本机 App 用的地图 key。**只有这一条回显 key**——
+          // JS API 的 key 本来就要拼在脚本 URL 上。
+          await this.#call(res, ctx, routeKey, "map_keys.get", {});
+          return;
         case "GET /v1/providers":
           // 供应商清单（模型 + 地图）。**永远不含 Key**——引擎那边就不回显。
           await this.#call(res, ctx, routeKey, "providers.get", {});

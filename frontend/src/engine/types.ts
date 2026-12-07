@@ -221,3 +221,128 @@ export interface ModelConfigView {
   active_base_url: string;
   active_model: string;
 }
+
+// --------------------------------------------------------------------------
+// 供应商（模型 / 地图）
+// --------------------------------------------------------------------------
+
+/** 供应商下的一个模型。 */
+export interface ProviderModelView {
+  /** 模型名，比如 deepseek-chat。 */
+  id: string;
+  /** 这一项用不用。关掉的不会被选中。 */
+  enabled: boolean;
+}
+
+/**
+ * 一个模型供应商。
+ *
+ * **没有 Key 字段**——引擎那边就不回显，只说「有没有」。
+ */
+export interface ModelProviderView {
+  id: string;
+  name: string;
+  /** OpenAI 兼容接口地址。 */
+  base_url: string;
+  /** 一句提醒（这家的坑、适合什么）。 */
+  note?: string;
+  enabled: boolean;
+  /** 排序。小的在前。 */
+  order: number;
+  models: ProviderModelView[];
+  /** 保管库里有 Key。 */
+  has_key: boolean;
+  /** 是不是内置清单里的一家。 */
+  catalog?: boolean;
+}
+
+/** 地图供应商的一把 key（槽位）。 */
+export interface MapProviderSlotView {
+  /** 槽位名：js（Web 端）/ web（Web 服务）。 */
+  slot: string;
+  title: string;
+  /** 去哪儿申请、填哪种 key。 */
+  hint?: string;
+  has_key: boolean;
+}
+
+/** 一个地图供应商。 */
+export interface MapProviderEntryView {
+  id: string;
+  name: string;
+  note?: string;
+  enabled: boolean;
+  order: number;
+  slots: MapProviderSlotView[];
+}
+
+/** 一组供应商（模型那边 / 地图那边）。 */
+export interface ProviderGroup<T> {
+  /** 当前生效的那家。空串 = 还没选。 */
+  active: string;
+  providers: T[];
+}
+
+/** 供应商清单。 */
+export interface ProvidersView {
+  model: ProviderGroup<ModelProviderView>;
+  map: ProviderGroup<MapProviderEntryView>;
+}
+
+// --------------------------------------------------------------------------
+// 原始轨迹
+// --------------------------------------------------------------------------
+
+/** 一个采集到的定位点（已经归一成 GCJ-02）。 */
+export interface TrackPoint {
+  ts: string;
+  lng: number;
+  lat: number;
+  accuracy_m?: number;
+  speed_mps?: number;
+  provider?: string;
+}
+
+/**
+ * 一次停留。
+ *
+ * 阈值：150 米内待够 **8 分钟**。
+ */
+export interface TrackStay {
+  start: string;
+  end: string;
+  minutes: number;
+  lng: number;
+  lat: number;
+  anchor?: string;
+  confidence?: "normal" | "low";
+}
+
+/**
+ * 一段行程（移动段）。
+ *
+ * 阈值：移动至少 **200 米**、且至少 **1 分钟**。
+ * 出行方式按 85 百分位速度判定（<7 走路 / 7~20 骑车 / >=20 开车）。
+ */
+export interface TrackTrip {
+  start: string;
+  end: string;
+  minutes: number;
+  distance_m: number;
+  mode: "walk" | "bike" | "car" | "unknown";
+  mode_confidence?: number;
+  /** 是不是估算的（点不够时退化出来的）。 */
+  estimated?: boolean;
+  from_anchor?: string;
+  to_anchor?: string;
+  /** 这一段的坐标序列。 */
+  path: [number, number][];
+}
+
+/** 某一天的原始轨迹。 */
+export interface TrackView {
+  date: string;
+  points: TrackPoint[];
+  stays: TrackStay[];
+  trips: TrackTrip[];
+}

@@ -94,6 +94,7 @@ _METHOD_TABLE: dict[str, str] = {
     "observation": "_do_observation",
     "observation.points": "_do_observation_points",
     "observation.routes": "_do_observation_routes",
+    "observation.track": "_do_observation_track",
     "map_provider.get": "_do_map_provider_get",
     "map_provider.set": "_do_map_provider_set",
     "providers.get": "_do_providers_get",
@@ -103,6 +104,7 @@ _METHOD_TABLE: dict[str, str] = {
     "providers.activate": "_do_provider_activate",
     "providers.models": "_do_provider_models",
     "providers.test": "_do_provider_test",
+    "map_keys.get": "_do_map_keys",
     "device_share.get": "_do_device_share",
     "device_share.set": "_do_set_device_share",
     "relation.get": "_do_relation",
@@ -383,11 +385,12 @@ class Worker:
                 "translate", "cancel", "pending", "cards", "trace",
                 "memory.search", "memory.impressions", "memory.episodes",
                 "persona.get", "persona.set", "usage", "progress",
-                "cards", "observation", "observation.points", "observation.routes",
+                "cards", "observation", "observation.points", "observation.routes", "observation.track",
                 "map_provider.get", "map_provider.set",
                 "providers.get", "providers.save", "providers.key.set",
                 "providers.key.delete", "providers.activate",
                 "providers.models", "providers.test",
+                "map_keys.get",
                 "device_share.get", "device_share.set",
                 "relation.get", "relation.invite", "relation.join",
                 "relation.confirm", "relation.unbind",
@@ -575,6 +578,14 @@ class Worker:
         except ValueError as exc:
             raise BadRequest(str(exc)) from exc
 
+    def _do_map_keys(self, params: dict) -> dict:
+        """本机 App 用的地图 key。
+
+        **只有这一条接口回显 key**——因为 JS API 的 key 本来就要
+        拼在脚本 URL 上，回显不构成新的泄露。
+        """
+        return _plain(self.chair.map_keys())
+
     def _do_persona(self, params: dict) -> dict:
         """当前性格。"""
         return _persona_to_dict(self.chair.persona)
@@ -680,6 +691,15 @@ class Worker:
         if not isinstance(segments, list):
             raise BadRequest("segments 必须是数组")
         return self.chair.apply_routes(segments)
+
+    def _do_observation_track(self, params: dict) -> dict:
+        """某一天的原始轨迹（坐标 + 停留 + 行程段）。
+
+        原始坐标**只在本机**：这个接口只被本机 App 调用。
+        """
+        return _plain(self.chair.observation_track(
+            user=params.get("user") or None,
+            date=str(params.get("date", "") or "")))
 
     def _do_map_provider_get(self, params: dict) -> dict:
         """地图供应商的选择与可用性。"""
