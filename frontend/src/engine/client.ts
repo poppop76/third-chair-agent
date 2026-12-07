@@ -2,6 +2,8 @@ import type {
   Card,
   ChatReply,
   ConfirmReply,
+  InviteReply,
+  MapProviderReply,
   ObservationView,
   TraceReply,
 } from "./types";
@@ -85,5 +87,49 @@ export class EngineClient {
 
   trace(traceId: string) {
     return this.call<TraceReply>(`/v1/trace/${encodeURIComponent(traceId)}`);
+  }
+
+  /**
+   * 删掉一条记忆。
+   *
+   * 引擎侧有 forget（按 content_hash 删），
+   * 契约里**还没暴露这个端点**——所以这里可能 404。
+   * 记忆是用户自己的东西，能删是底线，这个端点要补上。
+   */
+  forget(contentHash: string) {
+    return this.call<{ ok: boolean }>(`/v1/memory/${encodeURIComponent(contentHash)}`, {
+      method: "DELETE",
+    });
+  }
+
+  /** 生成配对邀请码。 */
+  relationInvite(ttlSeconds = 86400) {
+    return this.call<InviteReply>("/v1/relation/invite", {
+      method: "POST",
+      body: JSON.stringify({ ttl_s: ttlSeconds }),
+    });
+  }
+
+  /** 提示词：用户能改的那部分。 */
+  persona() {
+    return this.call<{ tone?: string; user?: string; keys?: string[] }>("/v1/persona");
+  }
+
+  setPersonaPrompt(tone: string, user?: string) {
+    return this.call<{ ok: boolean }>("/v1/persona/prompt", {
+      method: "PUT",
+      body: JSON.stringify({ tone, user }),
+    });
+  }
+
+  mapProvider() {
+    return this.call<MapProviderReply>("/v1/map-provider");
+  }
+
+  setMapProvider(selected: string, routeProvider?: string) {
+    return this.call<MapProviderReply>("/v1/map-provider", {
+      method: "PUT",
+      body: JSON.stringify({ selected, route_provider: routeProvider }),
+    });
   }
 }

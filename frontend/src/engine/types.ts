@@ -155,3 +155,24 @@ export type ObservationView = {
   shared_with_me?: unknown;
   my_share?: { on: boolean; fields: string[]; all_fields: string[] };
 };
+
+export type MapProviderReply = {
+  selected: "" | "amap" | "baidu" | "tencent";
+  available: ("amap" | "baidu" | "tencent")[];
+  route_provider?: "" | "amap" | "baidu" | "tencent";
+  native_coordinate_system?: "gcj02" | "bd09";
+  updated_at?: string;
+};
+
+/** 配对邀请码。 */
+export type InviteReply = {
+  /** 配对码本身（发给对方）。 */
+  code: string;
+  /** 可以扫的链接。 */
+  uri?: string;
+  /** 给用户看的一句话提示。 */
+  hint?: string;
+  member_id?: string;
+  /** 过期时间（Unix 秒）。 */
+  expires_at?: number;
+};

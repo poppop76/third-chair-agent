@@ -10,12 +10,18 @@ export type TabKey = "chat" | "map" | "memory" | "me";
 defineProps<{ active: TabKey }>();
 const emit = defineEmits<{ (e: "change", key: TabKey): void }>();
 
-/** 每个 tab 的样子：撕纸类 + 颜色 + 歪斜角度。 */
-const TABS: { key: TabKey; label: string; shape: string; bg: string; rotate: string }[] = [
-  { key: "chat", label: "对话", shape: "torn-strip", bg: "bg-card-coral", rotate: "-rotate-1" },
-  { key: "map", label: "地图", shape: "torn-scrap-2", bg: "bg-cream-card", rotate: "rotate-1" },
-  { key: "memory", label: "记忆", shape: "torn-scrap-1", bg: "bg-cream-card", rotate: "-rotate-1" },
-  { key: "me", label: "我的", shape: "torn-scrap-2", bg: "bg-cream-card", rotate: "rotate-1" },
+/**
+ * 每个 tab 的样子。
+ *
+ * 原型的规律：**当前页是撕纸条 + 珊瑚色**，其余页是撕纸片 + 奶油色。
+ * （各屏非当前页的形状略有差别，这里统一成 torn-scrap-1/2 交替——
+ * 差异肉眼几乎看不出，统一之后反而整齐。）
+ */
+const TABS: { key: TabKey; label: string }[] = [
+  { key: "chat", label: "对话" },
+  { key: "map", label: "地图" },
+  { key: "memory", label: "记忆" },
+  { key: "me", label: "我的" },
 ];
 </script>
 
@@ -25,16 +31,18 @@ const TABS: { key: TabKey; label: string; shape: string; bg: string; rotate: str
     aria-label="主导航"
   >
     <button
-      v-for="t in TABS"
+      v-for="(t, i) in TABS"
       :key="t.key"
       type="button"
       class="paper-btn-tag paper-shadow-sm flex-1 py-1.5 text-[11px]"
-      :class="[
-        t.shape,
-        t.bg,
-        t.rotate,
-        t.key === active ? 'text-neutral-950 font-medium' : 'text-ink-charcoal',
-      ]"
+      :class="
+        t.key === active
+          ? 'torn-strip rotate-1 bg-card-coral font-medium text-neutral-950'
+          : [
+              i % 2 === 0 ? 'torn-scrap-1 -rotate-1' : 'torn-scrap-2 rotate-1',
+              'bg-cream-card text-ink-charcoal',
+            ]
+      "
       :aria-current="t.key === active ? 'page' : undefined"
       @click="emit('change', t.key)"
     >

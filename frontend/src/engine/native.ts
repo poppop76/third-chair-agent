@@ -125,6 +125,28 @@ export async function engineConfig(): Promise<EngineConfig | null> {
 }
 
 /**
+ * 本机成员标识。
+ *
+ * 账号域的登录/注册要带 `member_id`——它是**设备域里的那个身份**。
+ * 设备域的 `/v1/health` 会报出来。
+ *
+ * 设备域还没起来就返回 null：这时候登录没法做（不是「随便填一个」）。
+ */
+export async function memberId(): Promise<string | null> {
+  const cfg = await engineConfig();
+  if (!cfg) return null;
+  try {
+    const res = await fetch(`${cfg.baseUrl}/v1/health`, {
+      headers: { authorization: `Bearer ${cfg.token}` },
+    });
+    const data = (await res.json()) as { member_id?: string };
+    return typeof data.member_id === "string" && data.member_id ? data.member_id : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * 把待确认的卡片变成手机系统提示。
  *
  * 原生那边只在**应用不在前台**时才发——

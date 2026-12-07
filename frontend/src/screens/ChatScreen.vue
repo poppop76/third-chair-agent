@@ -33,6 +33,10 @@ import {
 } from "@/engine/mock";
 import type { Card, CitedRef, TraceReply } from "@/engine/types";
 
+const emit = defineEmits<{
+  (e: "change", tab: "chat" | "map" | "memory" | "me"): void;
+}>();
+
 type Msg = {
   id: string;
   side: "me" | "her";
@@ -290,18 +294,6 @@ function onScroll() {
       node.style.transform = "";
     });
   }, 140);
-}
-
-const TAB_LABEL: Record<TabKey, string> = {
-  chat: "对话",
-  map: "足迹地图",
-  memory: "记忆手账",
-  me: "我的权限与设置",
-};
-
-function onTab(k: TabKey) {
-  tab.value = k;
-  if (k !== "chat") say(`前往${TAB_LABEL[k]}`);
 }
 
 function toggleCite(id: string) {
@@ -570,7 +562,7 @@ onUnmounted(() => {
       </form>
     </section>
 
-    <BottomNav :active="tab" @change="onTab" />
+    <BottomNav :active="tab" @change="(k) => emit('change', k)" />
 
     <ToastHost :message="toast.message" :visible="toast.visible" />
     <TracePanel :trace="trace" :open="traceOpen" @close="traceOpen = false" />

@@ -58,184 +58,292 @@
   这里改成 Tailwind 的 @layer components，行为一样。
 */
 
+/*
+  原型的全部样式，原样搬过来。
+
+  这些是「手绘纸片感」的来源：
+    - kraft-workbench  牛皮纸工作台（径向暗角 + 手写纸纹 SVG）
+    - scissor-circle   剪刀剪出来的圆（clip-path）
+    - washi-tape      和纸胶带
+    - torn-scrap-1/2  撕纸边（四角不等圆角 + 虚线毛边）
+    - torn-strip      撕纸条
+    - 以及各屏自己的动画（@keyframes）
+
+  **原文保留**，不做重新格式化——格式一改，动效的参数就容易抄错。
+
+  ## 放在 @layer components 里
+
+  Tailwind 的层顺序是 base < components < utilities，
+  组件类的优先级低于工具类。这样「用了组件类又能用 utility 调」的组合是对的，
+  跟原型（Play CDN，工具类在后）一致。
+
+  ## 同名类在不同屏有细微差异
+
+  全局去重时保留了**第一个出现**的定义。差异只有这些（都是次要动效参数）：
+    - .washi-tape          背景透明度 0.72（对话屏）/ 0.78（其余）
+    - .torn-strip:active   scale 0.95 / 0.96
+    - .paper-btn-tag:active rotate -3deg / -4deg
+    - .paper-unfold        动画时长 0.25s / 0.28s
+    - .paper-drop          动画时长 0.4s / 0.45s
+
+  肉眼看不出差别，就统一了。真要抠这几像素，得给每屏加作用域 class。
+*/
+
 @layer components {
-  /* 牛皮纸工作台：径向压痕 + 手写纸纹 SVG */
-  .kraft-workbench {
-    background-color: #d9c9a8;
-    background-image:
-      radial-gradient(ellipse at center, transparent 62%, rgba(58, 42, 24, 0.08) 100%),
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cg stroke='%233A2A18' stroke-width='0.6' stroke-opacity='0.06' stroke-linecap='round'%3E%3Cpath d='M10 14l8-2M46 20l6 4M86 12l9-3M24 52l7 3M70 48l10-2M102 62l-7 5M16 92l9 2M58 98l11-3M96 104l6 4'/%3E%3C/g%3E%3C/svg%3E");
-    background-size:
-      100% 100%,
-      120px 120px;
-  }
 
-  .paper-shadow-sm {
-    box-shadow: 2px 2px 3px rgba(58, 42, 24, 0.16);
-  }
-  .paper-shadow-md {
-    box-shadow: 3px 3px 4px rgba(58, 42, 24, 0.18);
-  }
-  .paper-shadow-curl {
-    box-shadow: 2px 4px 5px rgba(58, 42, 24, 0.22);
-  }
-
-  /* 剪纸圆 */
-  .scissor-circle {
-    clip-path: polygon(
-      50% 1%,
-      68% 4%,
-      84% 14%,
-      95% 30%,
-      99% 50%,
-      95% 70%,
-      84% 86%,
-      68% 96%,
-      50% 99%,
-      32% 96%,
-      16% 86%,
-      5% 70%,
-      1% 50%,
-      5% 30%,
-      16% 14%,
-      32% 4%
-    );
-  }
-
-  /* 和纸胶带 */
-  .washi-tape {
-    background: rgba(245, 239, 224, 0.72);
-    border-left: 1px dashed rgba(58, 42, 24, 0.15);
-    border-right: 1px dashed rgba(58, 42, 24, 0.15);
-    box-shadow: 0 1px 2px rgba(58, 42, 24, 0.1);
-  }
-
-  /* 撕纸边：四角不等圆角是手绘感的核心 */
-  .torn-scrap-1 {
-    border-radius: 3px 10px 4px 8px;
-    border: 1.5px dashed rgba(255, 255, 255, 0.65);
-  }
-  .torn-scrap-2 {
-    border-radius: 9px 3px 8px 4px;
-    border: 1.5px dashed rgba(255, 255, 255, 0.65);
-  }
-  .torn-strip {
-    border-radius: 6px 14px 4px 12px;
-    border-top: 1.5px dashed rgba(255, 255, 255, 0.55);
-    border-bottom: 1.5px dashed rgba(255, 255, 255, 0.55);
-    transition:
-      transform 130ms cubic-bezier(0.34, 1.56, 0.64, 1);
-  }
-  .torn-strip:active {
-    transform: scale(0.95) translateY(2px);
-  }
-
-  .paper-btn-tag {
-    transition: transform 140ms cubic-bezier(0.34, 1.56, 0.64, 1);
-  }
-  .paper-btn-tag:active {
-    transform: scale(0.9) rotate(-4deg);
-  }
-
-  .sticky-note {
-    box-shadow: 1px 3px 3px rgba(58, 42, 24, 0.18);
-  }
-
-  .sticker-wobble {
-    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
-    will-change: transform;
-  }
-
-  @keyframes paperFlip {
-    0%,
-    100% {
-      transform: rotateY(0deg);
+/* ===== 产品介绍 ===== */
+.kraft-workbench {
+      background-color: #D9C9A8;
+      background-image:
+        radial-gradient(ellipse at center, transparent 62%, rgba(58, 42, 24, 0.08) 100%),
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cg stroke='%233A2A18' stroke-width='0.6' stroke-opacity='0.06' stroke-linecap='round'%3E%3Cpath d='M10 14l8-2M46 20l6 4M86 12l9-3M24 52l7 3M70 48l10-2M102 62l-7 5M16 92l9 2M58 98l11-3M96 104l6 4'/%3E%3C/g%3E%3C/svg%3E");
+      background-size: 100% 100%, 120px 120px;
     }
-    45% {
-      transform: rotateY(180deg);
+.paper-shadow-sm { box-shadow: 2px 2px 3px rgba(58, 42, 24, 0.16); }
+.paper-shadow-md { box-shadow: 3px 3px 4px rgba(58, 42, 24, 0.18); }
+.paper-shadow-curl { box-shadow: 2px 4px 5px rgba(58, 42, 24, 0.22); }
+.washi-tape {
+      background: rgba(245, 239, 224, 0.78);
+      border-left: 1px dashed rgba(58, 42, 24, 0.15);
+      border-right: 1px dashed rgba(58, 42, 24, 0.15);
+      box-shadow: 0 1px 2px rgba(58, 42, 24, 0.1);
     }
-  }
-  .flip-scrap-1 {
-    animation: paperFlip 1.6s ease-in-out 0s infinite;
-  }
-  .flip-scrap-2 {
-    animation: paperFlip 1.6s ease-in-out 0.35s infinite;
-  }
-  .flip-scrap-3 {
-    animation: paperFlip 1.6s ease-in-out 0.7s infinite;
-  }
-  .is-typing .flip-scrap-1 {
-    animation-duration: 0.7s;
-  }
-  .is-typing .flip-scrap-2 {
-    animation-duration: 0.7s;
-    animation-delay: 0.15s;
-  }
-  .is-typing .flip-scrap-3 {
-    animation-duration: 0.7s;
-    animation-delay: 0.3s;
-  }
-
-  .cutout-heart-btn {
-    transition:
-      transform 140ms cubic-bezier(0.34, 1.56, 0.64, 1),
-      box-shadow 140ms ease;
-  }
-  .cutout-heart-btn:active {
-    transform: scale(0.86) rotate(-8deg);
-  }
-
-  @keyframes paperDrop {
-    0% {
+.torn-scrap-1 {
+      border-radius: 3px 10px 4px 8px;
+      border: 1.5px dashed rgba(255, 255, 255, 0.65);
+    }
+.torn-scrap-2 {
+      border-radius: 9px 3px 8px 4px;
+      border: 1.5px dashed rgba(255, 255, 255, 0.65);
+    }
+.torn-strip {
+      border-radius: 6px 14px 4px 12px;
+      border-top: 1.5px dashed rgba(255, 255, 255, 0.55);
+      border-bottom: 1.5px dashed rgba(255, 255, 255, 0.55);
+      transition: transform 130ms cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 130ms ease;
+    }
+.torn-strip:active { transform: scale(0.96) translateY(2px); box-shadow: 1px 1px 2px rgba(58, 42, 24, 0.2); }
+.paper-btn-tag { transition: transform 140ms cubic-bezier(0.34, 1.56, 0.64, 1); }
+.paper-btn-tag:active { transform: scale(0.92) rotate(-4deg); }
+.sticker-wobble {
+      transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+      will-change: transform;
+    }
+.teeter-slide {
+      transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+      transform-origin: top center;
+      will-change: transform;
+    }
+@keyframes chairRock {
+      0%, 100% { transform: rotate(-2deg); }
+      50% { transform: rotate(2deg); }
+    }
+@keyframes dotPulse {
+      0%, 100% { opacity: 0.75; transform: scale(1); }
+      50% { opacity: 1; transform: scale(1.25); }
+    }
+@keyframes titleTileDrop {
+      0% { opacity: 0; transform: translateY(-48px) scale(0.82) rotate(-10deg); }
+      62% { opacity: 1; transform: translateY(7px) scale(1.06) rotate(3deg); }
+      82% { transform: translateY(-3px) scale(0.98) rotate(-1deg); }
+      100% { opacity: 1; transform: translateY(0) scale(1) rotate(var(--tile-rot, 0deg)); }
+    }
+.title-tile-drop {
       opacity: 0;
-      transform: translateY(-16px) rotate(-2deg);
+      animation: titleTileDrop 0.68s cubic-bezier(0.22, 1, 0.36, 1) forwards;
     }
-    70% {
-      opacity: 1;
-      transform: translateY(2px) rotate(0.8deg);
+.binder-scene { perspective: 1200px; }
+.binder-page {
+      transform-origin: left center;
+      transition: transform 0.62s cubic-bezier(0.32, 0.08, 0.24, 1), opacity 0.42s ease;
+      backface-visibility: hidden;
     }
-    100% {
-      opacity: 1;
-      transform: translateY(0) rotate(var(--tw-rotate, 0deg));
-    }
-  }
-  @keyframes paperUnfold {
-    0% {
+.binder-page.is-turned {
+      transform: rotateY(-108deg);
       opacity: 0;
-      transform: scaleY(0.85) translateY(-4px);
+      pointer-events: none;
     }
-    100% {
-      opacity: 1;
-      transform: scaleY(1) translateY(0);
+.binder-page.is-concealed {
+      visibility: hidden;
     }
-  }
-  @keyframes flyAway {
-    0% {
-      opacity: 1;
-      transform: translate(0, 0) scale(1);
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+@media (prefers-reduced-motion: reduce) {
+      .chair-rock, .dot-pulse, .teeter-badge, .title-tile-drop { animation: none !important; opacity: 1 !important; }
     }
-    100% {
-      opacity: 0;
-      transform: translate(40px, -24px) rotate(8deg) scale(0.9);
-    }
-  }
 
-  .paper-drop {
-    animation: paperDrop 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
-  }
-  .paper-unfold {
-    transform-origin: top center;
-    animation: paperUnfold 0.25s ease-out both;
-  }
-  .fly-away {
-    animation: flyAway 0.36s ease-in forwards;
-  }
+/* ===== 登录注册 ===== */
+.scissor-circle {
+      clip-path: polygon(
+        50% 1%, 68% 4%, 84% 14%, 95% 30%, 99% 50%,
+        95% 70%, 84% 86%, 68% 96%, 50% 99%,
+        32% 96%, 16% 86%, 5% 70%, 1% 50%,
+        5% 30%, 16% 14%, 32% 4%
+      );
+    }
+.paper-input {
+      background-color: #FAF7F0;
+      border-radius: 5px 10px 4px 8px;
+      border: 1.5px dashed rgba(58, 42, 24, 0.28);
+      box-shadow: inset 1px 2px 3px rgba(58, 42, 24, 0.08);
+      transition: transform 150ms ease, box-shadow 150ms ease;
+    }
+.paper-input:focus {
+      transform: translateY(-1px);
+      box-shadow: 2px 3px 6px rgba(58, 42, 24, 0.12), inset 1px 2px 3px rgba(58, 42, 24, 0.06);
+    }
+@keyframes paperUnfold {
+      0% { opacity: 0; transform: scaleY(0.85) translateY(-6px); }
+      100% { opacity: 1; transform: scaleY(1) translateY(0); }
+    }
+.paper-unfold { transform-origin: top center; animation: paperUnfold 0.28s ease-out both; }
 
-  .no-scrollbar::-webkit-scrollbar {
-    display: none;
+/* ===== 双人配对 ===== */
+.ink-stamp {
+      border: 2px solid rgba(185, 56, 40, 0.72);
+      color: #A83222;
+      transform: rotate(-2.5deg);
+      box-shadow: inset 0 0 0 1px rgba(185, 56, 40, 0.25);
+    }
+.tone-slip { transition: transform 160ms cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 160ms ease; }
+.tone-slip.is-selected {
+      transform: translateY(-3px) rotate(-1.5deg);
+      box-shadow: 3px 5px 7px rgba(58, 42, 24, 0.24);
+    }
+@keyframes stampThump {
+      0% { opacity: 0.4; transform: scale(1.22) rotate(-6deg); }
+      65% { opacity: 1; transform: scale(0.95) rotate(-2deg); }
+      100% { opacity: 1; transform: scale(1) rotate(-2.5deg); }
+    }
+.stamp-thump { animation: stampThump 0.36s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.pocket-card {
+      transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 280ms ease;
+    }
+.pocket-card.is-front {
+      z-index: 25;
+      transform: translateY(0) scale(1) rotate(0deg);
+    }
+.pocket-card.is-tucked {
+      z-index: 10;
+      transform: translateY(-28px) translateX(6px) scale(0.95) rotate(1.8deg);
+      cursor: pointer;
+    }
+.pocket-card.is-tucked:hover {
+      transform: translateY(-34px) translateX(6px) scale(0.96) rotate(2.2deg);
+    }
+@keyframes pullOutCard {
+      0% { transform: translateY(-28px) translateX(6px) scale(0.95) rotate(1.8deg); z-index: 10; }
+      45% { transform: translateY(-56px) translateX(0px) scale(1.02) rotate(-1deg); z-index: 35; box-shadow: 4px 10px 16px rgba(58, 42, 24, 0.24); }
+      100% { transform: translateY(0) translateX(0) scale(1) rotate(0deg); z-index: 25; }
+    }
+@keyframes tuckInCard {
+      0% { transform: translateY(0) scale(1) rotate(0deg); z-index: 25; }
+      45% { transform: translateY(-16px) translateX(4px) scale(0.97) rotate(1deg); z-index: 15; }
+      100% { transform: translateY(-28px) translateX(6px) scale(0.95) rotate(1.8deg); z-index: 10; }
+    }
+.anim-pull-out { animation: pullOutCard 0.56s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.anim-tuck-in { animation: tuckInCard 0.5s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.ticket-pocket-lip {
+      background: linear-gradient(180deg, #E3D3B3 0%, #D5C19B 100%);
+      border-top: 1.5px dashed rgba(58, 42, 24, 0.32);
+      box-shadow: 0 -2px 6px rgba(58, 42, 24, 0.14), 2px 3px 5px rgba(58, 42, 24, 0.18);
+    }
+
+/* ===== 对话 ===== */
+.sticky-note { box-shadow: 1px 3px 3px rgba(58, 42, 24, 0.18); }
+@keyframes paperFlip {
+      0%, 100% { transform: rotateY(0deg); }
+      45% { transform: rotateY(180deg); }
+    }
+.flip-scrap-1 { animation: paperFlip 1.6s ease-in-out 0s infinite; }
+.flip-scrap-2 { animation: paperFlip 1.6s ease-in-out 0.35s infinite; }
+.flip-scrap-3 { animation: paperFlip 1.6s ease-in-out 0.7s infinite; }
+.is-typing .flip-scrap-1 { animation-duration: 0.7s; }
+.is-typing .flip-scrap-2 { animation-duration: 0.7s; animation-delay: 0.15s; }
+.is-typing .flip-scrap-3 { animation-duration: 0.7s; animation-delay: 0.3s; }
+.cutout-heart-btn { transition: transform 140ms cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 140ms ease; }
+.cutout-heart-btn:active { transform: scale(0.86) rotate(-8deg); }
+@keyframes paperDrop {
+      0% { opacity: 0; transform: translateY(-16px) rotate(-2deg); }
+      70% { opacity: 1; transform: translateY(2px) rotate(0.8deg); }
+      100% { opacity: 1; transform: translateY(0) rotate(var(--tw-rotate, 0deg)); }
+    }
+@keyframes flyAway {
+      0% { opacity: 1; transform: translate(0, 0) scale(1); }
+      100% { opacity: 0; transform: translate(40px, -24px) rotate(8deg) scale(0.9); }
+    }
+.paper-drop { animation: paperDrop 0.45s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.fly-away { animation: flyAway 0.36s ease-in forwards; }
+
+/* ===== 足迹地图 ===== */
+.pushpin-btn {
+      box-shadow: 1px 3px 5px rgba(58, 42, 24, 0.28), inset 0 1px 1px rgba(255, 255, 255, 0.7);
+      transition: transform 130ms cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+.pushpin-btn:active { transform: scale(0.86); }
+@keyframes pinFloat {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-3px); }
+    }
+@keyframes dashMarch {
+      to { stroke-dashoffset: -28; }
+    }
+@keyframes dateFlip {
+      0% { transform: scale(0.96) rotate(-1.5deg); }
+      50% { transform: scale(1.02) rotate(1deg); }
+      100% { transform: scale(1) rotate(0deg); }
+    }
+.map-pin { animation: pinFloat 3.4s ease-in-out infinite; }
+.map-pin:nth-of-type(2) { animation-delay: 0.7s; }
+.map-pin:nth-of-type(3) { animation-delay: 1.4s; }
+.route-dash { stroke-dasharray: 7 7; animation: dashMarch 1.4s linear infinite; }
+.date-flip { animation: dateFlip 0.38s cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* ===== 记忆手账 ===== */
+@keyframes paperTearOut {
+      0% { opacity: 1; transform: translateX(0) rotate(0deg); }
+      100% { opacity: 0; transform: translateX(36px) rotate(8deg) scale(0.94); }
+    }
+.paper-tear-out { animation: paperTearOut 0.28s ease-in forwards; }
+
+/* ===== 我的手账 ===== */
+.perm-switch { transition: background-color 180ms ease, transform 140ms cubic-bezier(0.34, 1.56, 0.64, 1); }
+.perm-switch:active { transform: scale(0.92); }
+@keyframes gentleSway {
+      0%, 100% { transform: rotate(-2deg); }
+      50% { transform: rotate(2deg); }
+    }
+.avatar-sway { animation: gentleSway 4.8s ease-in-out infinite; }
+@keyframes heartBeat {
+      0%, 100% { transform: scale(1) rotate(-3deg); }
+      18% { transform: scale(1.18) rotate(2deg); }
+      34% { transform: scale(0.98) rotate(-2deg); }
+      52% { transform: scale(1.12) rotate(1deg); }
+      70% { transform: scale(1) rotate(-3deg); }
+    }
+.heart-beat { animation: heartBeat 1.8s ease-in-out infinite; }
+}
+
+/*
+  字体模式与字号（「我的」页可调）。
+
+  - mix   手写混排（默认）：正文用系统字体，手写的地方用手写体
+  - hand  纯手写体：正文也用手写体
+  - clean 极简清晰：全部用系统字体
+  - text-scale-lg 护眼大字：正文放大一档
+*/
+@layer utilities {
+  .font-hand-all {
+    font-family: "Caveat", "Ma Shan Zheng", cursive;
   }
-  .no-scrollbar {
-    -ms-overflow-style: none;
-    scrollbar-width: none;
+  .font-clean-all {
+    font-family: "Inter", "Noto Sans SC", "Noto Sans CJK SC", system-ui, sans-serif;
+  }
+  .font-hand-all .font-clean,
+  .font-hand-all .font-clean * {
+    font-family: "Inter", "Noto Sans SC", "Noto Sans CJK SC", system-ui, sans-serif;
+  }
+  .text-scale-lg {
+    font-size: 112%;
   }
 }
