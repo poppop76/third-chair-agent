@@ -227,12 +227,29 @@ Android 自带 Noto Sans CJK SC，视觉几乎一样。
 
 **待办**：Ma Shan Zheng 的 ttf 有 5.8MB，转成 woff2 大约能压到 2.5MB。
 
+## 界面（7 屏全迁完）
+
+| 屏 | 文件 | 接了什么真数据 |
+|---|---|---|
+| 产品介绍 | `screens/IntroScreen.vue` | — |
+| 登录注册 | `screens/LoginScreen.vue` | 账号域（云端） |
+| 双人配对 | `screens/PairScreen.vue` | `/v1/relation/invite`（真出配对码） |
+| 对话 | `screens/ChatScreen.vue` | `/v1/chat` + `/v1/confirm` + `/v1/trace` |
+| 足迹地图 | `screens/MapScreen.vue` | `/v1/observation` |
+| 记忆手账 | `screens/MemoryScreen.vue` | `/v1/cards` + `/v1/memory/list` + `DELETE /v1/memory/{hash}` |
+| 我的手账 | `screens/MeScreen.vue` | `/v1/persona` + `/v1/map-provider` |
+
+**导航**是自写的状态机（`App.vue`）：3 个流程屏（介绍 → 登录 → 配对）+ 4 个 Tab 屏。
+不引 vue-router —— 7 个屏一个 ref 就够，少一个依赖。
+
+**开发时**可以从 URL 参数直接进某一屏：
+`?screen=map` / `?flow=login`。
+
 ## 下一步
 
-1. 接 Chaquopy：让设备域（Python 引擎）真跑起来，`/v1/chat` 通
-   （`TCEngine` 插件已经在等引擎把地址和令牌写进 SharedPreferences）
-2. 迁其余 6 屏：产品介绍 / 登录注册 / 双人配对 / 足迹地图 / 记忆手账 / 我的
-3. 地图页接高德 / 百度 / 腾讯的 **Web JS API**（坐标本来就是 GCJ-02，和端侧采集对齐）
-4. 定位：用户把三家的 AAR 放进 `android/thirdchair-location-providers/libs/`，
+1. 登录配对接真账号：账号域服务写好了（142 个测试），需要连 MySQL + 前端接 refresh 轮换
+2. 地图页接高德 / 百度 / 腾讯的 **Web JS API**（坐标本来就是 GCJ-02，和端侧采集对齐）
+3. 定位：用户把三家的 AAR 放进 `android/thirdchair-location-providers/libs/`，
    打开 `settings.gradle` 里那行 `include`，采集就能用
-5. 上架前：换正式签名、`minifyEnabled`、限流与监控
+4. 扫码：装 `@capacitor/barcode-scanner`（相机权限已经接好了）
+5. 上架前：换正式签名、只留 arm64（-30MB）、字体转 woff2（-3MB）、`minifyEnabled`、限流与监控
