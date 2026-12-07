@@ -94,10 +94,46 @@ def keyring_path(root: Path) -> Path:
     return Path(root) / "state" / "keyring.bin"
 
 
+def is_android() -> bool:
+    """是不是跑在 Android 上。
+
+    Chaquopy 会注入 sys.getandroidapilevel，所以这么认。
+    """
+    import sys
+    return hasattr(sys, "getandroidapilevel")
+
+
+def plain_keyring_path(root: Path) -> Path:
+    """Android 上的保管库文件（**明文**）。
+
+    ## 为什么 Android 上是明文
+
+    DPAPI 是 Windows 的东西，Android 没有等价物
+    （Android Keystore 得走 Java 层，是另一件事）。
+
+    ## 那它安全吗
+
+    这个文件在 **App 私有目录**里（/data/data/<包名>/files/...），
+    只有这个 App 读得到——**系统的沙箱就是那层保护**，
+    别的 App 连这个路径都看不到。
+
+    这跟 Android 生态里存 token 的常规做法是同一个保护级别
+    （SharedPreferences MODE_PRIVATE 也是这样）。
+
+    ## 说清楚
+
+    这是明文，不是加密。非 Windows 平台本来就没有 DPAPI 那层。
+    真要更强的保护得走 Android Keystore，那是之后的事。
+    """
+    return Path(root) / "state" / "keyring.json"
+
+
 def _read_store(root: Path) -> dict[str, str]:
     """读出全部密钥。兼容旧的「单条 service\\nsecret」格式。"""
+    if not IS_WINDOWS:
+        return _read_plain_store(root)
     p = keyring_path(root)
-    if not p.exists() or not IS_WINDOWS:
+    if not p.exists():
         return {}
     try:
         raw = _dpapi_unprotect(p.read_bytes()).decode("utf-8")
@@ -114,6 +150,30 @@ def _read_store(root: Path) -> dict[str, str]:
     return {name: secret.strip()} if name and secret.strip() else {}
 
 
+def _read_plain_store(root: Path) -> dict[str, str]:
+    """读 Android 上那份明文保管库。"""
+    p = plain_keyring_path(root)
+    if not p.exists():
+        return {}
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    keys = d.get("keys") if isinstance(d, dict) else None
+    if not isinstance(keys, dict):
+        return {}
+    return {str(k): str(v) for k, v in keys.items() if v}
+
+
+def _write_plain_store(root: Path, keys: dict[str, str]) -> Path:
+    """写 Android 上那份明文保管库。"""
+    p = plain_keyring_path(root)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({"v": 1, "keys": keys}, ensure_ascii=False)
+    p.write_text(payload, encoding="utf-8")
+    return p
+
+
 def store_key(root: Path, service: str, secret: str, *, quiet: bool = False) -> Path:
     """把密钥存进保管库（加密）。
 
@@ -123,10 +183,14 @@ def store_key(root: Path, service: str, secret: str, *, quiet: bool = False) -> 
     删除请用 delete_key()：那是另一件事，不该借用「传空」来表达。
     """
     if not IS_WINDOWS:
-        raise RuntimeError(
-            "当前系统没有 DPAPI，无法提供加密保管。"
-            "请改用环境变量：set %s=... （或 export %s=...）"
-            % (service, service))
+        if not is_android():
+            # 开发机（Linux/macOS）没有 DPAPI，也没有 App 沙箱——
+            # 明文放风险太大，所以不提供这条路：开发时用环境变量。
+            raise RuntimeError(
+                "当前系统没有 DPAPI，无法提供加密保管。"
+                "请改用环境变量：set %s=... （或 export %s=...）"
+                % (service, service))
+        # Android：App 私有目录，系统的沙箱就是那层保护（见 plain_keyring_path）。
     service = (service or "").strip()
     if not service:
         raise ValueError("service 为空")
@@ -144,6 +208,11 @@ def _write_keys(root: Path, keys: dict[str, str], *, quiet: bool = False) -> Pat
     单独抽出来是因为「存一个」和「删一个」都要走同一套
     加密 + 写盘 + 收紧权限的流程，写两遍就会漏掉其中一处。
     """
+    if not IS_WINDOWS:
+        if not is_android():
+            raise RuntimeError(
+                "当前系统没有 DPAPI，无法提供加密保管。请改用环境变量。")
+        return _write_plain_store(root, keys)
     payload = json.dumps({"v": 2, "keys": keys}, ensure_ascii=False).encode("utf-8")
     blob = _dpapi_protect(payload)
     p = keyring_path(root)

@@ -55,12 +55,16 @@ export function checkSchema(schema, label) {
         const s = rb?.content?.["application/json"]?.schema;
         if (!s) problems.push(`${method.toUpperCase()} ${p}: requestBody 没有 schema`);
       }
-      // 响应：普通端点是 application/json，
-      // 流式端点（/v1/chat/stream）是 application/x-ndjson——
-      // 它的 schema 描述的是**每一行**。
+      // 响应有三种形态，都得认：
+      //   application/json        —— 普通端点
+      //   application/x-ndjson    —— 流式端点（/v1/chat/stream），
+      //                              schema 描述的是**每一行**
+      //   text/event-stream       —— SSE 端点（账号域 /v1/bind/stream），
+      //                              schema 描述的是那条流
       const content = item[method].responses?.["200"]?.content ?? {};
       const resp = content["application/json"]?.schema
-        ?? content["application/x-ndjson"]?.schema;
+        ?? content["application/x-ndjson"]?.schema
+        ?? content["text/event-stream"]?.schema;
       if (!resp) problems.push(`${method.toUpperCase()} ${p}: 200 响应没有 schema`);
     }
   }

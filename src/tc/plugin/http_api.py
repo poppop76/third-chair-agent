@@ -263,6 +263,18 @@ def _p_forget(query: dict, body: dict, path: dict) -> dict:
     return {"content_hash": str(path.get("content_hash", "") or "")}
 
 
+def _p_model_config_set(query: dict, body: dict, path: dict) -> dict:
+    """设模型端点。
+
+    Key 走请求体，**只进保管库**，不落配置文件、不回显。
+    """
+    return {
+        "base_url": str(body.get("base_url", "") or ""),
+        "model": str(body.get("model", "") or ""),
+        "api_key": str(body.get("api_key", "") or ""),
+    }
+
+
 def _p_empty(query: dict, body: dict, path: dict) -> dict:
     return {}
 
@@ -289,6 +301,8 @@ _ROUTES: list[tuple[str, str, str, Callable[[dict, dict, dict], dict]]] = [
     ("POST", "/v1/observation/routes", "observation.routes", _p_observation_routes),
     ("GET", "/v1/map-provider", "map_provider.get", _p_empty),
     ("PUT", "/v1/map-provider", "map_provider.set", _p_map_provider_set),
+    ("GET", "/v1/model-config", "model_config.get", _p_empty),
+    ("PUT", "/v1/model-config", "model_config.set", _p_model_config_set),
     ("GET", "/v1/persona", "persona.get", _p_empty),
     ("PUT", "/v1/persona", "persona.set", _p_persona_set),
     ("PUT", "/v1/persona/prompt", "persona.set_prompt", _p_persona_prompt),

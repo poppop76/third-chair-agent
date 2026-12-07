@@ -1564,6 +1564,36 @@
       "required": [
         "ok"
       ]
+    },
+    "ModelConfigView": {
+      "type": "object",
+      "description": "模型端点的状态。\n\n**永远不返回 Key。** 只说「有没有」，不说「是什么」——这个接口是要给界面显示的，回显 Key 等于把它摊开给任何能看日志的人。",
+      "properties": {
+        "configured": {
+          "type": "boolean",
+          "description": "端点和 Key 都在 = 配好了。两个都要。"
+        },
+        "base_url": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "has_key": {
+          "type": "boolean",
+          "description": "保管库里有 Key。"
+        },
+        "active_base_url": {
+          "type": "string"
+        },
+        "active_model": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "configured",
+        "has_key"
+      ]
     }
   },
   "paths": {
@@ -2019,6 +2049,68 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/$defs/PersonaReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/model-config": {
+      "get": {
+        "summary": "模型端点的状态",
+        "description": "当前配了哪家模型。**不返回 Key。**",
+        "responses": {
+          "200": {
+            "description": "状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/ModelConfigView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "设模型端点（用户填自己的 Key）",
+        "description": "开源项目不替用户付模型钱，所以用户得填自己的 Key。\n\n**填完当场生效**，不用重启 App。\n\nKey 只进保管库（Windows: DPAPI 加密；Android: App 私有目录），\n**不落配置文件、不回显**。\n\n地址和模型名进 state/model.json（**不含 Key**）——\n端点不是秘密，可以随时显示出来给用户看。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "base_url": {
+                    "type": "string",
+                    "description": "OpenAI 兼容接口的地址，比如 https://api.deepseek.com/v1"
+                  },
+                  "model": {
+                    "type": "string",
+                    "description": "模型名，比如 deepseek-chat"
+                  },
+                  "api_key": {
+                    "type": "string",
+                    "description": "用户的 Key。只进保管库，不回显。"
+                  }
+                },
+                "required": [
+                  "base_url",
+                  "model",
+                  "api_key"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "配好之后的状��",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/ModelConfigView"
                 }
               }
             }

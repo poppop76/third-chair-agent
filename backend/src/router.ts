@@ -205,6 +205,18 @@ export class Router {
             query: url.searchParams.get("query") ?? "",
           });
           return;
+        case "GET /v1/model-config":
+          // 状态。**永远不返回 Key**——引擎那边就不回显。
+          await this.#call(res, ctx, routeKey, "model_config.get", {});
+          return;
+        case "PUT /v1/model-config":
+          // 用户填自己的 Key。填完当场生效，不用重启。
+          await this.#call(res, ctx, routeKey, "model_config.set", {
+            base_url: (body as { base_url?: string }).base_url ?? "",
+            model: (body as { model?: string }).model ?? "",
+            api_key: (body as { api_key?: string }).api_key ?? "",
+          });
+          return;
         case "GET /v1/persona":
           await this.#call(res, ctx, routeKey, "persona.get", {});
           return;

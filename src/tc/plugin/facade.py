@@ -2124,6 +2124,111 @@ class ThirdChair:
 
 # ---------------- 能力：记忆 ----------------
 
+    # ---------- 模型端点（用户在 App 里填的） ----------
+
+    def _model_config_path(self) -> Path | None:
+        """端点配置文件的位置。**里面没有 Key。**"""
+        state_dir = getattr(self.storage, "state_dir", None)
+        if not state_dir:
+            return None
+        return Path(state_dir) / "model.json"
+
+    def model_endpoint_status(self) -> dict:
+        """当前模型端点的状态。**永远不返回 Key。**
+
+        ## 为什么要有这个
+
+        开源项目不替用户付模型钱——用户得填自己的 Key。
+        而手机上**没有别的地方可填**：
+          - 开发机：环境变量 / .env / DPAPI 保管库
+          - Android：**什么都没有**
+
+        于是「用户填 Key」这件事在手机上根本没法做，
+        App 装上去也只能看不能用。
+
+        ## 存两样，分开放
+
+          - Key  -> 保管库（Windows: DPAPI 加密；Android: App 私有目录）
+          - 端点 -> state/model.json（base_url / model，**不含 Key**）
+
+        分开放的理由：端点不是秘密（就是模型服务商的地址），
+        可以随时显示；Key 是秘密，只进保管库。
+
+        ## 当场生效
+
+        填完**不用重启 App**——直接换掉 client 的远端端点。
+        用户点完「存入」就期待能用，等重启太扫兴。
+        """
+        from ..infra.keyring import load_key
+        root = getattr(self.storage, "root", None)
+        data: dict = {}
+        cfg_path = self._model_config_path()
+        if cfg_path is not None and cfg_path.exists():
+            try:
+                loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    data = loaded
+            except Exception:
+                data = {}
+        key = ""
+        if root is not None:
+            try:
+                key = load_key(Path(root), "remote") or ""
+            except Exception:
+                key = ""
+        remote = getattr(self.client, "remote", None)
+        return {
+            # 配好了 = 有端点 **且** 有 Key。两个都要。
+            "configured": bool(data.get("base_url")) and bool(key),
+            "base_url": str(data.get("base_url", "")),
+            "model": str(data.get("model", "")),
+            "has_key": bool(key),
+            # 当前实际在用的（可能来自配置文件，也可能来自环境变量）。
+            "active_base_url": str(getattr(remote, "base_url", "") or ""),
+            "active_model": str(getattr(remote, "model", "") or ""),
+        }
+
+    def set_model_endpoint(self, *, base_url: str, model: str,
+                           api_key: str) -> dict:
+        """设模型端点（用户在 App 里填自己的 Key）。填完当场生效。"""
+        from ..infra.keyring import store_key
+        from ..llm.providers.base import OpenAICompatibleTarget
+
+        base_url = (base_url or "").strip().rstrip("/")
+        model = (model or "").strip()
+        api_key = (api_key or "").strip()
+        if not base_url:
+            raise ValueError("模型服务地址不能为空")
+        if not model:
+            raise ValueError("模型名不能为空")
+        if not api_key:
+            raise ValueError("API Key 不能为空")
+        if not base_url.startswith(("http://", "https://")):
+            raise ValueError("模型服务地址得是 http:// 或 https://")
+
+        root = getattr(self.storage, "root", None)
+        if root is None:
+            raise RuntimeError("这台设备没有可写的存储，存不了 Key")
+
+        # 1. Key 进保管库（Windows DPAPI / Android App 私有目录）
+        store_key(Path(root), "remote", api_key, quiet=True)
+
+        # 2. 端点进 state/model.json（**不含 Key**）
+        cfg_path = self._model_config_path()
+        if cfg_path is None:
+            raise RuntimeError("这台设备没有可写的存储，存不了端点")
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text(
+            json.dumps({"base_url": base_url, "model": model},
+                       ensure_ascii=False, indent=2),
+            encoding="utf-8")
+
+        # 3. 当场换掉远端端点——用户填完就能用
+        self.client.remote = OpenAICompatibleTarget(
+            base_url, model, api_key, span_log=self.client.span_log)
+        return self.model_endpoint_status()
+
+
 class MemoryAPI:
     """记忆能力。
 

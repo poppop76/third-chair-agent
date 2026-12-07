@@ -84,6 +84,8 @@ _METHOD_TABLE: dict[str, str] = {
     "memory.forget": "_do_forget",
     "memory.impressions": "_do_impressions",
     "memory.episodes": "_do_episodes",
+    "model_config.get": "_do_model_config_get",
+    "model_config.set": "_do_model_config_set",
     "persona.get": "_do_persona",
     "persona.set": "_do_set_persona",
     "persona.set_prompt": "_do_set_persona_prompt",
@@ -470,6 +472,24 @@ class Worker:
         return {"items": [_plain(i) for i in (items or [])]}
 
     # ---------- 我的页 ----------
+
+    def _do_model_config_get(self, params: dict) -> dict:
+        """模型端点状态。**永远不返回 Key。**"""
+        return _plain(self.chair.model_endpoint_status())
+
+    def _do_model_config_set(self, params: dict) -> dict:
+        """设模型端点（用户填自己的 Key）。
+
+        填完当场生效，不用重启。
+        """
+        try:
+            return _plain(self.chair.set_model_endpoint(
+                base_url=str(params.get("base_url", "") or ""),
+                model=str(params.get("model", "") or ""),
+                api_key=str(params.get("api_key", "") or "")))
+        except ValueError as exc:
+            # 参数不对 -> 400（是用户填错了，不是服务端坏了）
+            raise BadRequest(str(exc)) from exc
 
     def _do_persona(self, params: dict) -> dict:
         """当前性格。"""

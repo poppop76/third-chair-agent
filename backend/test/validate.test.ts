@@ -29,6 +29,7 @@ test("契约里声明的端点都能抽出 schema", () => {
     "GET /v1/memory/episodes",
     "GET /v1/memory/impressions",
     "GET /v1/memory/list",
+    "GET /v1/model-config",
     "GET /v1/observation",
     "GET /v1/persona",
     "GET /v1/progress",
@@ -53,6 +54,7 @@ test("契约里声明的端点都能抽出 schema", () => {
     "POST /v1/translate",
     "PUT /v1/device-share",
     "PUT /v1/map-provider",
+    "PUT /v1/model-config",
     "PUT /v1/persona",
     "PUT /v1/persona/prompt",
   ]);
