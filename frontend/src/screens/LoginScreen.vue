@@ -15,7 +15,7 @@
  * - 登录 / 注册两个 tab（注册多一个昵称字段）
  * - 密码显示/隐藏
  */
-import { ref } from "vue";
+import { ref, watch } from "vue";
 
 import ToastHost from "@/components/ToastHost.vue";
 import {
@@ -42,13 +42,32 @@ function nextQuote() {
   quote.value = QUOTES[(i + 1) % QUOTES.length];
 }
 
+/**
+ * 测试账号（**明文**）。
+ *
+ * 测试阶段就该省事：装上就能登，不用先注册一遍。
+ * 上线前把这段、以及上面那个「填入演示账号」按钮一起删掉。
+ */
+const TEST_PHONE = "13800000000";
+const TEST_PASSWORD = "chair12345";
+
 const mode = ref<"login" | "register">("login");
-const phone = ref("");
-const password = ref("");
+const phone = ref(TEST_PHONE);
+const password = ref(TEST_PASSWORD);
+/** 注册时的二次确认。 */
+const password2 = ref("");
 const nickname = ref("");
 const showPwd = ref(false);
 const agreed = ref(true);
 const busy = ref(false);
+
+/**
+ * 表单里的错误条。
+ *
+ * **常驻**，不是一闪而过的小提示——
+ * 「手机号或密码不对」这种话，用户得来得及看清。
+ */
+const error = ref("");
 
 /**
  * 账号域服务器地址。
@@ -79,35 +98,36 @@ function say(message: string) {
   }, 1800);
 }
 
-function fillDemo() {
-  phone.value = "13800000000";
-  password.value = "demo1234";
-  nickname.value = "林小鹿";
-  say("已填入演示账号");
-}
-
 function switchMode(next: "login" | "register") {
   mode.value = next;
+  error.value = "";
 }
 
 async function submit() {
   if (busy.value) return;
+  error.value = "";
+
   if (!phone.value.trim()) {
-    say("先填手机号");
+    error.value = "先填手机号";
     return;
   }
   if (password.value.length < 6) {
-    say("密码至少 6 位");
+    error.value = "密码至少 6 位";
+    return;
+  }
+  // 注册要多输一遍——输错了改不回来（没有找回功能）。
+  if (mode.value === "register" && password.value !== password2.value) {
+    error.value = "两次输入的密码不一样";
     return;
   }
   if (!agreed.value) {
-    say("得先同意私密边界公约");
+    error.value = "得先同意私密边界公约";
     return;
   }
 
   if (!accountBaseUrl()) {
     showServer.value = true;
-    say("先填账号服务器地址");
+    error.value = "还没配账号服务器地址，登录会连不上";
     return;
   }
 
@@ -118,15 +138,24 @@ async function submit() {
         ? await login(phone.value.trim(), password.value)
         : await register(phone.value.trim(), password.value, nickname.value);
     if (!r.ok) {
-      say(r.detail || "登录失败");
+      // **留在表单里**，不只是一闪而过的小提示。
+      error.value = r.detail || (mode.value === "login" ? "登录失败" : "注册失败");
       return;
     }
     // 令牌在 account.ts 里已经存好了（login/register 内部就存）。
     emit("done");
+  } catch (err) {
+    error.value = `出了点问题：${(err as Error).message}`;
   } finally {
     busy.value = false;
   }
 }
+
+// 用户一改输入，上一条错误就作废了——
+// 留着它会让人以为「我改了还是错的」。
+watch([phone, password, password2], () => {
+  if (error.value) error.value = "";
+});
 </script>
 
 <template>
@@ -137,20 +166,15 @@ async function submit() {
     </div>
 
     <!--
-      顶栏只留一个返回。
+      顶栏只有一句话，**没有返回按钮**。
 
-      **页面标题不写在这里**——顶栏那点空间留给「回去」，
-      标题写进内容的第一屏（下面那块），这样标题跟表单是挨着的，
-      不用先看到「登 录」两个贴纸才知道这是干嘛的。
+      介绍页只在首次安装 / 升级后出现——登录页的「← 返回」指向一个
+      大部分时候根本不存在的地方：按了要么没反应，要么把介绍页翻出来。
+
+      要往回走，用**系统侧滑返回**就行（那边会回到介绍页，
+      或者直接退出 App），那是手机该有的手势。
     -->
-    <header class="relative z-20 flex shrink-0 items-center justify-between gap-2 px-4 pb-3 pt-7">
-      <button
-        type="button"
-        class="paper-btn-tag paper-shadow-sm -rotate-1 bg-cream-card px-3 py-1 text-[13px] text-ink-charcoal"
-        @click="emit('back')"
-      >
-        ← 返回
-      </button>
+    <header class="relative z-20 flex shrink-0 items-center justify-end gap-2 px-4 pb-3 pt-7">
       <span class="washi-tape rotate-1 px-2.5 py-1 text-[11px] leading-none text-ink-charcoal">
         私密手账 · 只有你看得见
       </span>
@@ -214,18 +238,9 @@ async function submit() {
         <span class="washi-tape absolute -top-1.5 left-6 h-3 w-8 -rotate-6" aria-hidden="true" />
         <span class="washi-tape absolute -top-1.5 right-6 h-3 w-8 rotate-6" aria-hidden="true" />
 
-        <div class="flex items-center justify-between gap-2">
-          <h1 class="text-[16px] font-medium text-ink-charcoal">
-            {{ mode === "login" ? "欢迎回到手账桌" : "给自己起个手账名字" }}
-          </h1>
-          <button
-            type="button"
-            class="paper-btn-tag paper-shadow-sm rotate-1 bg-card-blue px-2 py-0.5 text-[10px] text-ink-charcoal"
-            @click="fillDemo"
-          >
-            填入演示账号
-          </button>
-        </div>
+        <h1 class="text-[16px] font-medium text-ink-charcoal">
+          {{ mode === "login" ? "欢迎回到手账桌" : "给自己起个手账名字" }}
+        </h1>
 
         <div class="flex items-center gap-2.5">
           <button
@@ -264,7 +279,9 @@ async function submit() {
               inputmode="numeric"
               autocomplete="tel"
               placeholder="请输入 11 位手机号"
+              :aria-invalid="!!error"
               class="paper-input w-full px-3 py-2 font-hand text-[15px] text-ink-charcoal placeholder:text-pencil-gray/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-charcoal"
+              :class="error ? 'border-red-800/60' : ''"
             />
           </div>
 
@@ -275,9 +292,11 @@ async function submit() {
                 id="pwdInput"
                 v-model="password"
                 :type="showPwd ? 'text' : 'password'"
-                autocomplete="current-password"
+                :autocomplete="mode === 'register' ? 'new-password' : 'current-password'"
                 placeholder="请输入至少 6 位密码"
+                :aria-invalid="!!error"
                 class="paper-input w-full px-3 py-2 pr-14 font-hand text-[15px] text-ink-charcoal placeholder:text-pencil-gray/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-charcoal"
+                :class="error ? 'border-red-800/60' : ''"
               />
               <button
                 type="button"
@@ -300,6 +319,26 @@ async function submit() {
             />
           </div>
 
+          <!--
+            注册的二次确认。
+
+            输错密码注册 = 用户以为自己注册了，登录时才发现密码不对，
+            而且**改不回来**（还没有找回功能）。
+          -->
+          <div v-if="mode === 'register'" class="flex flex-col gap-1">
+            <label for="pwd2Input" class="text-[12px] font-medium text-ink-charcoal">再输一遍密码</label>
+            <input
+              id="pwd2Input"
+              v-model="password2"
+              :type="showPwd ? 'text' : 'password'"
+              autocomplete="new-password"
+              placeholder="确认一下刚才那个"
+              :aria-invalid="!!error"
+              class="paper-input w-full px-3 py-2 font-hand text-[15px] text-ink-charcoal placeholder:text-pencil-gray/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-charcoal"
+              :class="error ? 'border-red-800/60' : ''"
+            />
+          </div>
+
           <div class="flex items-center justify-between pt-0.5 text-[11px] text-pencil-gray">
             <label class="inline-flex cursor-pointer items-center gap-1.5">
               <input
@@ -316,6 +355,23 @@ async function submit() {
             >
               忘记密码？
             </button>
+          </div>
+
+          <!--
+            错误条。
+
+            **常驻**，不是一闪而过的小提示：
+            「手机号或密码不对」这种话，用户得来得及看清。
+            用户一改输入它就消失（watch 在脚本里）——
+            留着会让人以为「我改了还是错的」。
+          -->
+          <div
+            v-if="error"
+            role="alert"
+            class="torn-scrap-1 flex items-start gap-2 border border-red-800/40 bg-card-coral/25 px-3 py-2"
+          >
+            <span class="text-[13px] font-medium leading-snug text-red-900">!</span>
+            <span class="text-[12px] leading-snug text-red-900">{{ error }}</span>
           </div>
 
           <button
