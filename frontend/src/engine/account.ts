@@ -27,15 +27,28 @@
  */
 import { memberId } from "./native";
 
-/** 账号域的地址。空的 = 还没配。 */
+/**
+ * 测试阶段的默认账号域地址。
+ *
+ * 为什么给默认值：
+ *     开源项目最终是各自部署服务器，但**测试阶段**每次开机都手敲一遍
+ *     地址太蠢了。先给一个能用的默认值，用户想改随时改。
+ *
+ * 真机上 127.0.0.1 指的是**手机自己**——
+ *     电脑上跑着账号域时，用 `adb reverse tcp:8099 tcp:8099`
+ *     把手机的 8099 端口转回电脑，这样这个默认地址就直接能用。
+ */
+export const DEFAULT_ACCOUNT_BASE = "http://127.0.0.1:8099";
+
+/** 账号域的地址。没配过就用默认值。 */
 export function accountBaseUrl(): string {
   try {
     const params = new URLSearchParams(window.location.search);
     const fromUrl = params.get("account");
     if (fromUrl) return fromUrl;
-    return window.localStorage.getItem("tc_account_base") ?? "";
+    return window.localStorage.getItem("tc_account_base") ?? DEFAULT_ACCOUNT_BASE;
   } catch {
-    return "";
+    return DEFAULT_ACCOUNT_BASE;
   }
 }
 

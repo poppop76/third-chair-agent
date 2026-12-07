@@ -28,7 +28,6 @@ import {
 const emit = defineEmits<{
   (e: "done"): void;   // 登录成功 → 进配对
   (e: "back"): void;  // 返回产品介绍
-  (e: "skip"): void;  // 先逛逛
 }>();
 
 const QUOTES = [
@@ -58,7 +57,8 @@ const busy = ref(false);
  * （等有了官方部署，这个入口可以退成「高级设置」。）
  */
 const serverUrl = ref(accountBaseUrl());
-const showServer = ref(!serverUrl.value);
+// 默认收起：测试阶段地址已经填好了，不用每次都展开去点「记下」。
+const showServer = ref(false);
 
 function saveServer() {
   const u = serverUrl.value.trim().replace(/\/+$/, "");
@@ -136,7 +136,13 @@ async function submit() {
       <div class="absolute -right-5 bottom-28 h-5 w-28 rotate-12 bg-cream-card/20" />
     </div>
 
-    <!-- 固定顶部剪纸导航 -->
+    <!--
+      顶栏只留一个返回。
+
+      **页面标题不写在这里**——顶栏那点空间留给「回去」，
+      标题写进内容的第一屏（下面那块），这样标题跟表单是挨着的，
+      不用先看到「登 录」两个贴纸才知道这是干嘛的。
+    -->
     <header class="relative z-20 flex shrink-0 items-center justify-between gap-2 px-4 pb-3 pt-7">
       <button
         type="button"
@@ -145,21 +151,28 @@ async function submit() {
       >
         ← 返回
       </button>
-      <div class="flex items-center gap-1.5" aria-label="登录注册">
-        <span
-          class="paper-shadow-sm -rotate-2 bg-cream-card px-2 py-1 text-[16px] font-medium leading-none text-ink-charcoal"
-          >登</span
-        >
-        <span
-          class="paper-shadow-sm rotate-2 bg-card-yellow px-2 py-1 text-[16px] font-medium leading-none text-ink-charcoal"
-          >录</span
-        >
-      </div>
+      <span class="washi-tape rotate-1 px-2.5 py-1 text-[11px] leading-none text-ink-charcoal">
+        私密手账 · 只有你看得见
+      </span>
     </header>
 
     <main
       class="relative z-10 flex min-h-0 flex-1 flex-col justify-between gap-5 overflow-y-auto px-4 pb-8 pt-6 no-scrollbar"
     >
+      <!-- 0. 页面标题：写在内容里，不在顶栏 -->
+      <section class="flex flex-col gap-1.5">
+        <h1 class="text-[23px] font-medium leading-tight text-ink-charcoal">
+          {{ mode === "login" ? "回来啦，坐下吧" : "先给自己留个位子" }}
+        </h1>
+        <p class="font-hand text-[13px] leading-snug text-pencil-gray">
+          {{
+            mode === "login"
+              ? "这台手机记得你 —— 手机号加密码就行，不用验证码"
+              : "手机号加密码就好，不用验证码。名字只有你和 AI 看得见"
+          }}
+        </p>
+      </section>
+
       <!-- 1. 顶部情绪便签欢迎条 -->
       <section
         class="sticker-wobble torn-scrap-2 paper-shadow-md rotate-1 flex items-center justify-between gap-3 bg-card-yellow p-3.5"

@@ -349,24 +349,6 @@ onUnmounted(() => {
       >
         ← 返回
       </button>
-      <div class="flex items-center gap-1.5" aria-label="双人配对">
-        <span
-          class="paper-shadow-sm -rotate-2 bg-cream-card px-2 py-1 text-[16px] font-medium leading-none text-ink-charcoal"
-          >双</span
-        >
-        <span
-          class="paper-shadow-sm rotate-2 bg-card-pink px-2 py-1 text-[16px] font-medium leading-none text-ink-charcoal"
-          >人</span
-        >
-        <span
-          class="paper-shadow-sm -rotate-1 bg-card-yellow px-2 py-1 text-[16px] font-medium leading-none text-ink-charcoal"
-          >配</span
-        >
-        <span
-          class="paper-shadow-sm rotate-2 bg-card-blue px-2 py-1 text-[16px] font-medium leading-none text-ink-charcoal"
-          >对</span
-        >
-      </div>
       <span class="washi-tape rotate-1 px-2.5 py-1 text-[11px] leading-none text-ink-charcoal">
         {{ paired ? "已入座" : "等待连接" }}
       </span>
@@ -375,7 +357,27 @@ onUnmounted(() => {
     <main
       class="relative z-10 flex min-h-0 flex-1 flex-col justify-between gap-3 overflow-y-auto px-4 pb-4 pt-3 no-scrollbar"
     >
-      <!-- 0. 双人专座恋爱契约提示条 -->
+      <!--
+        0. 页面标题：写在内容里，不在顶栏。
+
+        「双 人 配 对」四个贴纸放在顶栏，只是好看，不说明事。
+        这里用一句话把这件事说清楚：
+        这不是「匹配」，是**两个人各拿一把钥匙**。
+      -->
+      <section class="flex flex-col gap-1.5">
+        <h1 class="text-[23px] font-medium leading-tight text-ink-charcoal">
+          {{ paired ? "你们已经坐在一起了" : "给这把椅子找个伴" }}
+        </h1>
+        <p class="font-hand text-[13px] leading-snug text-pencil-gray">
+          {{
+            paired
+              ? "从现在起，悄悄话和约会足迹只在这两张桌子之间流动"
+              : "你们各拿一把钥匙 —— 谁先点头，谁就坐得稳"
+          }}
+        </p>
+      </section>
+
+      <!-- 0.5 双人专座恋爱契约提示条 -->
       <section
         class="sticker-wobble torn-scrap-2 paper-shadow-sm rotate-1 flex items-center justify-between gap-2 bg-card-pink/80 px-3.5 py-2"
       >
@@ -426,7 +428,7 @@ onUnmounted(() => {
 
               <button
                 type="button"
-                class="paper-btn-tag paper-shadow-sm absolute -top-0.5 right-3 flex items-center gap-1 rounded-b-md border border-t-0 border-ink-charcoal/20 bg-card-yellow px-2.5 py-1 font-hand text-[12px] text-ink-charcoal"
+                class="paper-btn-tag paper-shadow-sm absolute -top-0.5 right-3 flex min-h-0 items-center gap-1 rounded-b-md border border-t-0 border-ink-charcoal/20 bg-card-yellow px-2.5 py-1 font-hand text-[12px] text-ink-charcoal"
                 aria-label="抽出印章密钥卡"
                 @click="codeInFront = true"
               >
@@ -479,7 +481,7 @@ onUnmounted(() => {
 
               <button
                 type="button"
-                class="paper-btn-tag paper-shadow-sm absolute -top-0.5 right-3 flex items-center gap-1 rounded-b-md border border-t-0 border-ink-charcoal/20 bg-card-pink px-2.5 py-1 font-hand text-[12px] text-ink-charcoal"
+                class="paper-btn-tag paper-shadow-sm absolute -top-0.5 right-3 flex min-h-0 items-center gap-1 rounded-b-md border border-t-0 border-ink-charcoal/20 bg-card-pink px-2.5 py-1 font-hand text-[12px] text-ink-charcoal"
                 aria-label="抽出扫码配对卡"
                 @click="codeInFront = false"
               >

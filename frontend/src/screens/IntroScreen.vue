@@ -21,8 +21,6 @@ import ToastHost from "@/components/ToastHost.vue";
 
 const emit = defineEmits<{
   (e: "enter"): void;   // 开始入座 → 登录
-  (e: "pair"): void;   // 直接扫码配对
-  (e: "skip"): void;   // 先逛逛对话桌
 }>();
 
 const currentPage = ref(0);
@@ -467,15 +465,9 @@ onUnmounted(() => {
       >
         开始入座 · 登录或注册
       </button>
-      <div class="flex items-center justify-center gap-4 text-[11px] text-ink-charcoal">
-        <button type="button" class="paper-btn-tag underline" @click="emit('pair')">
-          直接扫码配对
-        </button>
-        <span>·</span>
-        <button type="button" class="paper-btn-tag underline" @click="emit('skip')">
-          先逛逛对话桌
-        </button>
-      </div>
+      <p class="text-center text-[11px] leading-snug text-pencil-gray">
+        要坐进这把椅子，得先有本子 —— 手机号和密码，不用验证码
+      </p>
     </footer>
 
     <ToastHost :message="toast.message" :visible="toast.visible" />
