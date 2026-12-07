@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.System
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.ProcessLifecycleOwner
 
@@ -100,6 +101,30 @@ class CardNotificationManager(
             )
         }
         runCatching { n.notify(notificationId(card.id), builder.build()) }
+    }
+
+    /**
+     * 发一条**普通**通知（不是卡片通知）。
+     *
+     * 用在哪：「有人来连你了」这种**需要你看一眼**的事。
+     * 卡片通知是「等你确认某张卡」，这里是「有件事发生了」。
+     *
+     * 复用同一个通知渠道——它们都是「等你回应」的事，
+     * 分两个渠道反而让用户要分别关。
+     */
+    fun notify(title: String, text: String) {
+        val n = manager ?: return
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_email)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setAutoCancel(true)
+        runCatching {
+            n.notify((System.currentTimeMillis() and 0x7fffffff.toInt()), builder.build())
+        }
     }
 
     /** 取消一张卡的通知。 */

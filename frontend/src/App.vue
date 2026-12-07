@@ -12,7 +12,7 @@
  * - **流程屏**：产品介绍 / 登录注册 / 双人配对。走完就往前，不再回来。
  * - **Tab 屏**：对话 / 足迹地图 / 记忆手账 / 我的。随时能切。
  */
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 
 import ChatScreen from "./screens/ChatScreen.vue";
 import IntroScreen from "./screens/IntroScreen.vue";
@@ -21,6 +21,9 @@ import MapScreen from "./screens/MapScreen.vue";
 import MeScreen from "./screens/MeScreen.vue";
 import MemoryScreen from "./screens/MemoryScreen.vue";
 import PairScreen from "./screens/PairScreen.vue";
+import { isLoggedIn } from "./engine/account";
+import { notifySystem } from "./engine/native";
+import { startPairWatcher } from "./engine/pairWatcher";
 import { fontClass, loadPrefs, sizeClass } from "./engine/prefs";
 
 type Tab = "chat" | "map" | "memory" | "me";
@@ -38,6 +41,18 @@ const rootClass = computed(() => [fontClass(prefs.value.font), sizeClass(prefs.v
  * 从 URL 参数直接进某一屏（开发时省得点）。
  * ?screen=map / ?flow=login
  */
+/**
+ * 全局的配对监听。
+ *
+ * 配对页自己有轮询，但那只在**配对页打开时**有效。
+ * 用户离开配对页就收不到「有人来连你」——
+ * 而这正是「对方收到提醒、点确认」的核心。
+ *
+ * 所以监听是全局的：收到就发**系统通知**（通知栏能看见），
+ * 并把用户带到配对页。
+ */
+let stopWatcher: (() => void) | null = null;
+
 onMounted(() => {
   const params = new URLSearchParams(window.location.search);
   const s = params.get("screen");
@@ -49,6 +64,21 @@ onMounted(() => {
   if (f === "intro" || f === "login" || f === "pair") {
     flow.value = f;
   }
+
+  stopWatcher = startPairWatcher({
+    onRequest: (r) => {
+      if (!isLoggedIn()) return;
+      void notifySystem(
+        "有人来连你了",
+        `${r.peer_name ?? "对方"} 想和你配对，点一下去确认。`,
+      );
+      flow.value = "pair";
+    },
+  });
+});
+
+onUnmounted(() => {
+  stopWatcher?.();
 });
 
 function goTab(next: Tab) {

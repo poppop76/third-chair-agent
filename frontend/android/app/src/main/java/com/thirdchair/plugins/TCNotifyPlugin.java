@@ -8,6 +8,7 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.thirdchair.notify.CardActionPayload;
+import com.thirdchair.MainActivity;
 import com.thirdchair.notify.CardNotificationManager;
 import com.thirdchair.notify.CardPayload;
 
@@ -90,6 +91,31 @@ public class TCNotifyPlugin extends Plugin {
         Intent open = getBridge().getActivity().getIntent();
         new CardNotificationManager(getContext(), baseUrl, token, open).notify(cards);
         call.resolve();
+    }
+
+    /**
+     * 发一条普通通知。
+     *
+     * 用在哪：「有人来连你了」——需要用户看一眼、点进去处理的事。
+     * 点通知会打开 App（到当前 Activity）。
+     */
+    @PluginMethod
+    public void notify(PluginCall call) {
+        String title = call.getString("title", "");
+        String text = call.getString("text", "");
+        if (text.isEmpty()) {
+            call.reject("text 不能为空");
+            return;
+        }
+        try {
+            Intent open = new Intent(getBridge().getActivity(), MainActivity.class);
+            CardNotificationManager mgr =
+                    new CardNotificationManager(getContext(), "", "", open);
+            mgr.notify(title, text);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("发通知失败：" + e.getMessage());
+        }
     }
 
     /** 取消一张卡的通知。 */

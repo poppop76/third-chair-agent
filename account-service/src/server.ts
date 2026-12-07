@@ -25,6 +25,7 @@ import { createDateHandlers } from "./routes/date.ts";
 import { createRelayHandlers } from "./routes/relay.ts";
 import { createMigrationHandlers } from "./routes/migration.ts";
 import { createLiveHandlers } from "./routes/live.ts";
+import { handleBindStream, makePendingLookup } from "./routes/stream.ts";
 import { startCleanup, type CleanupDeps } from "./cleanup.ts";
 import { health } from "./routes/health.ts";
 import type { Pool } from "mysql2/promise";
@@ -113,6 +114,18 @@ export async function startServer(): Promise<ServerHandle> {
   });
 
   const server: Server = createServer((req, res) => {
+    // 配对请求的实时推送走 SSE——**在路由之前**拦截。
+    // 它返回 text/event-stream 不是 JSON，所以不在契约里。
+    const url = new URL(req.url ?? "/", "http://localhost");
+    if (req.method === "GET" && url.pathname === "/v1/bind/stream") {
+      handleBindStream(req, res, {
+        pool,
+        logger,
+        verify: (token) => verifyAccessToken(token, keys.jwt),
+        pending: makePendingLookup(pool),
+      });
+      return;
+    }
     void router.handle(req, res);
   });
 

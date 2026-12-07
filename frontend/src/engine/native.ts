@@ -11,6 +11,21 @@
  */
 import { Capacitor, registerPlugin } from "@capacitor/core";
 
+/**
+ * 发一条手机系统通知。
+ *
+ * 用在哪：「有人来连你了」这种需要用户看一眼的事——
+ * 通知栏能看见，点进去就到对应页面。
+ */
+export async function notifySystem(title: string, text: string): Promise<void> {
+  if (!isNative()) return;
+  try {
+    await TCNotify.notify({ title, text });
+  } catch {
+    /* 发不出去就算了——界面里还有。 */
+  }
+}
+
 import type { Card } from "./types";
 
 /** 设备域的地址与令牌。 */
@@ -42,6 +57,8 @@ interface TCNotifyPlugin {
   }): Promise<void>;
   cancel(o: { id: string }): Promise<void>;
   cancelAll(): Promise<void>;
+  /** 发一条普通通知（不是卡片通知）。 */
+  notify(o: { title: string; text: string }): Promise<void>;
 }
 
 interface TCPermissionsPlugin {
