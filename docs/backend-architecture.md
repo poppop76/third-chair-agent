@@ -125,14 +125,37 @@ App ──HTTP──► 设备域 ──stdio──► Python AI
 我：App ──► 账号域 POST /v1/bind/request ──► 拿到邀请码（明文只返回这一次）
 我把码发给对方（微信/二维码）
 对方：App ──► 账号域 POST /v1/bind/redeem {code} ──► 标记「redeemed」
-我：App 轮询 GET /v1/bind/pending ──► 看到有人来换 ──► POST /v1/bind/respond {accept}
+我：App ──► SSE 收到 bind_request ──► 弹窗 ──► POST /v1/bind/respond {accept}
      ──► 双方各自拿到对方的 member_id ──► 各自算出同一个 relation_id
+对方：App ──► SSE 收到 bind_result（accepted / declined）──► 显示结果
 ```
 
 **为什么必须有服务器**：邀请码只有发行方知道，
 而「用这个码来的人是谁」必须由一个双方都信的地方确认——
 否则单向扫码就绑定 = 任何人都能冒充 TA。
 服务器在这里的角色是**身份权威**，不是数据仓库。
+
+#### 推送：一个方向不够
+
+配对是**两段式**的——B 拿 A 的码发起，A 点头才算数。
+所以服务器必须在**同一条 SSE 连接**上推两个方向：
+
+| 事件 | 推给谁 | 什么时候 |
+|---|---|---|
+| `bind_request` | 发码的那一方（A） | 有人来换他的码了 |
+| `bind_result` | 发起的那一方（B） | 对方点头了 / 摇头了 |
+
+少推一个方向，另一边就永远在干等。
+
+**主路径是 SSE，轮询只兜底。**
+配对是等人回应的流程，对方正盯着屏幕等你反应——
+晚 4 秒是能被感觉到的迟钝。
+轮询（`GET /v1/bind/pending`）留着接住「推送漏了」的情况：
+切后台、网断了重连、App 被系统杀掉重开。
+
+**为什么不用 EventSource**：EventSource 不能带自定义请求头，
+令牌只能塞进 URL，那会让令牌出现在代理日志里。
+所以用 `fetch` + `ReadableStream` 走普通 HTTP，带 `Authorization` 头。
 
 ### 3.5 一次约会模式的位置传递
 

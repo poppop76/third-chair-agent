@@ -567,6 +567,68 @@
         }
       },
       "additionalProperties": false
+    },
+    "BindResultView": {
+      "type": "object",
+      "description": "我发起的匹配，现在的结果。\n\n配对是两段式的：B 拿 A 的码发起只是**发起**，对方点了接受或拒绝才算有结果。",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "匹配请求 id。"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "redeemed",
+            "accepted",
+            "declined"
+          ],
+          "description": "redeemed = 还在等对方拍板；accepted = 对方同意了；declined = 对方拒绝了。"
+        },
+        "decided_at": {
+          "type": "string",
+          "description": "对方拍板的时间（ISO 8601）。还没拍板时没有这个字段。"
+        }
+      },
+      "required": [
+        "id",
+        "state"
+      ]
+    },
+    "BindStreamEvent": {
+      "description": "SSE 推送的一条事件。\n\n两种方向，**互为镜像**：\n- bind_request：有人来连我了（我是发码的那一方，等对方点头）\n- bind_result：我发起的匹配有结果了（我是拿对方码的那一方，等对方拍板）\n\n为什么两个方向都要有：配对是**两段式**的，任一方单独都看不到全局——只推一个方向，另一边就永远在干等。",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "const": "bind_request"
+            },
+            "data": {
+              "$ref": "#/$defs/BindRequestView"
+            }
+          },
+          "required": [
+            "event",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "const": "bind_result"
+            },
+            "data": {
+              "$ref": "#/$defs/BindResultView"
+            }
+          },
+          "required": [
+            "event",
+            "data"
+          ]
+        }
+      ]
     }
   },
   "paths": {
@@ -1017,6 +1079,53 @@
           }
         },
         "description": "确认 / 拒绝匹配请求。\n\n**只有发起方能拍板**。\n确认后双方各自拿到同一个关系 id（由双方成员标识派生，服务器不参与）。\n**幂等**：重复提交返回同一个结果。"
+      }
+    },
+    "/v1/bind/stream": {
+      "get": {
+        "summary": "配对实时推送（SSE）",
+        "description": "配对的实时推送。用的是 SSE（text/event-stream）。\n\n**为什么不用普通轮询当主路径**：配对是等人回应的流程，对方正盯着屏幕等你反应——晚 4 秒是能被感觉到的迟钝。\n\n**为什么不用 EventSource**：EventSource 不能带自定义请求头，令牌只能塞进 URL，那会让令牌出现在代理日志里。所以用 fetch + ReadableStream 走普通 HTTP，带 Authorization 头。\n\n令牌无效回 **401**（带 CORS 头，否则浏览器报的是「Failed to fetch」，把真正的原因藏起来了）。\n\n流不会自己结束。断了客户端应该退避重连（1s → 2s → 4s …）。\n断线期间漏掉的事件，用 GET /v1/bind/pending 查库补上。",
+        "responses": {
+          "200": {
+            "description": "SSE 文本流。",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string",
+                  "description": "每条事件两行：`event: <名字>` 和 `data: <JSON>`，空行分隔。以 `:` 开头的是心跳，忽略。"
+                },
+                "x-sse-events": {
+                  "ready": {
+                    "description": "连上了。第一条事件一定是它。",
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "ok": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "ok"
+                      ]
+                    }
+                  },
+                  "bind_request": {
+                    "description": "有人来连我了。该弹窗确认。",
+                    "data": {
+                      "$ref": "#/$defs/BindRequestView"
+                    }
+                  },
+                  "bind_result": {
+                    "description": "我发起的匹配有结果了。",
+                    "data": {
+                      "$ref": "#/$defs/BindResultView"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/v1/share/settings": {

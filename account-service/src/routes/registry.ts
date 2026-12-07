@@ -37,6 +37,28 @@ export interface PlannedGroup {
 export const PLANNED: PlannedGroup[] = [
 ];
 
+/**
+ * **不走 JSON 路由的端点**（传输层自己处理）。
+ *
+ * 目前只有配对的 SSE 推送：响应是 text/event-stream，不是 JSON，
+ * 普通的 request/response 描述不了它，
+ * 所以 server.ts 在进路由之前就把它拦下来处理。
+ *
+ * 但它**是**公开 API 的一部分——契约里也有一份。
+ * 不登记的话，契约覆盖率测试会以为「契约多了一个没人实现的端点」。
+ *
+ * 单独列出来，而不是塞进 PLANNED 或 handlers：
+ *   - 塞进 PLANNED 等于说「还没做」，但它**已经做了**；
+ *   - 塞进 handlers 等于说「它是普通 JSON 端点」，那它就会被契约校验响应，
+ *     而 SSE 的响应不是 JSON。
+ */
+export const TRANSPORT: string[] = ["GET /v1/bind/stream"];
+
+/** 展平成 "METHOD /path"。 */
+export function transportEndpoints(): Set<string> {
+  return new Set(TRANSPORT);
+}
+
 /** 展平成 "METHOD /path"。 */
 export function plannedEndpoints(): Set<string> {
   const out = new Set<string>();

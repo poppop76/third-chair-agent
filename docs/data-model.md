@@ -318,8 +318,10 @@ share_snapshot(owner_account_id, viewer_account_id, payload, updated_at)
 配对（会合点）
   POST   /v1/bind/request         申请一个匹配码（明文只返回这一次）
   POST   /v1/bind/redeem          用对方的匹配码发起匹配
-  GET    /v1/bind/pending         待我确认的匹配请求
+  GET    /v1/bind/pending         待我确认的匹配请求（轮询兜底用）
   POST   /v1/bind/respond         确认 / 拒绝匹配请求
+  GET    /v1/bind/stream          配对实时推送（SSE）
+                                 事件：ready / bind_request / bind_result
   GET    /v1/bind                 当前的绑定关系
   DELETE /v1/bind                 解除绑定（不删记忆）
   POST   /v1/bind/block           拉黑（同时解除绑定）

@@ -17,7 +17,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadSchema, endpointSpecs } from "../../shared/contract/schema.ts";
 import { buildHandlers } from "../src/server.ts";
-import { plannedEndpoints, PLANNED } from "../src/routes/registry.ts";
+import {
+  plannedEndpoints,
+  transportEndpoints,
+  PLANNED,
+} from "../src/routes/registry.ts";
 import { loadConfig } from "../src/config.ts";
 import { Logger } from "../src/log.ts";
 import { join } from "node:path";
@@ -39,11 +43,13 @@ test("契约端点全覆盖：每个端点要么实现了，要么登记在计�
   );
   const implemented = new Set(handlers.keys());
   const planned = plannedEndpoints();
+  // 传输层端点（SSE）不走 JSON 路由，但也是公开 API，也要算进归属。
+  const transport = transportEndpoints();
 
   // 1. 契约里的每个端点，都要有归属
   const orphans: string[] = [];
   for (const k of contractKeys) {
-    if (!implemented.has(k) && !planned.has(k)) orphans.push(k);
+    if (!implemented.has(k) && !planned.has(k) && !transport.has(k)) orphans.push(k);
   }
   assert.deepEqual(
     orphans,
@@ -58,6 +64,14 @@ test("契约端点全覆盖：每个端点要么实现了，要么登记在计�
   // 3. 计划清单里的端点，必须在契约里（清单不能过期）
   const extraPlanned = [...planned].filter((k) => !contractKeys.has(k));
   assert.deepEqual(extraPlanned, [], "计划清单里有契约里不存在的端点");
+
+  // 4. 传输层端点也必须在契约里（不然就是契约漏了它）
+  const extraTransport = [...transport].filter((k) => !contractKeys.has(k));
+  assert.deepEqual(
+    extraTransport,
+    [],
+    "传输层端点里有契约里不存在的端点（契约漏了？）",
+  );
 });
 
 test("数量对得上：契约端点 = 已实现 + 计划中", () => {
@@ -72,16 +86,17 @@ test("数量对得上：契约端点 = 已实现 + 计划中", () => {
   );
   const implemented = new Set(handlers.keys());
   const planned = plannedEndpoints();
+  const transport = transportEndpoints();
 
-  assert.equal(contractKeys.size, 36, "契约端点数变了？（加端点要同步改这里）");
+  assert.equal(contractKeys.size, 37, "契约端点数变了？（加端点要同步改这里）");
   // 已实现的只增不减。**具体数字不写死**——
   //   写死的话每加一个端点这个测试就红一次，那是噪音；
   //   真正要抓的是「漏了」，上面那条「全覆盖」已经抓得住。
   assert.ok(implemented.size >= 7, "已实现的端点数变少了？");
   assert.equal(
-    implemented.size + planned.size,
+    implemented.size + planned.size + transport.size,
     contractKeys.size,
-    "实现 + 计划 应当等于契约总数（漏了或者清单过期了）",
+    "实现 + 计划 + 传输层 应当等于契约总数（漏了或者清单过期了）",
   );
 });
 
