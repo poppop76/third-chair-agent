@@ -42,6 +42,7 @@ import type { Pool } from "mysql2/promise";
 import type { Logger } from "../log.ts";
 import type { AccessClaims } from "../jwt.ts";
 import { CORS_HEADERS } from "../http.ts";
+import { toIso } from "../db.ts";
 import * as relate from "../repo/relate.ts";
 
 export interface BindStreamDeps {
@@ -49,9 +50,13 @@ export interface BindStreamDeps {
   logger: Logger;
   /** 验 access token。返回 null = 令牌不对。 */
   verify: (token: string) => AccessClaims | null;
-  /** 查一次「待我确认的匹配请求」。 */
+  /** 查一次「待我确认的匹配请求」（我是发码的那一方）。 */
   pending: (accountId: string) => Promise<
     { id: string; state: string; peer_name?: string; created_at?: string }[]
+  >;
+  /** 查一次「我发起的匹配及其结果」（我是拿对方码来换的那一方）。 */
+  mine: (accountId: string) => Promise<
+    { id: string; state: string; decided_at?: string }[]
   >;
 }
 
@@ -105,8 +110,16 @@ export function handleBindStream(
     ...CORS_HEADERS,
   });
 
-  // 已经推过的请求 id——同一个请求不重复推。
-  const sent = new Set<string>();
+  // 已经推过的键——同一个状态不重复推。
+  // 分两组：「我来连的」（发给码方）和「我发起的」（发给发起方）。
+  //
+  // **键是 id + state，不只是 id。**
+  // 发起方那边，同一个请求会先出现 'redeemed'（等对方）、
+  // 再变成 'accepted' 或 'declined'（对方拍板了）——
+  // 只按 id 去重的话，最后那个结果就永远推不出去，
+  // 发起方会一直卡在「等待对方确认」。
+  const sentIncoming = new Set<string>();
+  const sentMine = new Set<string>();
   let closed = false;
 
   const push = (event: string, data: unknown) => {
@@ -116,12 +129,36 @@ export function handleBindStream(
 
   const poll = setInterval(() => {
     void (async () => {
+      // 两个方向**各自 try**：一边挂了不影响另一边。
+      // 之前是包在一个 try 里，`mine` 那边一抛异常，
+      // 连 `pending` 都推不出去了。
       try {
+        // 「有人来连我」——推给发码的那一方。
         const list = await deps.pending(accountId);
         for (const r of list) {
-          if (sent.has(r.id)) continue;
-          sent.add(r.id);
+          if (sentIncoming.has(r.id)) continue;
+          sentIncoming.add(r.id);
           push("bind_request", r);
+        }
+      } catch (err) {
+        deps.logger.warn("bind.stream.poll_failed", {
+          error: (err as Error).message,
+        });
+      }
+
+      try {
+        // 「我发起的匹配，结果出来了」——推给发起的那一方。
+        // 对方点了接受还是拒绝，只有这一方需要知道。
+        //
+        // 'redeemed' 是「还在等对方」——发起方自己知道，不用推。
+        // 只推有结论的（accepted / declined）。
+        const mine = await deps.mine(accountId);
+        for (const r of mine) {
+          if (r.state === "redeemed") continue;
+          const key = `${r.id}:${r.state}`;
+          if (sentMine.has(key)) continue;
+          sentMine.add(key);
+          push("bind_result", r);
         }
       } catch (err) {
         // 查库失败就下轮再试——**不要因为一次失败就断开连接**，
@@ -160,9 +197,17 @@ export function handleBindStream(
     try {
       const list = await deps.pending(accountId);
       for (const r of list) {
-        if (sent.has(r.id)) continue;
-        sent.add(r.id);
+        if (sentIncoming.has(r.id)) continue;
+        sentIncoming.add(r.id);
         push("bind_request", r);
+      }
+      const mine = await deps.mine(accountId);
+      for (const r of mine) {
+        if (r.state === "redeemed") continue;
+        const key = `${r.id}:${r.state}`;
+        if (sentMine.has(key)) continue;
+        sentMine.add(key);
+        push("bind_result", r);
       }
     } catch {
       /* 下一轮再试。 */
@@ -181,5 +226,21 @@ export function makePendingLookup(pool: Pool) {
       if (r.peer_name) view["peer_name"] = r.peer_name;
       return view;
     }) as { id: string; state: string; peer_name?: string }[];
+  };
+}
+
+/** 给 server.ts 用的便捷封装：查「我发起的匹配及其结果」。 */
+export function makeMineLookup(pool: Pool) {
+  return async (accountId: string) => {
+    const rows = await relate.listMyRedeemedRequests(pool, accountId);
+    return rows.map((r) => {
+      const view: Record<string, unknown> = { id: r.id, state: r.state };
+      // **用 toIso，不要直接 toISOString()**——
+      // MySQL 驱动不保证把这个字段读成 Date 对象，
+      // 直接调 toISOString 会在推送的关键路径上抛异常。
+      const decided = toIso(r.decided_at);
+      if (decided) view["decided_at"] = decided;
+      return view;
+    }) as { id: string; state: string; decided_at?: string }[];
   };
 }

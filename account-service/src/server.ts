@@ -25,7 +25,7 @@ import { createDateHandlers } from "./routes/date.ts";
 import { createRelayHandlers } from "./routes/relay.ts";
 import { createMigrationHandlers } from "./routes/migration.ts";
 import { createLiveHandlers } from "./routes/live.ts";
-import { handleBindStream, makePendingLookup } from "./routes/stream.ts";
+import { handleBindStream, makeMineLookup, makePendingLookup } from "./routes/stream.ts";
 import { startCleanup, type CleanupDeps } from "./cleanup.ts";
 import { health } from "./routes/health.ts";
 import type { Pool } from "mysql2/promise";
@@ -123,6 +123,7 @@ export async function startServer(): Promise<ServerHandle> {
         logger,
         verify: (token) => verifyAccessToken(token, keys.jwt),
         pending: makePendingLookup(pool),
+        mine: makeMineLookup(pool),
       });
       return;
     }

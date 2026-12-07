@@ -98,6 +98,34 @@ export async function findRedeemedByDigestAndRedeemer(
   return rows.length > 0 ? (rows[0] as unknown as BindRequestRow) : null;
 }
 
+/**
+ * **我发起的**那些匹配请求（我是拿对方码来换的那个人）。
+ *
+ * 用途：发起方要知道结果——
+ * 对方点了接受还是拒绝。这件事不能只靠发起方自己轮询
+ * （要一直轮询），服务器推过去更好（见 routes/stream.ts 的 bind_result）。
+ *
+ * 只取还没定论的（redeemed）和已经有结果的（accepted / declined）：
+ * - redeemed  = 还在等对方拍板
+ * - accepted  = 对方同意了
+ * - declined  = 对方拒绝了
+ *
+ * expired 的不用推——它自己会过期，发了也没意义。
+ */
+export async function listMyRedeemedRequests(
+   conn: Conn,
+   redeemerAccountId: string,
+): Promise<BindRequestRow[]> {
+   const [rows] = await conn.execute<RowDataPacket[]>(
+      `SELECT * FROM bind_request
+        WHERE redeemer_account_id = ?
+        AND state IN ('redeemed','accepted','declined')
+        ORDER BY redeemed_at DESC`,
+      [redeemerAccountId],
+   );
+   return rows as unknown as BindRequestRow[];
+}
+
 export async function findBindRequestById(
   conn: Conn,
   id: string,
