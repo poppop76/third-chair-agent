@@ -6,3 +6,7 @@ dist/
 .env
 .env.local
 *.local
+
+# 前端本地配置（含高德 JS API key）
+.env.local
+.env.*.local

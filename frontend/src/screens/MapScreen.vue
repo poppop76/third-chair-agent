@@ -2,24 +2,25 @@
 /**
  * 足迹地图页。
  *
- * ## 这页现在画的是什么
+ * ## 底图：真地图，失败就退回纸片拼贴
  *
- * 原型的地图是**纸片拼贴**：一张剪纸相框，里面是手绘底图 + 会动的轨迹 +
- * 贴纸坐标。**不是真实地图**——真实地图（三家 Web JS API）还没接。
+ * 有高德 JS API 的 key 时，相框里是**真地图**；
+ * 没 key / 没网 / key 失效时，退回原型的纸片拼贴示意——
+ * **不能白屏**。
  *
- * 相框的底图和轨迹是 SVG，跟着真实数据换点位就行；
- * 换成真地图时，只是把 SVG 换成地图容器，上面那些贴纸照旧浮在上面。
+ * ## 点位：现在还是演示坐标
  *
- * ## 数据从哪来
+ * 设备的观察数据只给**聚合值**（哪天出去多远、待了多久），
+ * **不给坐标**——原始坐标不上云是产品的隐私承诺。
  *
- * 设备域的 `/v1/observation`——它给的是**聚合值**
- * （哪天出去了多远、待了多久），**不给坐标**
- * （原始坐标只在本机，不上云）。
+ * 所以真地图上的点位暂时是演示坐标。要显示真实位置点，
+ * 得让设备域开一个**只在本机**的端点（原始坐标本来就在本机 48 小时缓冲里）。
  */
 import { computed, onMounted, onUnmounted, ref } from "vue";
 
 import BottomNav from "@/components/BottomNav.vue";
 import ToastHost from "@/components/ToastHost.vue";
+import { loadAmap, type AMapInstance } from "@/engine/amap";
 import { EngineClient } from "@/engine/client";
 import { engineConfig } from "@/engine/native";
 
@@ -35,13 +36,15 @@ type Pin = {
   note: string;
   /** 约会心愿 / 情绪打卡 */
   kind: string;
-  /** 相框里的位置（百分比） */
+  /** 真地图用的经纬度 */
+  lng: number;
+  lat: number;
+  /** 纸片示意用的相框内百分比位置 */
   x: number;
   y: number;
   tone: "yellow" | "pink" | "blue" | "coral";
 };
 
-/** 演示数据：引擎还没给出观察结果时先用这些。 */
 const DEMO_PINS: Pin[] = [
   {
     key: "p1",
@@ -49,6 +52,8 @@ const DEMO_PINS: Pin[] = [
     tag: "19:20 · 约会起点",
     note: "上次你说加班太累，想这周六一起去喝热乎乎的菌汤。",
     kind: "约会心愿",
+    lng: 116.397428,
+    lat: 39.90923,
     x: 4,
     y: 8,
     tone: "yellow",
@@ -59,16 +64,20 @@ const DEMO_PINS: Pin[] = [
     tag: "20:05 · 散步终点",
     note: "吵架后各自冷静二十分钟，最后在这里买了两杯热可可和好。",
     kind: "约会心愿",
+    lng: 116.403,
+    lat: 39.9165,
     x: 80,
     y: 9,
     tone: "pink",
   },
   {
     key: "p3",
-    title: "十点半的地铁口",
+    title: "十点半地铁口",
     tag: "22:38 · 情绪记录",
     note: "加班晚归看到你睡了有点小委屈，但没有发脾气，先写进了第三把椅子。",
     kind: "情绪打卡",
+    lng: 116.392,
+    lat: 39.9042,
     x: 24,
     y: 34,
     tone: "blue",
@@ -79,6 +88,8 @@ const DEMO_PINS: Pin[] = [
     tag: "约会模式 · 推荐路线",
     note: "约会模式已解锁：晚风吹过江面时，最适合并肩坐着喝一杯热拿铁。",
     kind: "约会心愿",
+    lng: 116.4135,
+    lat: 39.9155,
     x: 62,
     y: 72,
     tone: "coral",
@@ -93,6 +104,18 @@ const dateMode = ref(false);
 const selected = ref<Pin | null>(DEMO_PINS[0]!);
 const demo = ref(true);
 const routeSummary = ref("全程 3.2km · 28min");
+
+// ---- 真地图 ----
+const mapEl = ref<HTMLElement | null>(null);
+const amap = ref<AMapInstance | null>(null);
+const mapReady = ref(false);
+/**
+ * 地图动过的次数。
+ *
+ * 贴纸钉在**地点**上，不在屏幕上——地图一平移一缩放，
+ * 贴纸的像素位置就得重算。这个计数器用来触发重渲染。
+ */
+const mapTick = ref(0);
 
 const toast = ref({ message: "", visible: false });
 let toastTimer: number | undefined;
@@ -116,6 +139,26 @@ const visiblePins = computed(() => {
   return list;
 });
 
+/**
+ * 贴纸的位置。
+ *
+ * 真地图上要用**经纬度转屏幕像素**——贴纸要钉在地点上，
+ * 不能按百分比摆（那会随缩放漂移）。
+ */
+function pinStyle(p: Pin) {
+  // 读一下 mapTick —— 地图动过就重新算位置（见 initMap 里的事件绑定）。
+  void mapTick.value;
+  if (amap.value) {
+    try {
+      const pt = amap.value.lngLatToContainer([p.lng, p.lat]);
+      return { left: `${pt.x}px`, top: `${pt.y}px` };
+    } catch {
+      /* 地图还没就绪，先按百分比摆。 */
+    }
+  }
+  return { left: `${p.x}%`, top: `${p.y}%` };
+}
+
 function pick(p: Pin) {
   selected.value = p;
 }
@@ -125,7 +168,34 @@ function toggleDateMode() {
   say(dateMode.value ? "约会模式已开启" : "约会模式已关闭");
 }
 
+/** 加载真地图。失败就留在纸片示意上。 */
+async function initMap() {
+  try {
+    const A = await loadAmap();
+    if (!A.Map || !mapEl.value) return;
+    const map = new A.Map(mapEl.value, {
+      zoom: 14,
+      center: [116.4, 39.911],
+      viewMode: "2D",
+    });
+    amap.value = map;
+    mapReady.value = true;
+
+    // 地图一动，贴纸就跟着挪。
+    const onMove = () => {
+      mapTick.value++;
+    };
+    map.on?.("mapmove", onMove);
+    map.on?.("zoomchange", onMove);
+  } catch (err) {
+    // 没 key / 没网 / key 失效——纸片示意顶上，不白屏。
+    say((err as Error).message);
+  }
+}
+
 onMounted(async () => {
+  void initMap();
+
   const cfg = await engineConfig();
   if (!cfg) return;
   try {
@@ -135,7 +205,6 @@ onMounted(async () => {
     };
     const days = obs.mine?.days ?? [];
     if (days.length) {
-      // 有观察数据：把「今天出门了多远」报出来。
       const today = days[days.length - 1]!;
       const km = today.driving_km ?? 0;
       routeSummary.value = `今日 ${km.toFixed(1)}km · ${today.outings ?? 0} 次外出`;
@@ -148,6 +217,11 @@ onMounted(async () => {
 
 onUnmounted(() => {
   if (toastTimer) window.clearTimeout(toastTimer);
+  try {
+    amap.value?.destroy();
+  } catch {
+    /* 忽略。 */
+  }
 });
 </script>
 
@@ -215,18 +289,32 @@ onUnmounted(() => {
         <span class="washi-tape px-2 py-0.5 text-[10px] text-ink-charcoal">{{ routeSummary }}</span>
       </div>
 
-      <!-- 装进剪纸相框里的动态轨迹地图 -->
+      <!-- 装进剪纸相框里的地图 -->
       <section
         class="sticker-wobble torn-scrap-1 paper-shadow-md relative bg-cream-card p-2.5"
       >
         <span class="washi-tape absolute -top-1.5 left-8 z-20 h-3 w-8 -rotate-6" aria-hidden="true" />
         <span class="washi-tape absolute -top-1.5 right-8 z-20 h-3 w-8 rotate-6" aria-hidden="true" />
 
+        <!--
+          真地图。
+
+          **容器不能用 v-show 藏起来**——display:none 时容器尺寸是 0，
+          地图初始化拿到的宽高都是 0，坐标换算（lngLatToContainer）全错，
+          贴纸就会飞到地图外面去。
+          所以容器始终占位，纸片示意改成盖在上面。
+        -->
         <div
+          ref="mapEl"
           class="relative h-[268px] w-full overflow-hidden border border-dashed border-ink-charcoal/20"
+        ></div>
+
+        <!-- 纸片示意（地图加载中、或加载不了时顶上来） -->
+        <div
+          v-if="!mapReady"
+          class="absolute inset-0 overflow-hidden border border-dashed border-ink-charcoal/20"
           style="background-color: #f4f5f6"
         >
-          <!-- 底图 + 动态流动路线轨迹 -->
           <svg
             class="pointer-events-none absolute inset-0 h-full w-full"
             viewBox="0 0 340 268"
@@ -255,7 +343,6 @@ onUnmounted(() => {
             </circle>
           </svg>
 
-          <!-- 时间与路径里程碑贴纸 -->
           <span
             class="paper-shadow-sm pointer-events-none absolute left-12 top-28 -rotate-3 bg-cream-card/95 px-1.5 py-0.5 font-hand text-[9px] text-ink-charcoal"
             >19:20 · 1.4km</span
@@ -264,37 +351,37 @@ onUnmounted(() => {
             class="paper-shadow-sm pointer-events-none absolute right-14 top-24 rotate-3 bg-cream-card/95 px-1.5 py-0.5 font-hand text-[9px] text-ink-charcoal"
             >20:05 · 1.8km</span
           >
-
-          <!-- 可点击坐标贴纸 -->
-          <button
-            v-for="p in visiblePins"
-            :key="p.key"
-            type="button"
-            class="map-pin absolute flex flex-col items-center gap-1"
-            :style="{ left: `${p.x}%`, top: `${p.y}%` }"
-            @click="pick(p)"
-          >
-            <span
-              class="paper-shadow-sm px-2 py-0.5 text-[11px] font-medium"
-              :class="[
-                p.tone === 'yellow' ? 'bg-card-yellow -rotate-2 text-ink-charcoal' : '',
-                p.tone === 'pink' ? 'bg-card-pink rotate-2 text-ink-charcoal' : '',
-                p.tone === 'blue' ? 'bg-card-blue -rotate-1 text-ink-charcoal' : '',
-                p.tone === 'coral' ? 'bg-card-coral rotate-1 text-neutral-950' : '',
-              ]"
-              >{{ p.title }}</span
-            >
-            <span
-              class="paper-shadow-sm h-3 w-3 rounded-full border-2"
-              :class="[
-                p.tone === 'yellow' ? 'border-cream-card bg-card-coral' : '',
-                p.tone === 'pink' ? 'border-ink-charcoal bg-card-pink' : '',
-                p.tone === 'blue' ? 'border-ink-charcoal bg-card-blue' : '',
-                p.tone === 'coral' ? 'border-cream-card bg-card-rose' : '',
-              ]"
-            />
-          </button>
         </div>
+
+        <!-- 贴纸坐标（真地图和示意图共用） -->
+        <button
+          v-for="p in visiblePins"
+          :key="p.key"
+          type="button"
+          class="map-pin absolute z-10 flex -translate-x-1/2 -translate-y-full flex-col items-center gap-1"
+          :style="pinStyle(p)"
+          @click="pick(p)"
+        >
+          <span
+            class="paper-shadow-sm px-2 py-0.5 text-[11px] font-medium"
+            :class="[
+              p.tone === 'yellow' ? 'bg-card-yellow -rotate-2 text-ink-charcoal' : '',
+              p.tone === 'pink' ? 'bg-card-pink rotate-2 text-ink-charcoal' : '',
+              p.tone === 'blue' ? 'bg-card-blue -rotate-1 text-ink-charcoal' : '',
+              p.tone === 'coral' ? 'bg-card-coral rotate-1 text-neutral-950' : '',
+            ]"
+            >{{ p.title }}</span
+          >
+          <span
+            class="paper-shadow-sm h-3 w-3 rounded-full border-2"
+            :class="[
+              p.tone === 'yellow' ? 'border-cream-card bg-card-coral' : '',
+              p.tone === 'pink' ? 'border-ink-charcoal bg-card-pink' : '',
+              p.tone === 'blue' ? 'border-ink-charcoal bg-card-blue' : '',
+              p.tone === 'coral' ? 'border-cream-card bg-card-rose' : '',
+            ]"
+          />
+        </button>
 
         <!-- 实体图钉控制钮 -->
         <div class="absolute bottom-5 right-1.5 z-20 flex flex-col gap-1.5">
@@ -377,7 +464,7 @@ onUnmounted(() => {
       </section>
 
       <p v-if="demo" class="px-1 text-[10px] text-pencil-gray">
-        还没拿到观察数据，先显示演示点位。
+        点位还是演示坐标——设备只给聚合值，原始坐标不上云。
       </p>
     </main>
 

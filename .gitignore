@@ -53,7 +53,12 @@ dist/
 # Git 历史删不掉，克隆就能拿到。
 .env
 .env.*
-!.env.example            # 例外：模板里只有占位符
+# 例外：模板里只有占位符。
+#
+# 注意注释**必须单独一行**——gitignore 不支持行内注释，
+# 写成 `!.env.example   # 说明` 的话，整行会被当成一个模式，
+# 例外就失效了（`.env.example` 会被 `.env.*` 吃掉，一直进不了仓库）。
+!.env.example
 *.pem
 *.key
 *.p12
