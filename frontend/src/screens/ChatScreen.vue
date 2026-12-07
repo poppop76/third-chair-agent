@@ -16,11 +16,11 @@
  * 3. 每条 AI 回复下面加了三个操作：复制 / 重新生成 / 查看完整调用链。
  */
 import { nextTick, onMounted, onUnmounted, ref, shallowRef } from "vue";
+import { showToast } from "@/engine/toast";
 
 import BottomNav, { type TabKey } from "@/components/BottomNav.vue";
 import RelayCard from "@/components/RelayCard.vue";
 import ScissorAvatar from "@/components/ScissorAvatar.vue";
-import ToastHost from "@/components/ToastHost.vue";
 import TracePanel from "@/components/TracePanel.vue";
 import { EngineClient } from "@/engine/client";
 import { engineConfig, notifyCards } from "@/engine/native";
@@ -89,6 +89,8 @@ async function ensureClient(): Promise<EngineClient | null> {
  * 真实历史从引擎读（见 loadHistory）。
  */
 const messages = ref<Msg[]>([]);
+/** 上一轮是不是降级了（引擎没接住）。 */
+const degraded = ref(false);
 const cards = ref<Card[]>([]);
 /** 引擎还没起来（或者读历史失败）。界面上要说清楚，不能装作有。 */
 const engineDown = ref(false);
@@ -105,18 +107,9 @@ const citeOpen = ref<Record<string, boolean>>({});
 const trace = ref<TraceReply | null>(null);
 const traceOpen = ref(false);
 
-const toast = ref({ message: "", visible: false });
-let toastTimer: number | undefined;
 
 const stream = ref<HTMLElement | null>(null);
 
-function say(message: string) {
-  toast.value = { message, visible: true };
-  if (toastTimer) window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => {
-    toast.value = { ...toast.value, visible: false };
-  }, 1800);
-}
 
 /**
  * 读回这段对话。
@@ -158,7 +151,7 @@ async function loadHistory() {
     engineDown.value = false;
   } catch (err) {
     engineDown.value = true;
-    say(`对话没读回来：${(err as Error).message}`);
+    showToast(`对话没读回来：${(err as Error).message}`, "error");
   } finally {
     loading.value = false;
   }
@@ -170,6 +163,35 @@ function clockOf(ts: string): string {
   const d = new Date(ts);
   if (Number.isNaN(d.getTime())) return "";
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/**
+ * 降级了，给一条**能照着做**的提示。
+ *
+ * 光说「这一轮出了点问题」用户无从下手——
+ * 要说清楚是「你少配了什么」还是「上游挂了」。
+ */
+function degradedHint(code?: string, detail?: string): string {
+  switch (code) {
+    case "provider":
+      return "还没配模型端点 —— 去「我的 → 模型与 API」填一下";
+    case "privacy":
+      return "这一轮的内容不能发往云端模型";
+    case "budget":
+      return "上游模型服务限流了，等一会儿再试";
+    case "timeout":
+      return "这一轮超时了，再试一次";
+    case "quality":
+      return "这一版回复没通过检查，再试一次";
+    case "truncated":
+      return "模型这次没说完，再问一次";
+    case "empty":
+      return "模型这次没给出回答";
+    case "protocol":
+      return "模型这次没按格式提交，再试一次";
+    default:
+      return detail ? `这一轮出了点问题：${detail}` : "这一轮出了点问题";
+  }
 }
 
 function now(): string {
@@ -232,10 +254,19 @@ async function send(text: string) {
 
     if (client.value) {
       const reply = await client.value.chat(body, { mode: "chat" });
-      replyText = reply.text ?? "";
       cite = reply.cited;
       traceId = reply.trace_id;
       newCards = reply.cards;
+
+      if (reply.degraded) {
+        // **这一轮降级了**：不把兜底话当正常回复显示。
+        showToast(degradedHint(reply.error_code, reply.error_detail), "error");
+        degraded.value = true;
+        replyText = "（这一轮没接上，见上面的提示）";
+      } else {
+        degraded.value = false;
+        replyText = reply.text ?? "";
+      }
     } else {
       // 引擎没起来。**不要拿编好的话术糊弄人**——
       // 用户会以为 AI 真的这么回过。
@@ -280,7 +311,7 @@ async function onConfirm(card: Card, text: string) {
     /* 引擎没起来：卡片仍然可以确认，它们落在本机。 */
   }
   cards.value = cards.value.filter((c) => c.id !== card.id);
-  say("已温柔递出这句暗号 ✉️");
+  showToast("已温柔递出这句暗号 ✉️", "success");
 }
 
 async function onDecline(card: Card) {
@@ -290,7 +321,7 @@ async function onDecline(card: Card) {
     /* 同上。 */
   }
   cards.value = cards.value.filter((c) => c.id !== card.id);
-  say("已先留在手账本，不急着发");
+  showToast("已先留在手账本，不急着发", "success");
 }
 
 /** 复制。WebView 里 clipboard API 可能不可用，退回老办法。 */
@@ -308,9 +339,9 @@ async function copyText(text: string) {
       document.execCommand("copy");
       document.body.removeChild(ta);
     }
-    say("已复制");
+    showToast("已复制", "success");
   } catch {
-    say("复制失败，长按选中吧");
+    showToast("复制失败，长按选中吧", "error");
   }
 }
 
@@ -329,14 +360,14 @@ async function regenerate(m: Msg) {
 /** 打开完整调用链。 */
 async function openTrace(m: Msg) {
   if (!m.traceId) {
-    say("这一条没有调用链记录");
+    showToast("这一条没有调用链记录", "info");
     return;
   }
   trace.value = null;
   try {
     trace.value = (await client.value!.trace(m.traceId)) as TraceReply;
   } catch (err) {
-    say(`调用链没取到：${(err as Error).message}`);
+    showToast(`调用链没取到：${(err as Error).message}`, "error");
     return;
   }
   traceOpen.value = true;
@@ -393,7 +424,6 @@ function onVisibility() {
 }
 onUnmounted(() => {
   document.removeEventListener("visibilitychange", onVisibility);
-  if (toastTimer) window.clearTimeout(toastTimer);
   if (wobbleTimer) window.clearTimeout(wobbleTimer);
 });
 </script>
@@ -454,7 +484,7 @@ onUnmounted(() => {
       <button
         type="button"
         class="paper-btn-tag paper-shadow-sm rotate-1 bg-cream-card px-2.5 py-1 text-[11px] text-ink-charcoal"
-        @click="say('已点亮匿名隐私保护')"
+        @click="showToast('已点亮匿名隐私保护', 'success')"
       >
         私密锁
       </button>
@@ -633,7 +663,7 @@ onUnmounted(() => {
           type="button"
           class="paper-btn-tag paper-shadow-sm flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-card-yellow text-ink-charcoal"
           aria-label="表情"
-          @click="say('剪纸小表情')"
+          @click="showToast('剪纸小表情', 'info')"
         >
           <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <circle cx="9" cy="10" r="1.4" />
@@ -671,8 +701,6 @@ onUnmounted(() => {
     </section>
 
     <BottomNav :active="tab" @change="(k) => emit('change', k)" />
-
-    <ToastHost :message="toast.message" :visible="toast.visible" />
     <TracePanel :trace="trace" :open="traceOpen" @close="traceOpen = false" />
   </div>
 </template>

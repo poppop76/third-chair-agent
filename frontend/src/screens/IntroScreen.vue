@@ -16,8 +16,8 @@
  * - 记忆足迹：约会足迹地图 + 可确认的记忆库
  */
 import { onMounted, onUnmounted, ref } from "vue";
+import { showToast } from "@/engine/toast";
 
-import ToastHost from "@/components/ToastHost.vue";
 
 const emit = defineEmits<{
   (e: "enter"): void;   // 开始入座 → 登录
@@ -26,16 +26,7 @@ const emit = defineEmits<{
 const currentPage = ref(0);
 const scrollArea = ref<HTMLElement | null>(null);
 
-const toast = ref({ message: "", visible: false });
-let toastTimer: number | undefined;
 
-function say(message: string) {
-  toast.value = { message, visible: true };
-  if (toastTimer) window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => {
-    toast.value = { ...toast.value, visible: false };
-  }, 1800);
-}
 
 function goPage(idx: number) {
   const pages = 4;
@@ -46,7 +37,7 @@ function goPage(idx: number) {
 const locked = ref(true);
 function toggleLock() {
   locked.value = !locked.value;
-  say(locked.value ? "原话已锁入本地手账" : "演示解锁状态");
+  showToast(locked.value ? "原话已锁入本地手账" : "演示解锁状态", "success");
 }
 
 const softened = ref(false);
@@ -54,7 +45,7 @@ const TONE_RAW = "原话：「都十点半了你只回个睡了，到底有没�
 const TONE_SOFT = "递出：「昨晚加班到十点半才回家，看到你睡了就没吵你，好想抱抱。」";
 function toggleTone() {
   softened.value = !softened.value;
-  say(softened.value ? "已调柔成温暖表达" : "切回本地原话");
+  showToast(softened.value ? "已调柔成温暖表达" : "切回本地原话", "success");
 }
 
 // ---- 滚动联动 ----
@@ -84,7 +75,6 @@ onMounted(() => {
   document.addEventListener("visibilitychange", () => {});
 });
 onUnmounted(() => {
-  if (toastTimer) window.clearTimeout(toastTimer);
   if (wobbleTimer) window.clearTimeout(wobbleTimer);
 });
 </script>
@@ -469,7 +459,5 @@ onUnmounted(() => {
         要坐进这把椅子，得先有本子 —— 手机号和密码，不用验证码
       </p>
     </footer>
-
-    <ToastHost :message="toast.message" :visible="toast.visible" />
   </div>
 </template>

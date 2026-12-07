@@ -14,9 +14,9 @@
  * 记忆本来就存在本机，不上云。
  */
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import { showToast } from "@/engine/toast";
 
 import BottomNav from "@/components/BottomNav.vue";
-import ToastHost from "@/components/ToastHost.vue";
 import { EngineClient } from "@/engine/client";
 import { engineConfig } from "@/engine/native";
 import type { Card, MemoryItem } from "@/engine/types";
@@ -32,15 +32,6 @@ type Pending = {
   at: string;
 };
 
-const toast = ref({ message: "", visible: false });
-let toastTimer: number | undefined;
-function say(message: string) {
-  toast.value = { message, visible: true };
-  if (toastTimer) window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => {
-    toast.value = { ...toast.value, visible: false };
-  }, 1800);
-}
 
 const pending = ref<Pending[]>([]);
 const saved = ref<MemoryItem[]>([]);
@@ -64,7 +55,7 @@ async function ensureClient(): Promise<EngineClient | null> {
 async function load() {
   const c = await ensureClient();
   if (!c) {
-    say("设备域还没起来");
+    showToast("设备域还没起来", "error");
     return;
   }
   try {
@@ -81,7 +72,7 @@ async function load() {
     saved.value = mems;
     cats.value = ["全部", ...new Set(mems.map((m) => m.fact_type).filter(Boolean))];
   } catch (err) {
-    say(`记忆没取到：${(err as Error).message}`);
+    showToast(`记忆没取到：${(err as Error).message}`, "error");
   }
 }
 
@@ -92,10 +83,10 @@ async function confirmPending(p: Pending) {
   try {
     await c.confirm(p.id, "confirm", {});
     pending.value = pending.value.filter((x) => x.id !== p.id);
-    say("已收进手账");
+    showToast("已收进手账", "success");
     await load();
   } catch (err) {
-    say(`收进去失败：${(err as Error).message}`);
+    showToast(`收进去失败：${(err as Error).message}`, "error");
   }
 }
 
@@ -106,9 +97,9 @@ async function discardPending(p: Pending) {
   try {
     await c.confirm(p.id, "decline", {});
     pending.value = pending.value.filter((x) => x.id !== p.id);
-    say("已撕掉");
+    showToast("已撕掉", "success");
   } catch (err) {
-    say(`撕掉失败：${(err as Error).message}`);
+    showToast(`撕掉失败：${(err as Error).message}`, "error");
   }
 }
 
@@ -125,9 +116,9 @@ async function removeSaved(m: MemoryItem) {
   try {
     await c.forget(m.content_hash);
     saved.value = saved.value.filter((x) => x.content_hash !== m.content_hash);
-    say("已移除");
+    showToast("已移除", "success");
   } catch {
-    say("删除接口还没开放，先记着");
+    showToast("删除接口还没开放，先记着", "warn");
   }
 }
 
@@ -135,7 +126,6 @@ onMounted(() => {
   void load();
 });
 onUnmounted(() => {
-  if (toastTimer) window.clearTimeout(toastTimer);
 });
 </script>
 
@@ -286,6 +276,5 @@ onUnmounted(() => {
     </main>
 
     <BottomNav active="memory" @change="(k) => emit('change', k)" />
-    <ToastHost :message="toast.message" :visible="toast.visible" />
   </div>
 </template>

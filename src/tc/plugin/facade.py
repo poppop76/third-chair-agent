@@ -59,6 +59,7 @@ from ..mediation.session import (
 )
 from ..mediation.translate import Translator
 from ..orchestrator import REPLY_SYSTEM, Orchestrator
+from ..orchestrator import classify_error
 from ..core.userstate import StateStore, UserState
 from ..util.clock import SystemClock
 from ..util.text import content_hash
@@ -1344,11 +1345,16 @@ class ThirdChair:
             # 分类口径见 orchestrator.classify_error：
             # 那边的 code 是给宿主看的，这里的 internal 是兜底。
             self._log_chat_error(e, body)
+            # **分类**，别一律 internal。
+            # 宿主（App）拿到 "provider" 才能告诉用户
+            # 「还没配模型端点，去设置里填一下」——
+            # 只给一句「这一轮出了点问题」，用户是无从下手。
+            code, detail = classify_error(str(e))
             return ChatReply(
                 text=self.client.degraded_reply(),
                 degraded=True,
-                error_code="internal",
-                error_detail="这一轮出了点问题",
+                error_code=code or "internal",
+                error_detail=detail or "这一轮出了点问题",
                 elapsed_ms=(time.perf_counter() - t0) * 1000,
             )
         finally:

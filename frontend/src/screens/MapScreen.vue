@@ -20,9 +20,9 @@
  * 在那之前，这页就一张空地图 + 一句「还没有足迹」。
  */
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import { showToast } from "@/engine/toast";
 
 import BottomNav from "@/components/BottomNav.vue";
-import ToastHost from "@/components/ToastHost.vue";
 import { amapLocate, loadAmap, type AMapInstance, type Located } from "@/engine/amap";
 import { EngineClient } from "@/engine/client";
 import {
@@ -93,15 +93,6 @@ const mapReady = ref(false);
  */
 const mapTick = ref(0);
 
-const toast = ref({ message: "", visible: false });
-let toastTimer: number | undefined;
-function say(message: string) {
-  toast.value = { message, visible: true };
-  if (toastTimer) window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => {
-    toast.value = { ...toast.value, visible: false };
-  }, 1800);
-}
 
 const visiblePins = computed(() => {
   let list = pins.value;
@@ -160,7 +151,7 @@ function myPosStyle() {
 
 function toggleDateMode() {
   dateMode.value = !dateMode.value;
-  say(dateMode.value ? "约会模式已开启" : "约会模式已关闭");
+  showToast(dateMode.value ? "约会模式已开启" : "约会模式已关闭", "success");
 }
 
 /** 加载真地图。失败就留在纸片示意上。 */
@@ -184,7 +175,7 @@ async function initMap() {
     map.on?.("zoomchange", onMove);
   } catch (err) {
     // 没 key / 没网 / key 失效——纸片示意顶上，不白屏。
-    say((err as Error).message);
+    showToast((err as Error).message, "error");
   }
 }
 
@@ -207,10 +198,10 @@ async function locate() {
     } catch {
       /* 地图还没就绪。 */
     }
-    say(`定位到了 · 精度 ${Math.round(pos.accuracy)} 米`);
+    showToast(`定位到了 · 精度 ${Math.round(pos.accuracy)} 米`, "success");
   } catch (err) {
     locateError.value = (err as Error).message;
-    say(`定位没成功：${locateError.value}`);
+    showToast(`定位没成功：${locateError.value}`, "error");
   } finally {
     locating.value = false;
   }
@@ -248,10 +239,10 @@ async function askLocation() {
     locPerm.value = "granted";
     // 权限拿到了就**马上定位一次**——不然用户点了授权却什么都没发生。
     void locate();
-    say("定位开了，采集器会自己在后台记");
+    showToast("定位开了，采集器会自己在后台记", "info");
   } else {
     locPerm.value = "denied";
-    say("没拿到定位权限，足迹就记不了");
+    showToast("没拿到定位权限，足迹就记不了", "error");
   }
 }
 
@@ -280,7 +271,6 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
-  if (toastTimer) window.clearTimeout(toastTimer);
   try {
     amap.value?.destroy();
   } catch {
@@ -408,7 +398,7 @@ onUnmounted(() => {
           v-else-if="locPerm === 'denied'"
           type="button"
           class="torn-strip paper-shadow-sm self-start bg-cream-card px-4 py-1.5 text-[12px] font-medium text-ink-charcoal"
-          @click="say('到系统设置 → 应用 → 权限 → 定位里打开')"
+          @click="showToast('到系统设置 → 应用 → 权限 → 定位里打开', 'info')"
         >
           去系统设置里开
         </button>
@@ -538,7 +528,7 @@ onUnmounted(() => {
             type="button"
             aria-label="放大"
             class="pushpin-btn flex h-7 w-7 items-center justify-center rounded-full border border-ink-charcoal/25 bg-cream-card text-[13px] font-semibold text-ink-charcoal"
-            @click="say('放大地图相框')"
+            @click="showToast('放大地图相框', 'info')"
           >
             +
           </button>
@@ -546,7 +536,7 @@ onUnmounted(() => {
             type="button"
             aria-label="缩小"
             class="pushpin-btn flex h-7 w-7 items-center justify-center rounded-full border border-ink-charcoal/25 bg-cream-card text-[13px] font-semibold text-ink-charcoal"
-            @click="say('缩小地图相框')"
+            @click="showToast('缩小地图相框', 'info')"
           >
             −
           </button>
@@ -601,7 +591,7 @@ onUnmounted(() => {
         <button
           type="button"
           class="torn-strip paper-shadow-sm shrink-0 bg-card-coral px-2.5 py-1 text-[10px] font-medium text-neutral-950"
-          @click="say('已生成约会邀请纸条')"
+          @click="showToast('已生成约会邀请纸条', 'success')"
         >
           邀他同行
         </button>
@@ -624,14 +614,14 @@ onUnmounted(() => {
           <button
             type="button"
             class="paper-btn-tag paper-shadow-sm -rotate-1 bg-cream-card px-2.5 py-1 text-[11px] text-ink-charcoal"
-            @click="say('已补记一笔手账心情')"
+            @click="showToast('已补记一笔手账心情', 'success')"
           >
             补记心情
           </button>
           <button
             type="button"
             class="torn-strip paper-shadow-sm bg-card-coral px-3.5 py-1 text-[11px] font-medium text-neutral-950"
-            @click="say('已润色成邀约，准备递出')"
+            @click="showToast('已润色成邀约，准备递出', 'success')"
           >
             递给他一起去
           </button>
@@ -644,6 +634,5 @@ onUnmounted(() => {
     </main>
 
     <BottomNav active="map" @change="(k) => emit('change', k)" />
-    <ToastHost :message="toast.message" :visible="toast.visible" />
   </div>
 </template>

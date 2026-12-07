@@ -36,6 +36,7 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 
 import LaunchScreen from "./components/LaunchScreen.vue";
+import ToastHost from "./components/ToastHost.vue";
 import ChatScreen from "./screens/ChatScreen.vue";
 import IntroScreen from "./screens/IntroScreen.vue";
 import LoginScreen from "./screens/LoginScreen.vue";
@@ -50,6 +51,7 @@ import { setupInsets } from "./engine/insets";
 import { notifySystem } from "./engine/native";
 import { startPairWatcher } from "./engine/pairWatcher";
 import { fontClass, loadPrefs, sizeClass } from "./engine/prefs";
+import { items as toastItems } from "./engine/toast";
 import { APP_VERSION } from "./version";
 
 type Tab = "chat" | "map" | "memory" | "me";
@@ -224,6 +226,14 @@ onUnmounted(() => {
     class="mx-auto flex h-[100dvh] w-full max-w-[430px] flex-col overflow-hidden bg-kraft-paper font-clean text-ink-charcoal antialiased selection:bg-card-pink/60"
     :class="rootClass"
   >
+    <!--
+      全局提示条。
+
+      放在**上面**（状态栏下面），按级别分样式。
+      之前每页各有一个小 toast 在**下面**，1.8 秒就没了，
+      错误和成功长得一模一样——用户根本看不出出了什么事。
+    -->
+    <ToastHost :items="toastItems" />
     <!-- 启动页 -->
     <LaunchScreen v-if="screen === 'launch'" @done="decideStart" />
 

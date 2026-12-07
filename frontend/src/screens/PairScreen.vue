@@ -23,8 +23,8 @@
  * 设备域只管本机的记忆，跨不了设备。
  */
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import { showToast } from "@/engine/toast";
 
-import ToastHost from "@/components/ToastHost.vue";
 import { isLoggedIn } from "@/engine/account";
 import {
   currentBinding,
@@ -43,15 +43,6 @@ const emit = defineEmits<{
   (e: "skip"): void;   // 暂不匹配
 }>();
 
-const toast = ref({ message: "", visible: false });
-let toastTimer: number | undefined;
-function say(message: string) {
-  toast.value = { message, visible: true };
-  if (toastTimer) window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => {
-    toast.value = { ...toast.value, visible: false };
-  }, 1800);
-}
 
 /** 抽卡：true = 密钥卡在前，false = 扫码卡在前。 */
 const codeInFront = ref(true);
@@ -157,7 +148,7 @@ async function newInvite(force = false) {
   try {
     const c = await requestCode();
     if (!c) {
-      say("没拿到匹配码，先登录试试");
+      showToast("没拿到匹配码，先登录试试", "error");
       return;
     }
     invite.value = c;
@@ -169,28 +160,28 @@ async function newInvite(force = false) {
 
 async function copyCode() {
   if (!invite.value?.code) {
-    say("还没有匹配码");
+    showToast("还没有匹配码", "info");
     return;
   }
   try {
     await navigator.clipboard.writeText(invite.value.code);
-    say("匹配码已复制");
+    showToast("匹配码已复制", "success");
   } catch {
-    say("复制失败，长按选中吧");
+    showToast("复制失败，长按选中吧", "error");
   }
 }
 
 /** 扫码：先要相机权限。 */
 async function scan() {
   if (!invite.value?.uri) return;
-  say("扫码器还没接上，先用匹配码吧");
+  showToast("扫码器还没接上，先用匹配码吧", "warn");
 }
 
 /** 输入对方的码，发起匹配。 */
 async function connect() {
   const code = partnerCode.value.trim();
   if (!code) {
-    say("先填对方的匹配码");
+    showToast("先填对方的匹配码", "warn");
     return;
   }
   busy.value = true;
@@ -207,16 +198,17 @@ async function connect() {
       // 然后对方也失败、也换……两个人永远对不上。
       //
       // 所以只说清楚，让**人**决定换不换。
-      say(
+      showToast(
         r.message === "匹配码不对或已失效"
           ? "这个码不对或已经失效了——可能已经被用过了，或者对方拿的是旧码。点「换一个」重新生成，然后把新码发给对方。"
           : r.message || "发起失败",
+        "error",
       );
       return;
     }
     // 发起成功了，接下来只能等对方拍板。
     awaiting.value = { state: "redeemed" };
-    say(r.message || "已发起，等对方确认");
+    showToast(r.message || "已发起，等对方确认", "info");
   } finally {
     busy.value = false;
   }
@@ -229,14 +221,14 @@ async function answer(accept: boolean) {
   const r = await respond(req.id, accept);
   asking.value = null;
   if (!r.ok) {
-    say(r.message || "操作失败");
+    showToast(r.message || "操作失败", "error");
     return;
   }
   if (accept) {
-    say("配对成功");
+    showToast("配对成功", "info");
     await refreshBinding();
   } else {
-    say("已拒绝");
+    showToast("已拒绝", "success");
   }
 }
 
@@ -300,15 +292,15 @@ onMounted(async () => {
     if (r.state === "accepted") {
       awaiting.value = { state: "accepted" };
       void refreshBinding();
-      say("配对成功");
+      showToast("配对成功", "info");
     } else if (r.state === "declined") {
       awaiting.value = { state: "declined" };
-      say("对方拒绝了这次配对");
+      showToast("对方拒绝了这次配对", "info");
     }
   });
 
   if (!isLoggedIn()) {
-    say("要先登录才能配对");
+    showToast("要先登录才能配对", "info");
     return;
   }
   await refreshBinding();
@@ -326,7 +318,6 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
-  if (toastTimer) window.clearTimeout(toastTimer);
   stopPolling();
   offResult?.();
   offRequest?.();
@@ -626,7 +617,7 @@ onUnmounted(() => {
         <button
           type="button"
           class="torn-strip paper-shadow-curl w-full bg-card-coral py-2.5 text-[14px] font-medium text-neutral-950"
-          @click="paired ? emit('done') : say('还没配上呢')"
+          @click="paired ? emit('done') : showToast('还没配上呢', 'warn')"
         >
           完成配对 · 开始对话
         </button>
@@ -714,7 +705,5 @@ onUnmounted(() => {
         </section>
       </div>
     </Teleport>
-
-    <ToastHost :message="toast.message" :visible="toast.visible" />
   </div>
 </template>

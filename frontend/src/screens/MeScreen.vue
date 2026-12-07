@@ -23,9 +23,9 @@
  * 只是一个待办——用户想配的时候点一下就行。
  */
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import { showToast } from "@/engine/toast";
 
 import BottomNav from "@/components/BottomNav.vue";
-import ToastHost from "@/components/ToastHost.vue";
 import { EngineClient } from "@/engine/client";
 import { currentBinding, type Binding } from "@/engine/binding";
 import { checkPermissions, engineConfig } from "@/engine/native";
@@ -51,15 +51,6 @@ type SubPage =
 
 const page = ref<Page>("root");
 
-const toast = ref({ message: "", visible: false });
-let toastTimer: number | undefined;
-function say(message: string) {
-  toast.value = { message, visible: true };
-  if (toastTimer) window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => {
-    toast.value = { ...toast.value, visible: false };
-  }, 1800);
-}
 
 const prefs = ref<Prefs>(loadPrefs());
 const profileName = ref("林小鹿");
@@ -172,16 +163,16 @@ function setSize(s: SizeMode) {
 async function savePersona() {
   const c = await ensureClient();
   if (!c) {
-    say("设备域还没起来");
+    showToast("设备域还没起来", "error");
     return;
   }
   try {
     if (personaTone.value.trim()) {
       await c.setPersonaPrompt(personaTone.value.trim());
     }
-    say("提示词已存");
+    showToast("提示词已存", "success");
   } catch (err) {
-    say(`提示词没存上：${(err as Error).message}`);
+    showToast(`提示词没存上：${(err as Error).message}`, "error");
   }
 }
 
@@ -194,11 +185,11 @@ async function savePersona() {
 async function saveModel() {
   const c = await ensureClient();
   if (!c) {
-    say("设备域还没起来");
+    showToast("设备域还没起来", "error");
     return;
   }
   if (!apiKey.value.trim()) {
-    say("先填 API Key");
+    showToast("先填 API Key", "warn");
     return;
   }
   savingModel.value = true;
@@ -210,9 +201,9 @@ async function saveModel() {
     );
     modelState.value = st;
     apiKey.value = "";   // 存完就把输入框清掉——不留一份在内存里
-    say("存好了，现在就能对话了");
+    showToast("存好了，现在就能对话了", "info");
   } catch (err) {
-    say(`没存成功：${(err as Error).message}`);
+    showToast(`没存成功：${(err as Error).message}`, "error");
   } finally {
     savingModel.value = false;
   }
@@ -221,14 +212,14 @@ async function saveModel() {
 async function saveMapProvider() {
   const c = await ensureClient();
   if (!c) {
-    say("设备域还没起来");
+    showToast("设备域还没起来", "error");
     return;
   }
   try {
     await c.setMapProvider(mapProvider.value, routeProvider.value);
-    say("地图供应商已改");
+    showToast("地图供应商已改", "info");
   } catch (err) {
-    say(`没改成功：${(err as Error).message}`);
+    showToast(`没改成功：${(err as Error).message}`, "error");
   }
 }
 
@@ -319,7 +310,6 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
-  if (toastTimer) window.clearTimeout(toastTimer);
   if (wobbleTimer) window.clearTimeout(wobbleTimer);
 });
 </script>
@@ -813,14 +803,14 @@ onUnmounted(() => {
             <button
               type="button"
               class="torn-strip paper-shadow-sm flex-1 bg-card-coral py-2 text-[12px] font-medium text-neutral-950"
-              @click="say('已导出加密手账备份')"
+              @click="showToast('已导出加密手账备份', 'success')"
             >
               导出手账备份
             </button>
             <button
               type="button"
               class="paper-btn-tag paper-shadow-sm flex-1 bg-card-yellow py-2 text-[12px] font-medium text-ink-charcoal"
-              @click="say('已中止当前轮')"
+              @click="showToast('已中止当前轮', 'success')"
             >
               中止当前轮
             </button>
@@ -832,7 +822,7 @@ onUnmounted(() => {
             <button
               type="button"
               class="paper-btn-tag text-[11px] font-medium text-red-800 line-through"
-              @click="say('已安全断开双人连接')"
+              @click="showToast('已安全断开双人连接', 'success')"
             >
               撕掉并解除配对
             </button>
@@ -842,6 +832,5 @@ onUnmounted(() => {
     </main>
 
     <BottomNav active="me" @change="(k) => emit('change', k)" />
-    <ToastHost :message="toast.message" :visible="toast.visible" />
   </div>
 </template>

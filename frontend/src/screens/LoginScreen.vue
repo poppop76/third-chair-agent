@@ -16,8 +16,8 @@
  * - 密码显示/隐藏
  */
 import { ref, watch } from "vue";
+import { showToast } from "@/engine/toast";
 
-import ToastHost from "@/components/ToastHost.vue";
 import {
   accountBaseUrl,
   connectionHint,
@@ -112,19 +112,10 @@ function saveServer() {
   setAccountBaseUrl(u);
   serverUrl.value = u;
   showServer.value = false;
-  say(u ? "服务器地址已记下" : "没填地址，登录会连不上");
+  showToast(u ? "服务器地址已记下" : "没填地址，登录会连不上", u ? "success" : "error");
 }
 
-const toast = ref({ message: "", visible: false });
-let toastTimer: number | undefined;
 
-function say(message: string) {
-  toast.value = { message, visible: true };
-  if (toastTimer) window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => {
-    toast.value = { ...toast.value, visible: false };
-  }, 1800);
-}
 
 function switchMode(next: "login" | "register") {
   mode.value = next;
@@ -394,7 +385,7 @@ watch(serverUrl, () => {
             <button
               type="button"
               class="paper-btn-tag underline"
-              @click="say('密码找回还没开放，暂时只能重新注册')"
+              @click="showToast('密码找回还没开放，暂时只能重新注册', 'warn')"
             >
               忘记密码？
             </button>
@@ -509,7 +500,5 @@ watch(serverUrl, () => {
         </div>
       </section>
     </main>
-
-    <ToastHost :message="toast.message" :visible="toast.visible" />
   </div>
 </template>
