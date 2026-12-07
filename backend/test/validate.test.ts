@@ -35,6 +35,7 @@ test("契约里声明的端点都能抽出 schema", () => {
     "GET /v1/observation",
     "GET /v1/observation/track",
     "GET /v1/persona",
+    "GET /v1/persona/list",
     "GET /v1/progress",
     "GET /v1/providers",
     "GET /v1/providers/models",

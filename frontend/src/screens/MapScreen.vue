@@ -141,6 +141,8 @@ type RouteLeg = {
   instruction: string;
   /** 坐的是哪条线（公交/地铁才有）。 */
   transit: string;
+  /** 这一段里有没有地铁。 */
+  isMetro?: boolean;
   /** 这一段的坐标。 */
   path: [number, number][];
 };
@@ -151,11 +153,17 @@ const routeLegs = ref<RouteLeg[]>([]);
 const routeInfo = ref("");
 const routing = ref(false);
 
+/** 刚才算路的目的地（换方式时要重算）。 */
+const routeTarget = ref<Located | null>(null);
+const routeTargetName = ref("");
+
 /** 搜地点。 */
 const placeKeyword = ref("");
 const places = ref<Poi[]>([]);
 const searching = ref(false);
 const searchedOnce = ref(false);
+/** 搜了但一个都没找到（选完地方之后不算）。 */
+const noResult = ref(false);
 
 // ---- 约会模式 ----
 
@@ -369,6 +377,9 @@ function drawLine(
       showDir: showDir,
       zIndex: 40,
     });
+    // **必须 setMap** —— 高德 2.0 里 new Polyline 只是造对象，
+    // 不挂到地图上它是不显示的（而且不报错）。
+    line.setMap?.(map);
     polylines.value.push(line);
     return line;
   } catch {
@@ -534,6 +545,9 @@ async function searchPlaces() {
       lat: myPos.value.lat,
     });
     places.value = list;
+    // 「没搜到」这件事**只在搜完还没结果时说**——
+    // 选了一个地方之后列表是空的，那不是「没找到」。
+    noResult.value = list.length === 0;
     if (!list.length) showToast("附近没找到这个地方", "warn");
   } finally {
     searching.value = false;
@@ -543,6 +557,7 @@ async function searchPlaces() {
 /** 选了一个地方 -> 算路。 */
 function choosePlace(poi: Poi) {
   places.value = [];
+  noResult.value = false;
   placeKeyword.value = poi.name;
   void routeTo({ lng: poi.lng, lat: poi.lat, accuracy: 0 }, poi.name);
 }
@@ -593,25 +608,55 @@ async function fetchRoute(
       const points: [number, number][] = [];
       let metro = 0;
       let bus = 0;
+      // 高德的公交接口：**一段 = 走到站 + 坐一条线**。
+      //   seg.walking        走路那一段（steps 里有折线）
+      //   seg.bus.buslines[] 坐的那条线（name / type / polyline）
       for (const seg of transits[0]?.segments ?? []) {
-        const lines: any[] = seg.buslines ?? [];
-        const isMetro = lines.some(
-          (l) => l.type === 1 || /地铁|号线|Metro|Subway/i.test(String(l.name ?? "")),
-        );
-        if (isMetro) metro += 1;
-        else bus += 1;
+        const walk = seg.walking ?? {};
+        const lines: any[] = seg.bus?.buslines ?? [];
         const path: [number, number][] = [];
+        for (const st of walk.steps ?? []) {
+          path.push(...parsePolyline(String(st.polyline ?? "")));
+        }
+        let segDistance = Number(walk.distance ?? 0);
+        let segDuration = Number(walk.duration ?? 0);
+        let legIsMetro = false;
         for (const l of lines) {
           if (l.polyline) path.push(...parsePolyline(String(l.polyline)));
+          segDistance += Number(l.distance ?? 0);
+          segDuration += Number(l.duration ?? 0);
+          // 地铁怎么认：**先看 type**（高德给的是「地铁线路」/「公交线路」）。
+          //
+          // 名字这一层**只当兜底**——因为公交线路的名字里也会带「地铁站」！
+          // （实测：「快速直达专线38路(大西洋新城南门--地铁望京东站)」，
+          //   按名字判就把它当成了地铁。）
+          // 所以 type 说了算，type 认不出才看名字。
+          const type = String(l.type ?? "");
+          const name = String(l.name ?? "");
+          let isMetro = false;
+          if (type.includes("地铁")) {
+            isMetro = true;
+          } else if (type.includes("公交")) {
+            isMetro = false;
+          } else {
+            isMetro = /地铁|号线|Metro|Subway/i.test(name);
+          }
+          if (isMetro) {
+            metro += 1;
+            legIsMetro = true;
+          } else {
+            bus += 1;
+          }
         }
         legs.push({
-          distance: Math.round(Number(seg.distance ?? 0)),
-          minutes: Math.max(1, Math.round(Number(seg.duration ?? 0) / 60)),
-          instruction: String(seg.instruction ?? ""),
+          distance: Math.round(segDistance),
+          minutes: Math.max(1, Math.round(segDuration / 60)),
+          instruction: String(walk.steps?.[0]?.instruction ?? ""),
           transit: lines
             .map((l) => String(l.name ?? ""))
             .filter(Boolean)
             .join(" / "),
+          isMetro: legIsMetro,
           path,
         });
         points.push(...path);
@@ -657,17 +702,35 @@ function parsePolyline(text: string): [number, number][] {
     .map((xy) => [xy[0]!, xy[1]!] as [number, number]);
 }
 
+/** 换路线方式。**已经算过的路线要重算**——不然用户以为换成了公交。 */
+async function switchRouteMode(mode: RouteMode) {
+  routeMode.value = mode;
+  if (routeTarget.value) {
+    await routeTo(routeTarget.value, routeTargetName.value);
+  }
+}
+
 /** 从当前位置到某个点画一条路线。 */
 async function routeTo(to: Located, title = "目的地") {
   if (!myPos.value) {
     showToast("先定位一下，才知道从哪儿出发", "warn");
     return;
   }
+  routeTarget.value = to;
+  routeTargetName.value = title;
   routing.value = true;
   try {
     const r = await fetchRoute(myPos.value, to, routeMode.value);
     if (!r || !r.points.length) {
-      showToast("这条路没算出来（可能太远，或者没配路线规划的 key）", "error");
+      // **说清楚是哪一种**：
+      //   公交地铁：太近了它不给你规划（1 公里以内本来就该走路）；
+      //   别的：key 或者网络的问题。
+      showToast(
+        routeMode.value === "transit"
+          ? "这段太近了，公交地铁不划算 —— 换个远点的地方，或者切回步行"
+          : "这条路没算出来（可能没配路线规划的 key，或者网络不通）",
+        "warn",
+      );
       return;
     }
     routePts.value = r.points;
@@ -714,6 +777,8 @@ function clearRoute() {
   routeLegs.value = [];
   routePts.value = [];
   routeInfo.value = "";
+  routeTarget.value = null;
+  routeTargetName.value = "";
   activeLeg.value = -1;
   clearPolylines();
   drawTrack();
@@ -1027,10 +1092,10 @@ onUnmounted(() => {
           class="pointer-events-none absolute z-30 -translate-x-1/2 -translate-y-1/2"
           :style="myPosStyle()"
         >
-          <span class="relative flex h-9 w-9 items-center justify-center" aria-hidden="true">
-            <span class="pin-halo absolute h-9 w-9 rounded-full bg-blue-500/45" />
+          <span class="relative flex h-12 w-12 items-center justify-center" aria-hidden="true">
+            <span class="pin-halo absolute h-12 w-12 rounded-full bg-blue-500/50" />
             <span
-              class="relative h-4 w-4 rounded-full border-[3px] border-white bg-[#1D4ED8] shadow-[0_2px_6px_rgba(0,0,0,0.45)]"
+              class="relative h-5 w-5 rounded-full border-[3px] border-white bg-[#1D4ED8] shadow-[0_2px_8px_rgba(0,0,0,0.5)]"
             />
           </span>
         </div>
@@ -1067,13 +1132,38 @@ onUnmounted(() => {
         </button>
 
         <!--
-          右侧控制钮。
+          路线方式切换。
 
-          **只留一个「回到定位」**：
+          **放右上角，不放右下角**——
+          右下角是高德的版权署名（高德地图 logo + GS 编号），
+          压上去是**违规**，而且用户也看不到底图出处。
+        -->
+        <div
+          class="paper-shadow-md absolute right-3 top-3 z-30 flex overflow-hidden rounded-full border border-ink-charcoal/15 bg-cream-card"
+        >
+          <button
+            v-for="m in ROUTE_MODES"
+            :key="m.id"
+            type="button"
+            class="px-2.5 py-1.5 text-[11px] font-medium"
+            :class="
+              routeMode === m.id
+                ? 'bg-card-coral text-neutral-950'
+                : 'text-ink-charcoal/70'
+            "
+            @click="switchRouteMode(m.id)"
+          >
+            {{ m.name }}
+          </button>
+        </div>
+
+        <!--
+          右下角：只留一个「回到定位」。
+
             - 放大/缩小去掉（手机可以直接双指缩放，那是地图的基本操作）；
             - 定位按钮放大 —— 之前 h-7 w-7 在手机上根本点不准。
         -->
-        <div class="absolute bottom-4 right-3 z-30 flex flex-col items-end gap-2">
+        <div class="absolute bottom-4 right-3 z-30">
           <button
             type="button"
             aria-label="回到定位"
@@ -1084,24 +1174,6 @@ onUnmounted(() => {
             <span v-if="!locating">◎</span>
             <span v-else class="text-[13px]">…</span>
           </button>
-          <div
-            class="paper-shadow-md flex overflow-hidden rounded-full border border-ink-charcoal/15 bg-cream-card"
-          >
-            <button
-              v-for="m in ROUTE_MODES"
-              :key="m.id"
-              type="button"
-              class="px-2.5 py-1.5 text-[11px] font-medium"
-              :class="
-                routeMode === m.id
-                  ? 'bg-card-coral text-neutral-950'
-                  : 'text-ink-charcoal/70'
-              "
-              @click="routeMode = m.id"
-            >
-              {{ m.name }}
-            </button>
-          </div>
         </div>
       </section>
 
@@ -1150,8 +1222,8 @@ onUnmounted(() => {
             </button>
           </li>
         </ul>
-        <p v-else-if="placeKeyword && searchedOnce" class="font-hand text-[12px] text-pencil-gray">
-          没找到这个地方。先定位一下，找周边会准一些。
+        <p v-else-if="noResult" class="font-hand text-[12px] text-pencil-gray">
+          附近没找到这个地方。换个词试试，或者先定位一下（找周边会准一些）。
         </p>
 
         <!-- 算出来的路线 -->
@@ -1162,7 +1234,7 @@ onUnmounted(() => {
             <span class="text-[12px] font-medium text-ink-charcoal">{{ routeInfo }}</span>
             <button
               type="button"
-              class="paper-btn-tag text-[11px] text-ink-charcoal/70"
+              class="paper-btn-tag shrink-0 whitespace-nowrap text-[11px] text-ink-charcoal/70"
               @click="clearRoute"
             >
               收起
@@ -1178,16 +1250,23 @@ onUnmounted(() => {
               >
                 <span
                   class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold"
-                  :class="leg.transit ? 'bg-[#1D4ED8] text-white' : 'bg-ink-charcoal/15 text-ink-charcoal'"
+                  :class="
+                    leg.isMetro
+                      ? 'bg-[#1D4ED8] text-white'
+                      : leg.transit
+                        ? 'bg-card-coral text-neutral-950'
+                        : 'bg-ink-charcoal/15 text-ink-charcoal'
+                  "
+                  :title="leg.isMetro ? '这一段坐地铁' : leg.transit ? '这一段坐公交' : '走路'"
                 >
-                  {{ leg.transit ? "铁" : i + 1 }}
+                  {{ leg.isMetro ? "铁" : leg.transit ? "车" : i + 1 }}
                 </span>
                 <span class="min-w-0 flex-1">
                   <span class="block truncate text-[11px] text-ink-charcoal">
                     {{ leg.transit || leg.instruction || "走一段" }}
                   </span>
                   <span v-if="leg.transit" class="block text-[10px] text-pencil-gray">
-                    坐了这条线
+                    {{ leg.isMetro ? "坐地铁" : "坐公交" }}
                   </span>
                 </span>
                 <span class="shrink-0 text-[11px] font-medium text-ink-charcoal">

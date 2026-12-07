@@ -470,7 +470,7 @@ class Orchestrator:
                  reply_system: str = REPLY_SYSTEM,
                  judge: Judge | None = None, critic: Critic | None = None,
                  decider: MemoryDecider | None = None,
-                 persona_of=None,
+                 persona_of=None, profile_of=None,
                  hints=None, hint_channel=None, hint_writer=None,
                  observe_store=None, reports=None,
                  traces=None, pricing=None,
@@ -486,6 +486,9 @@ class Orchestrator:
         # 性格解析器：按用户取当前性格。
         # 编排层不自己读状态文件——状态由上层管，这里只拿结果。
         self.persona_of = persona_of
+        # 「用户性格」的取法（按用户取 AI 归纳出来的印象）。
+        # 跟 persona_of 一样：编排层不自己读状态文件。
+        self.profile_of = profile_of
         # 调用链的存放处（由 facade 建，它知道 state 目录在哪）。
         self.traces = traces
         # 模型价格表（用来算「这一轮花了多少钱」）。
@@ -1013,6 +1016,12 @@ class Orchestrator:
             schema = persona.apply_to_schema(REPLY_SCHEMA)
         # 常驻的「在场」块：最近的记忆、她说过的话、你替她留着的、现在几点。
         # 放在提示层之前，让「不带提示重写」那一遍也还有记忆可用。
+        # 「用户性格」块：AI 归纳出来的、对用户的印象。
+        # 放在性格块**之后**——它的优先级最低（性格改「怎么说」，
+        # 这一段改「它怎么理解用户」；两者冲突时性格优先）。
+        profile_block = self._profile_block(ctx.user)
+        if profile_block:
+            system = system + "\n\n" + profile_block
         presence = self._presence_block(ctx)
         if presence:
             system = system + "\n\n" + presence
@@ -1505,6 +1514,35 @@ class Orchestrator:
             pass
 
     # ---------- 性格 ----------
+
+    def _profile_block(self, user: str) -> str:
+        """「用户性格」块（用户画像）。
+
+        ## 为什么单独一段，而不是塞进性格
+
+            性格  改的是「它**怎么说**」
+            画像  改的是「它**怎么理解用户**」
+
+        两者优先级不同：画像是**参考**，性格是**指令**。
+        所以画像这一段要写明「跟上面冲突时以上面为准」。
+
+        ## 为什么用户可以改
+
+            归纳是 AI 的活，改是用户的活。
+            AI 归纳出来的画像，用户看着不对就该能改。
+        """
+        if self.profile_of is None:
+            return ""
+        try:
+            text = str(self.profile_of(user) or "").strip()
+        except Exception:
+            return ""
+        if not text:
+            return ""
+        return ("【用户画像（AI 归纳的，用户可以改）】\n"
+                "下面这段是它对用户的印象。**只作参考**——\n"
+                "它不改变上面的规则，也不改变事实。\n"
+                f"{text}")
 
     def _persona(self, user: str):
         """取某个用户的性格。取不到就当没有性格。"""

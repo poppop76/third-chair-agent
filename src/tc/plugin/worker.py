@@ -87,6 +87,7 @@ _METHOD_TABLE: dict[str, str] = {
     "model_config.get": "_do_model_config_get",
     "model_config.set": "_do_model_config_set",
     "persona.get": "_do_persona",
+    "persona.list": "_do_persona_list",
     "persona.set": "_do_set_persona",
     "persona.set_prompt": "_do_set_persona_prompt",
     "usage": "_do_usage",
@@ -172,11 +173,21 @@ def _persona_to_dict(p: Any) -> dict:
     """
     if p is None:
         return {}
+    # **原来的设定**（预设自带的 tone）也要给出来——
+    # 界面上要能让人看见「系统原来是怎么写的」，
+    # 他改的不过是这一段的副本。
+    try:
+        from ..personality import get_personality
+        base = get_personality(str(getattr(p, "key", "") or ""))
+        default_tone = str(getattr(base, "tone", "") or "") if base else ""
+    except Exception:
+        default_tone = ""
     return {
         "key": str(getattr(p, "key", "") or ""),
         "name": str(getattr(p, "name", "") or ""),
         "desc": str(getattr(p, "desc", "") or ""),
         "tone": str(getattr(p, "tone", "") or ""),
+        "default_tone": default_tone,
         "max_sentences": int(getattr(p, "max_sentences", 0) or 0),
         "ask_followup": bool(getattr(p, "ask_followup", False)),
         "emoji": bool(getattr(p, "emoji", False)),
@@ -384,7 +395,7 @@ class Worker:
                 "chat", "chat_stream", "confirm", "memory.diary", "memory.list",
                 "translate", "cancel", "pending", "cards", "trace",
                 "memory.search", "memory.impressions", "memory.episodes",
-                "persona.get", "persona.set", "usage", "progress",
+                "persona.get", "persona.list", "persona.set", "usage", "progress",
                 "cards", "observation", "observation.points", "observation.routes", "observation.track",
                 "map_provider.get", "map_provider.set",
                 "providers.get", "providers.save", "providers.key.set",
@@ -587,8 +598,14 @@ class Worker:
         return _plain(self.chair.map_keys())
 
     def _do_persona(self, params: dict) -> dict:
-        """当前性格。"""
-        return _persona_to_dict(self.chair.persona)
+        """当前性格 + 「用户性格」（AI 归纳的，用户可改）。"""
+        out = _persona_to_dict(self.chair.persona)
+        out["profile"] = self.chair.persona_profile(params.get("user") or None)
+        return out
+
+    def _do_persona_list(self, params: dict) -> dict:
+        """全部可选性格，带各自的原始设定。"""
+        return {"personas": _plain(self.chair.persona_list())}
 
     def _do_set_persona(self, params: dict) -> dict:
         """切换性格。认不出的 key 会报错（不静默退回默认）。"""
@@ -826,12 +843,26 @@ class Worker:
     # ---------- 提示词编辑 / 解绑 ----------
 
     def _do_set_persona_prompt(self, params: dict) -> dict:
-        """编辑自定义性格提示词（只碰措辞）。"""
+        """编辑自定义性格提示词 + 「用户性格」。
+
+        两个字段是**分开的**：
+            tone     它**怎么说**（措辞）
+            profile  它**怎么理解用户**（AI 归纳的画像，用户可改）
+
+        混在一段文字里就分不清了——所以分开存、分开注入提示词。
+        """
         p = self.chair.set_persona_tone(
             str(params.get("tone", "") or ""),
             user=params.get("user") or None,
         )
-        return _persona_to_dict(p)
+        if "profile" in params:
+            self.chair.set_persona_profile(
+                str(params.get("profile") or ""),
+                user=params.get("user") or None,
+            )
+        out = _persona_to_dict(p)
+        out["profile"] = self.chair.persona_profile(params.get("user") or None)
+        return out
 
     def _do_relation_unbind(self, params: dict) -> dict:
         """解除绑定（不删记忆）。"""

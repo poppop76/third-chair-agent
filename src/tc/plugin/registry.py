@@ -361,23 +361,27 @@ class ProviderRegistry:
                 by_id[str(item["id"])] = dict(item)
 
         providers: list[dict[str, Any]] = []
-        for cat in MODEL_CATALOG:
+        for idx, cat in enumerate(MODEL_CATALOG):
             item = by_id.pop(cat["id"], {})
-            providers.append(self._model_item(cat, item))
+            providers.append(self._model_item(cat, item, idx))
         # 用户自己加的（不在内置清单里的）也要留着。
         for leftover in by_id.values():
             providers.append(self._model_item(
                 {"id": leftover.get("id"), "name": leftover.get("name") or
                  str(leftover.get("id")), "base_url": "", "models": [],
                  "note": "自定义"},
-                leftover))
+                leftover, len(providers)))
 
         active = str(saved.get("active") or "")
         if not active:
-            active = next((p["id"] for p in providers if p["enabled"]), "")
+            # 默认挑**配了 Key 的**那一家——没配 Key 的挑了也用不了，
+            # 显示成「在用」会误导。
+            active = next((p["id"] for p in providers
+                           if p["enabled"] and p["has_key"]), "")
         return {"active": active, "providers": providers}
 
-    def _model_item(self, cat: dict[str, Any], saved: dict[str, Any]) -> dict[str, Any]:
+    def _model_item(self, cat: dict[str, Any], saved: dict[str, Any],
+                    index: int = 0) -> dict[str, Any]:
         pid = str(saved.get("id") or cat.get("id") or "")
         # 模型清单：内置的默认值 + 用户加的。
         names: list[str] = []
@@ -395,7 +399,9 @@ class ProviderRegistry:
             "base_url": str(saved.get("base_url", cat.get("base_url") or "")),
             "note": str(cat.get("note") or ""),
             "enabled": bool(saved.get("enabled", True)),
-            "order": int(saved.get("order", 0) or 0),
+            # 没存过顺序就按**内置清单的次序**排——
+            # 不然所有厂商的 order 都是 0，排序按钮就没意义了。
+            "order": int(saved.get("order", index) if "order" in saved else index),
             "models": [{"id": n, "enabled": n not in disabled} for n in names],
             "has_key": bool(self._key("model", pid)),
             "catalog": bool(saved) and str(saved.get("base_url", "")) != "" or pid in {
@@ -409,14 +415,14 @@ class ProviderRegistry:
         by_id = {str(i.get("id")): dict(i) for i in saved_providers
                  if isinstance(i, dict) and i.get("id")}
         providers: list[dict[str, Any]] = []
-        for cat in MAP_CATALOG:
+        for idx, cat in enumerate(MAP_CATALOG):
             item = by_id.pop(cat["id"], {})
             providers.append({
                 "id": cat["id"],
                 "name": cat["name"],
                 "note": cat.get("note", ""),
                 "enabled": bool(item.get("enabled", True)),
-                "order": int(item.get("order", 0) or 0),
+                "order": int(item.get("order", idx) if "order" in item else idx),
                 "slots": [
                     {
                         "slot": s["slot"],
@@ -429,7 +435,8 @@ class ProviderRegistry:
             })
         active = str(saved.get("active") or "")
         if not active:
-            active = next((p["id"] for p in providers if p["enabled"]), "")
+            active = next((p["id"] for p in providers
+                           if p["enabled"] and any(s["has_key"] for s in p["slots"])), "")
         return {"active": active, "providers": providers}
 
     # ---------------- 写 ----------------

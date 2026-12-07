@@ -7,6 +7,8 @@ import type {
   MapProviderReply,
   ModelConfigView,
   ObservationView,
+  PersonaListReply,
+  PersonaReply,
   ProvidersView,
   TraceReply,
   TrackView,
@@ -146,15 +148,40 @@ export class EngineClient {
     });
   }
 
-  /** 提示词：用户能改的那部分。 */
+  /** 当前性格 + 「用户性格」（AI 归纳的画像）。 */
   persona() {
-    return this.call<{ tone?: string; user?: string; keys?: string[] }>("/v1/persona");
+    return this.call<PersonaReply>("/v1/persona");
   }
 
-  setPersonaPrompt(tone: string, user?: string) {
-    return this.call<{ ok: boolean }>("/v1/persona/prompt", {
+  /** 全部可选性格，带各自的原始设定。 */
+  personaList() {
+    return this.call<PersonaListReply>("/v1/persona/list");
+  }
+
+  /** 切换性格预设。认不出的 key 会报错（不静默退回默认）。 */
+  setPersona(key: string) {
+    return this.call<PersonaReply>("/v1/persona", {
       method: "PUT",
-      body: JSON.stringify({ tone, user }),
+      body: JSON.stringify({ key }),
+    });
+  }
+
+  /**
+   * 改提示词。
+   *
+   * 两个字段是**分开的**：
+   *   tone     它**怎么说**
+   *   profile  它**怎么理解用户**（AI 归纳的，用户可改）
+   *
+   * 传空串 = 回到预设自带的。
+   */
+  setPersonaPrompt(tone: string, profile?: string) {
+    return this.call<PersonaReply>("/v1/persona/prompt", {
+      method: "PUT",
+      body: JSON.stringify({
+        tone,
+        profile: profile ?? "",
+      }),
     });
   }
 

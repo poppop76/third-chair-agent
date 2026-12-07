@@ -369,6 +369,7 @@ class ThirdChair:
             judge=self.judge, critic=self.critic, decider=self.decider,
             reply_system=reply_system or REPLY_SYSTEM,
             persona_of=self._persona_of,
+            profile_of=self.persona_profile,
             hints=self.hints, hint_channel=self.hint_channel,
             hint_writer=self.hint_writer,
             observe_store=self.observe_store, reports=self.report_log,
@@ -423,6 +424,33 @@ class ThirdChair:
             from ..personality import with_persona
             base = with_persona(base, tone=tone)
         return base
+
+    def persona_list(self) -> list:
+        """全部可选性格（带各自的原始设定）。
+
+        ## 为什么用户要看到这些
+
+        「陪伴官设定」这一页要**把系统原来的设定显示出来**，
+        让用户知道自己改的是哪一段话——不然他面对一个空输入框，
+        只能凭感觉写。
+
+        所以每个预设的原始 tone、句数上限、能不能追问、能不能用 emoji
+        都要给出来。
+        """
+        from ..personality import ALL
+        out = []
+        for p in ALL:
+            out.append({
+                "key": p.key,
+                "name": p.name,
+                "desc": p.desc,
+                "tone": p.tone,
+                "max_sentences": int(p.max_sentences),
+                "ask_followup": bool(p.ask_followup),
+                "emoji": bool(p.emoji),
+                "sharp": bool(p.sharp),
+            })
+        return out
 
     @property
     def persona(self):
@@ -605,6 +633,27 @@ class ThirdChair:
     def progress_history(self):
         """这一轮（或最近几轮）的进度流水。"""
         return self.progress_tracker.history()
+
+    def persona_profile(self, user: str | None = None) -> str:
+        """「用户性格」——AI 归纳出来的对用户的印象。
+
+        **用户可以改**：归纳是 AI 的活，改是用户的活。
+        """
+        u = user or self.user
+        try:
+            st = self.states.load(u)
+        except Exception:
+            return ""
+        return str(getattr(st, "profile", "") or "")
+
+    def set_persona_profile(self, profile: str, *,
+                            user: str | None = None) -> str:
+        """改「用户性格」。传空串 = 清掉，回到「没归纳过」。"""
+        u = user or self.user
+        st = self.states.load(u)
+        st.profile = str(profile or "").strip()
+        self.states.save(st)
+        return st.profile
 
     def set_persona_tone(self, tone: str, *, user: str | None = None) -> object:
         """设置**自定义**性格提示词（措辞与口吻）。

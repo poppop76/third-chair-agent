@@ -139,6 +139,14 @@ export interface Located {
 export interface AMapPolyline {
   setPath?(path: unknown[]): void;
   setOptions?(opts: Record<string, unknown>): void;
+  /**
+   * 挂到地图上。
+   *
+   * **必须有这一步**——高德 2.0 里 `new AMap.Polyline({...})`
+   * 只是造了个对象，不调 `setMap(map)` 它不会出现在地图上。
+   * （调 `map.add(overlay)` 也行，两者等价。）
+   */
+  setMap?(map: unknown): void;
   destroy?(): void;
   on?(event: string, cb: (e: unknown) => void): void;
 }
@@ -349,12 +357,28 @@ export async function amapPoiSearch(
   });
   const list = data?.pois;
   if (!Array.isArray(list)) return [];
-  return list.slice(0, 20).map((p: any) => ({
-    id: String(p.id ?? ""),
-    name: String(p.name ?? ""),
-    address: String(p.address ?? ""),
-    lng: Number(p.location?.lng ?? 0),
-    lat: Number(p.location?.lat ?? 0),
-    type: String(p.type ?? ""),
-  }));
+  return list.slice(0, 20).map((p: any) => {
+    // **location 是个字符串**「lng,lat」，不是对象。
+    // 老版本接口给的是对象 {lng, lat}，两种都认——
+    // 只认对象的话，坐标全是 0，算路必然失败（而且不报错）。
+    const loc = p.location;
+    let lng = 0;
+    let lat = 0;
+    if (typeof loc === "string") {
+      const parts = loc.split(",").map(Number);
+      lng = parts[0] ?? 0;
+      lat = parts[1] ?? 0;
+    } else if (loc && typeof loc === "object") {
+      lng = Number(loc.lng ?? 0);
+      lat = Number(loc.lat ?? 0);
+    }
+    return {
+      id: String(p.id ?? ""),
+      name: String(p.name ?? ""),
+      address: String(p.address ?? ""),
+      lng,
+      lat,
+      type: String(p.type ?? ""),
+    };
+  });
 }

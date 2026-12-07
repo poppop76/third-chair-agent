@@ -238,7 +238,12 @@ def _p_persona_set(query: dict, body: dict, path: dict) -> dict:
 
 
 def _p_persona_prompt(query: dict, body: dict, path: dict) -> dict:
-    return {"tone": str(body.get("tone", "") or ""), "user": body.get("user")}
+    return {
+        "tone": str(body.get("tone", "") or ""),
+        # 「用户性格」——AI 归纳的画像，用户可以改。
+        "profile": str(body.get("profile", "") or ""),
+        "user": body.get("user"),
+    }
 
 
 def _p_device_share_get(query: dict, body: dict, path: dict) -> dict:
@@ -364,6 +369,7 @@ _ROUTES: list[tuple[str, str, str, Callable[[dict, dict, dict], dict]]] = [
     ("GET", "/v1/map-keys", "map_keys.get", _p_empty),
     ("POST", "/v1/providers/test", "providers.test", _p_provider_test),
     ("GET", "/v1/persona", "persona.get", _p_empty),
+    ("GET", "/v1/persona/list", "persona.list", _p_empty),
     ("PUT", "/v1/persona", "persona.set", _p_persona_set),
     ("PUT", "/v1/persona/prompt", "persona.set_prompt", _p_persona_prompt),
     ("GET", "/v1/device-share", "device_share.get", _p_device_share_get),

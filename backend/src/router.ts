@@ -217,6 +217,10 @@ export class Router {
             api_key: (body as { api_key?: string }).api_key ?? "",
           });
           return;
+        case "GET /v1/persona/list":
+          // 全部可选性格，带各自的原始设定。
+          await this.#call(res, ctx, routeKey, "persona.list", {});
+          return;
         case "GET /v1/persona":
           await this.#call(res, ctx, routeKey, "persona.get", {});
           return;
@@ -392,8 +396,10 @@ export class Router {
           await this.#call(res, ctx, routeKey, "date_mode.restore_pending", {});
           return;
         case "PUT /v1/persona/prompt":
+          // 两个字段是分开的：tone = 它**怎么说**，profile = 它**怎么理解用户**。
           await this.#call(res, ctx, routeKey, "persona.set_prompt", {
             tone: (body as { tone?: string }).tone ?? "",
+            profile: (body as { profile?: string }).profile ?? "",
             user: (body as { user?: string }).user,
           });
           return;

@@ -35,6 +35,14 @@ class UserState:
     # 空 = 用预设自带的。
     # 用户可以改这一段——这是「性格提示词可编辑」那个功能的落点。
     persona_tone: str = ""
+    # 「用户性格」——AI 自主归纳出来的对用户的印象。
+    #
+    # 为什么单独一个字段，不塞进 persona_tone：
+    #     persona_tone 是**它怎么说话**，profile 是**它怎么理解用户**。
+    #     两者优先级不同（用户画像不能改语气，语气也不能改画像），
+    #     混在一段文字里就分不清了。
+    #     用户可以在设置里改它——「归纳」是 AI 的活，「改」是用户的活。
+    profile: str = ""
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -45,6 +53,7 @@ class UserState:
             user=d.get("user", ""),
             persona=str(d.get("persona") or "default"),
             persona_tone=str(d.get("persona_tone") or ""),
+        profile=str(d.get("profile") or ""),
         )
 
 

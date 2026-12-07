@@ -993,6 +993,14 @@
         "sharp": {
           "type": "boolean",
           "description": "是否带锋芒（会多走一道出口审稿）。"
+        },
+        "default_tone": {
+          "type": "string",
+          "description": "预设**原本**的措辞。用户改的是它的副本——这一份是「系统原来怎么写的」。"
+        },
+        "profile": {
+          "type": "string",
+          "description": "「用户性格」——AI 自主归纳出来的对用户的印象。\n\n**用户可以改**：归纳是 AI 的活，改是用户的活。"
         }
       },
       "required": [
@@ -2123,6 +2131,21 @@
           "type": "object"
         }
       }
+    },
+    "PersonaListReply": {
+      "type": "object",
+      "description": "全部可选性格，带各自的原始设定。",
+      "properties": {
+        "personas": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PersonaReply"
+          }
+        }
+      },
+      "required": [
+        "personas"
+      ]
     }
   },
   "paths": {
@@ -3076,6 +3099,10 @@
                   },
                   "user": {
                     "type": "string"
+                  },
+                  "profile": {
+                    "type": "string",
+                    "description": "「用户性格」。留空 = 清掉，回到「没归纳过」。"
                   }
                 },
                 "required": [
@@ -3654,6 +3681,24 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/$defs/MapKeysView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/persona/list": {
+      "get": {
+        "summary": "全部可选性格",
+        "description": "每个预设的原始 tone、句数上限、能不能追问、能不能用 emoji。\n\n「陪伴官设定」那页要**把系统原来的设定显示出来**——不然用户面对一个空输入框，只能凭感觉写。",
+        "responses": {
+          "200": {
+            "description": "性格清单",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/PersonaListReply"
                 }
               }
             }

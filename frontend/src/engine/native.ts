@@ -224,11 +224,25 @@ export async function notifyCards(
   }
 }
 
-/** 要权限。alias 取值：camera / notifications / location。 */
+/**
+ * 要权限。alias 取值：camera / notifications / location。
+ *
+ * ## 浏览器里怎么办
+ *
+ * 浏览器里没有原生插件，但**网页定位是能用的**——
+ * 权限归浏览器管。所以这里问一次浏览器的权限状态，
+ * 别让「在电脑上开发」这条路直接断掉。
+ */
 export async function requestPermission(
   alias: "camera" | "notifications" | "location",
 ): Promise<{ granted: boolean; skipped?: string }> {
-  if (!isNative()) return { granted: false };
+  if (!isNative()) {
+    if (alias === "location") {
+      const state = await browserGeoPermission();
+      return { granted: state === "granted" };
+    }
+    return { granted: false };
+  }
   try {
     return await TCPermissions.request({ permission: alias });
   } catch {
@@ -238,11 +252,33 @@ export async function requestPermission(
 
 /** 查权限现状。 */
 export async function checkPermissions(): Promise<Record<string, string>> {
-  if (!isNative()) return {};
+  if (!isNative()) {
+    const state = await browserGeoPermission();
+    return state ? { location: state } : {};
+  }
   try {
     return await TCPermissions.check();
   } catch {
     return {};
+  }
+}
+
+/**
+ * 浏览器的定位权限状态。
+ *
+ * 拿不到就当「有」——因为 `navigator.geolocation` 存在就说明这台设备
+ * 有定位能力，而**真正能不能用**是问一次才知道的。
+ * 上层问完会自己试定位，失败会给出原因。
+ */
+async function browserGeoPermission(): Promise<string> {
+  try {
+    if (typeof navigator === "undefined" || !navigator.geolocation) return "";
+    const p = await navigator.permissions?.query({
+      name: "geolocation" as PermissionName,
+    });
+    return p?.state ?? "prompt";
+  } catch {
+    return "granted";
   }
 }
 

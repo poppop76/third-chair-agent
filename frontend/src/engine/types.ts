@@ -346,3 +346,33 @@ export interface TrackView {
   stays: TrackStay[];
   trips: TrackTrip[];
 }
+
+/**
+ * 性格（陪伴官的设定）。
+ *
+ * `tone` 是**可编辑的那部分**（它怎么说话）。
+ * `default_tone` 是预设**原本**的措辞——用户改的是它的副本，
+ * 界面上要把两者摆出来，用户才知道自己改的是哪一段。
+ *
+ * `guard`（安全边界）**不给**——那是产品底线，不是提示词。
+ */
+export interface PersonaReply {
+  key: string;
+  name: string;
+  desc?: string;
+  /** 生效中的措辞（用户改过就是用户的）。 */
+  tone: string;
+  /** 预设原本的措辞。 */
+  default_tone?: string;
+  max_sentences?: number;
+  ask_followup?: boolean;
+  emoji?: boolean;
+  sharp?: boolean;
+  /** 「用户性格」——AI 归纳出来的对用户的印象，用户可改。 */
+  profile?: string;
+}
+
+/** 全部可选性格。 */
+export interface PersonaListReply {
+  personas: PersonaReply[];
+}

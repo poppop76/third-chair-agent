@@ -26,6 +26,10 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import { showToast } from "@/engine/toast";
 
 import BottomNav from "@/components/BottomNav.vue";
+import MapProviders from "@/components/settings/MapProviders.vue";
+import ModelProviders from "@/components/settings/ModelProviders.vue";
+import PersonaSettings from "@/components/settings/PersonaSettings.vue";
+import PersonalitySettings from "@/components/settings/PersonalitySettings.vue";
 import { EngineClient } from "@/engine/client";
 import { currentBinding, type Binding } from "@/engine/binding";
 import { checkPermissions, engineConfig } from "@/engine/native";
@@ -43,6 +47,7 @@ type Page = "root" | SubPage;
 type SubPage =
   | "profile"
   | "persona"
+  | "personality"
   | "model"
   | "appearance"
   | "permissions"
@@ -60,31 +65,27 @@ const partnerShort = ref("阿屿");
 const connectedDays = ref(128);
 
 /**
- * 模型端点。
+ * 模型端点的状态（**永远没有 Key**）。
  *
- * **不是下拉**——各家服务商的地址和模型名都不一样，
- * 写死几个选项等于替用户做决定（而且「端侧离线」那一档
- * v4.9 已经砍了：手机上跑不动 7B，搬上服务器就不再是「本地」了）。
- *
- * 所以就是两个输入框 + 一个 Key。
+ * 具体配置在「模型与 API」那个二级页里（供应商列表 + 详情），
+ * 这里只留一个状态给一级页的摘要用。
  */
-const modelBaseUrl = ref("https://api.deepseek.com/v1");
-const modelName = ref("deepseek-chat");
-const apiKey = ref("");
-/** 引擎那边的状态（**永远没有 Key**）。 */
 const modelState = ref<ModelConfigView | null>(null);
-const savingModel = ref(false);
+/** 供应商清单（只为了数一数配了几家 / 几只 key）。 */
+const providerCount = ref(0);
+const mapKeyCount = ref(0);
 
-/** 提示词：自定义性格 + 用户性格。 */
+/** 提示词：自定义措辞 + 「我的性格」（AI 归纳的画像）。 */
 const personaTone = ref("");
-const personaUser = ref("");
+const personaProfile = ref("");
+/** 当前性格的名字（一级页摘要用）。 */
+const personaName = ref("");
 
-/** 地图供应商（设备域的定位与路线规划走哪家）。 */
-const MAPS = [
-  { id: "amap", name: "高德地图" },
-  { id: "baidu", name: "百度地图" },
-  { id: "tencent", name: "腾讯地图" },
-];
+/**
+ * 地图供应商（设备域的定位与路线规划走哪家）。
+ *
+ * 具体的 key 配置在「地图与定位」那个二级页里。
+ */
 const mapProvider = ref("amap");
 const routeProvider = ref("amap");
 
@@ -119,17 +120,16 @@ async function load() {
   locPerm.value = perms["location"] ?? "";
   if (!c) return;
   try {
-    const [persona, mp, mc] = await Promise.all([
+    const [persona, mp, mc, prov] = await Promise.all([
       c.persona(),
       c.mapProvider(),
       c.modelConfig(),
+      c.providers().catch(() => null),
     ]);
     modelState.value = mc;
-    if (mc.base_url) modelBaseUrl.value = mc.base_url;
-    if (mc.model) modelName.value = mc.model;
-    const p = persona as { tone?: string; user?: string };
-    personaTone.value = p.tone ?? "";
-    personaUser.value = p.user ?? "";
+    personaTone.value = persona.tone ?? "";
+    personaProfile.value = persona.profile ?? "";
+    personaName.value = persona.name ?? "";
     const m = mp as {
       selected?: string;
       route_provider?: string;
@@ -137,6 +137,15 @@ async function load() {
     };
     if (m.selected) mapProvider.value = m.selected;
     if (m.route_provider) routeProvider.value = m.route_provider;
+    if (prov) {
+      providerCount.value = prov.model.providers.filter(
+        (p) => p.has_key && p.enabled,
+      ).length;
+      mapKeyCount.value = prov.map.providers.reduce(
+        (n, p) => n + p.slots.filter((s) => s.has_key).length,
+        0,
+      );
+    }
   } catch {
     /* 取不到就先用本地的。 */
   }
@@ -160,21 +169,6 @@ function setSize(s: SizeMode) {
   savePrefs(prefs.value);
 }
 
-async function savePersona() {
-  const c = await ensureClient();
-  if (!c) {
-    showToast("设备域还没起来", "error");
-    return;
-  }
-  try {
-    if (personaTone.value.trim()) {
-      await c.setPersonaPrompt(personaTone.value.trim());
-    }
-    showToast("提示词已存", "success");
-  } catch (err) {
-    showToast(`提示词没存上：${(err as Error).message}`, "error");
-  }
-}
 
 /**
  * 存模型端点。
@@ -182,51 +176,13 @@ async function savePersona() {
  * Key 走设备域 -> 保管库（Windows DPAPI / Android App 私有目录），
  * **不落配置文件、不回显**。存完**当场生效**，不用重启。
  */
-async function saveModel() {
-  const c = await ensureClient();
-  if (!c) {
-    showToast("设备域还没起来", "error");
-    return;
-  }
-  if (!apiKey.value.trim()) {
-    showToast("先填 API Key", "warn");
-    return;
-  }
-  savingModel.value = true;
-  try {
-    const st = await c.setModelConfig(
-      modelBaseUrl.value.trim(),
-      modelName.value.trim(),
-      apiKey.value.trim(),
-    );
-    modelState.value = st;
-    apiKey.value = "";   // 存完就把输入框清掉——不留一份在内存里
-    showToast("存好了，现在就能对话了", "info");
-  } catch (err) {
-    showToast(`没存成功：${(err as Error).message}`, "error");
-  } finally {
-    savingModel.value = false;
-  }
-}
 
-async function saveMapProvider() {
-  const c = await ensureClient();
-  if (!c) {
-    showToast("设备域还没起来", "error");
-    return;
-  }
-  try {
-    await c.setMapProvider(mapProvider.value, routeProvider.value);
-    showToast("地图供应商已改", "info");
-  } catch (err) {
-    showToast(`没改成功：${(err as Error).message}`, "error");
-  }
-}
 
 /** 一级页的入口。 */
 const ENTRIES: { key: SubPage; title: string; hint: string; tone: string }[] = [
   { key: "profile", title: "个人资料", hint: "昵称、双方的称呼", tone: "bg-card-pink" },
-  { key: "persona", title: "陪伴官设定", hint: "提示词、它对你的了解", tone: "bg-card-yellow" },
+  { key: "persona", title: "陪伴官设定", hint: "它的原始设定、你能改的部分", tone: "bg-card-yellow" },
+  { key: "personality", title: "性格配置", hint: "换一档性格、调行为参数", tone: "bg-card-pink" },
   { key: "model", title: "模型与 API", hint: "用哪家模型、你的 Key", tone: "bg-card-blue" },
   { key: "appearance", title: "外观", hint: "字体、字号", tone: "bg-card-blue" },
   { key: "permissions", title: "权限与隐私", hint: "各项开关", tone: "bg-card-yellow" },
@@ -242,11 +198,14 @@ const ENTRIES: { key: SubPage; title: string; hint: string; tone: string }[] = [
  */
 const ENTRY_SUMMARY: Record<SubPage, () => string> = {
   profile: () => profileName.value || "还没填",
-  persona: () => (personaTone.value.trim() ? "已设定" : "默认"),
+  persona: () => (personaTone.value.trim() || personaProfile.value ? "已设定" : "默认"),
+  personality: () => personaName.value || "默认",
   model: () =>
     modelState.value?.configured
-      ? modelState.value.active_model || modelName.value
-      : "还没配",
+      ? modelState.value.active_model || "已配好"
+      : providerCount.value
+        ? `${providerCount.value} 家就绪`
+        : "还没配",
   appearance: () =>
     prefs.value.size === "16" ? "护眼大字" : "标准",
   permissions: () => {
@@ -254,13 +213,15 @@ const ENTRY_SUMMARY: Record<SubPage, () => string> = {
     return `${on} 项开`;
   },
   map: () =>
-    locPerm.value === "granted" ? "定位已开" : locPerm.value === "denied" ? "定位已拒" : "定位未开",
+    (locPerm.value === "granted" ? "定位已开" : locPerm.value === "denied" ? "定位已拒" : "定位未开") +
+    (mapKeyCount.value ? ` · ${mapKeyCount.value} 把 key` : " · 没配 key"),
   data: () => "本机",
 };
 
 const PAGE_TITLES: Record<SubPage, string> = {
   profile: "个人资料",
   persona: "陪伴官设定",
+  personality: "性格配置",
   model: "模型与 API",
   appearance: "外观",
   permissions: "权限与隐私",
@@ -522,116 +483,20 @@ onUnmounted(() => {
       </template>
 
       <!-- 陪伴官设定 -->
+            <!-- 陪伴官设定：系统原设定 + 用户能改的两处 -->
       <template v-else-if="page === 'persona'">
-        <section
-          class="sticker-wobble torn-scrap-2 paper-shadow-md relative flex flex-col gap-2.5 bg-cream-card p-3.5"
-        >
-          <div class="flex items-center justify-between gap-2">
-            <h2 class="text-[14px] font-medium text-ink-charcoal">提示词</h2>
-            <span class="paper-shadow-sm bg-card-pink px-2 py-0.5 text-[10px] text-ink-charcoal">
-              你能改的部分
-            </span>
-          </div>
-          <p class="font-hand text-[12px] leading-snug text-pencil-gray">
-            改的是「它用什么语气跟你说话」和「它怎么理解你」。
-            判断逻辑那些它自己会做，你看不到，也不用管。
-          </p>
-          <div class="flex flex-col gap-1">
-            <label for="personaTone" class="text-[12px] text-ink-charcoal">自定义性格提示词</label>
-            <textarea
-              id="personaTone"
-              v-model="personaTone"
-              rows="3"
-              placeholder="想让它用什么语气跟你说话"
-              class="paper-input w-full resize-none px-3 py-2 font-hand text-[13px] text-ink-charcoal placeholder:text-pencil-gray/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-charcoal"
-            />
-          </div>
-          <div class="flex flex-col gap-1">
-            <label for="personaUser" class="text-[12px] text-ink-charcoal">我的性格（AI 可自主归纳）</label>
-            <input
-              id="personaUser"
-              v-model="personaUser"
-              type="text"
-              placeholder="例如：习惯先说感受再说事"
-              class="paper-input w-full px-3 py-2 font-hand text-[13px] text-ink-charcoal placeholder:text-pencil-gray/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-charcoal"
-            />
-          </div>
-          <div class="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              class="torn-strip paper-shadow-sm bg-card-coral px-3.5 py-1 text-[11px] font-medium text-neutral-950"
-              @click="savePersona"
-            >
-              存下
-            </button>
-          </div>
-        </section>
+        <PersonaSettings />
+      </template>
+
+      <!-- 性格配置：跟陪伴官设定分开 -->
+      <template v-else-if="page === 'personality'">
+        <PersonalitySettings />
       </template>
 
       <!-- 模型与 API -->
+            <!-- 模型与 API：供应商列表 + 详情 -->
       <template v-else-if="page === 'model'">
-        <section
-          class="sticker-wobble torn-scrap-2 paper-shadow-md relative flex flex-col gap-2.5 bg-cream-card p-3.5"
-        >
-          <span class="washi-tape absolute -top-1.5 right-6 h-2.5 w-6 rotate-12" aria-hidden="true" />
-          <div class="flex items-center justify-between gap-2">
-            <h2 class="text-[14px] font-medium text-ink-charcoal">模型 API 接入</h2>
-            <span
-              class="paper-shadow-sm px-2 py-0.5 text-[10px] font-medium text-ink-charcoal"
-              :class="modelState?.configured ? 'bg-card-coral' : 'bg-card-yellow'"
-            >
-              {{ modelState?.configured ? "已配好" : "还没配" }}
-            </span>
-          </div>
-
-          <div class="flex flex-col gap-1">
-            <label for="modelBase" class="text-[12px] text-ink-charcoal">模型服务地址</label>
-            <input
-              id="modelBase"
-              v-model="modelBaseUrl"
-              type="url"
-              inputmode="url"
-              placeholder="https://api.deepseek.com/v1"
-              class="paper-input w-full px-3 py-2 font-hand text-[13px] text-ink-charcoal placeholder:text-pencil-gray/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-charcoal"
-            />
-          </div>
-
-          <div class="flex flex-col gap-1">
-            <label for="modelName" class="text-[12px] text-ink-charcoal">模型名</label>
-            <input
-              id="modelName"
-              v-model="modelName"
-              type="text"
-              placeholder="deepseek-chat"
-              class="paper-input w-full px-3 py-2 font-hand text-[13px] text-ink-charcoal placeholder:text-pencil-gray/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-charcoal"
-            />
-          </div>
-
-          <div class="flex flex-col gap-1">
-            <label for="modelKey" class="text-[12px] text-ink-charcoal">API Key</label>
-            <div class="flex items-center gap-2">
-              <input
-                id="modelKey"
-                v-model="apiKey"
-                type="password"
-                placeholder="填你自己的模型 API Key"
-                class="paper-input flex-1 px-3 py-2 font-hand text-[13px] text-ink-charcoal placeholder:text-pencil-gray/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-charcoal"
-              />
-              <button
-                type="button"
-                :disabled="savingModel"
-                class="torn-strip paper-shadow-sm shrink-0 bg-card-coral px-3.5 py-2 text-[11px] font-medium text-neutral-950 disabled:opacity-60"
-                @click="saveModel"
-              >
-                {{ savingModel ? "存着…" : "存入" }}
-              </button>
-            </div>
-          </div>
-          <p class="text-[10px] leading-snug text-pencil-gray">
-            开源项目不替你付模型钱。Key 只存在这台设备上，不上传任何服务器——
-            存进本机的保管库，填完当场生效，不用重启。
-          </p>
-        </section>
+        <ModelProviders />
       </template>
 
       <!-- 外观 -->
@@ -728,55 +593,9 @@ onUnmounted(() => {
       </template>
 
       <!-- 地图与定位 -->
+            <!-- 地图与定位：地图 API 设置 + 系统定位权限状态 -->
       <template v-else-if="page === 'map'">
-        <section
-          class="sticker-wobble torn-scrap-1 paper-shadow-md relative flex flex-col gap-2.5 bg-cream-card p-3.5"
-        >
-          <div class="flex items-center justify-between gap-2">
-            <h2 class="text-[14px] font-medium text-ink-charcoal">地图供应商</h2>
-            <span class="paper-shadow-sm bg-card-blue px-2 py-0.5 text-[10px] text-ink-charcoal">
-              用自己的 key
-            </span>
-          </div>
-          <p class="font-hand text-[12px] leading-snug text-pencil-gray">
-            这一项管的是**设备域的定位和路线规划**走哪家（原生那边采集时用）。
-            界面上那张底图用的是高德 JS API，key 在构建时注入，不受这里影响。
-          </p>
-          <div class="flex flex-wrap gap-1.5">
-            <button
-              v-for="m in MAPS"
-              :key="m.id"
-              type="button"
-              class="paper-btn-tag paper-shadow-sm px-2.5 py-1 text-[11px]"
-              :class="
-                mapProvider === m.id
-                  ? 'bg-card-coral font-medium text-neutral-950'
-                  : 'bg-card-blue/70 text-ink-charcoal'
-              "
-              @click="mapProvider = m.id"
-            >
-              {{ m.name }}
-            </button>
-          </div>
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-[12px] text-ink-charcoal">路线规划用</span>
-            <select
-              v-model="routeProvider"
-              class="paper-input px-2.5 py-1 font-hand text-[13px] text-ink-charcoal focus:outline-none"
-            >
-              <option v-for="m in MAPS" :key="m.id" :value="m.id">{{ m.name }}</option>
-            </select>
-          </div>
-          <div class="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              class="torn-strip paper-shadow-sm bg-card-coral px-3.5 py-1 text-[11px] font-medium text-neutral-950"
-              @click="saveMapProvider"
-            >
-              存下
-            </button>
-          </div>
-        </section>
+        <MapProviders />
 
         <section
           class="sticker-wobble torn-scrap-2 paper-shadow-sm flex flex-col gap-1.5 bg-card-blue p-3.5"
@@ -788,8 +607,8 @@ onUnmounted(() => {
             </span>
           </div>
           <span class="font-hand text-[12px] leading-snug text-pencil-gray">
-            权限是**系统那边**的开关，这里只看得见状态。
-            要改得去系统设置 —— 点足迹地图页上的授权卡片更快。
+            权限是<strong class="font-medium">系统那边</strong>的开关，这里只看得见状态。
+            要改得去系统设置 —— 点足迹地图页上的「让它一直开着」更快。
           </span>
         </section>
       </template>

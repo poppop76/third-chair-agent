@@ -103,15 +103,16 @@ public class TCLocationPlugin extends Plugin {
         } catch (Exception ignored) {
             // 用默认值。
         }
-        LocationForegroundService.start(
-                getContext(), provider, baseUrl, token, interval);
+        // Kotlin 的 companion object 里的方法，从 Java 要写成 Companion.xxx
+        LocationForegroundService.Companion.start(
+                getContext(), provider, baseUrl, token, interval, "");
         call.resolve();
     }
 
     /** 停掉后台采集。 */
     @PluginMethod
     public void stop(PluginCall call) {
-        LocationForegroundService.stop(getContext());
+        LocationForegroundService.Companion.stop(getContext());
         call.resolve();
     }
 
