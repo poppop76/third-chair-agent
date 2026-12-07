@@ -20,14 +20,23 @@ class RouteResponseParserTest {
 
     @Test
     fun amapSuccessIsParsed() {
+        // **真实捕获的高德 v5 响应**（2026-12-07 实测）。
+        //
+        // 之前这里用的是手编的 {"distance":12345.6,"duration":1820}——
+        // 那是 v3 的老结构，测试照样绿，但线上拿到的时长会是 0。
+        // 测试数据必须来自**真实响应**，不然给的是假信心。
         val json = """
-            {"status":"1","info":"OK","route":{"paths":[
-              {"distance":12345.6,"duration":1820}]}}
+            {"status":"1","info":"OK","infocode":"10000","count":"1","route":{
+            "origin":"116.397428,39.90923","destination":"116.398,39.912","paths":[
+            {"distance":"607","cost":{"duration":"486"},"steps":[
+            {"instruction":"向北步行391米右转","orientation":"北","road_name":"","step_distance":"391"},
+            {"instruction":"沿东华门路向东步行103米右转","orientation":"东","road_name":"东华门路","step_distance":"103"}]}]}}
         """.trimIndent()
         val r = RouteResponseParser.parseAmap(json, "amap")
         assertTrue(r.ok)
-        assertEquals(12345.6, r.distanceMeters, 0.01)
-        assertEquals(1820, r.durationSeconds)
+        assertEquals(607.0, r.distanceMeters, 0.01)
+        // v5 的时长在 cost.duration —— 之前读错了位置，这里会绿
+        assertEquals(486, r.durationSeconds)
         assertFalse(r.isEstimated)
     }
 

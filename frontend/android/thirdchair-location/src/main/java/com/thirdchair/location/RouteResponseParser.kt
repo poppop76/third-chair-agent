@@ -17,6 +17,8 @@ import org.json.JSONObject
  *
  * ```
  * 高德   {"status": "1", "info": "OK", "route": {"paths": [...]}}
+ *        注意 v5 的时长在 paths[].cost.duration，
+ *        顶层那个 duration 是 v3 的老写法
  * 百度   {"status": 0,    "message": "OK", "result": {"routes": [...]}}
  * 腾讯   {"status": 0,    "message": "query ok", "result": {"routes": [...]}}
  * ```
@@ -39,7 +41,10 @@ object RouteResponseParser {
             }
             val first = paths.optJSONObject(0) ?: return fail(providerId, "路线格式不对")
             val distance = first.optDouble("distance", 0.0)
-            val duration = first.optInt("duration", 0)
+            // v5 的时长在 **cost.duration** 里，不在 paths[0].duration。
+            // 顶层那个 duration 是 v3 的老写法——留着当兜底（万一高德改版）。
+            val duration = first.optJSONObject("cost")?.optInt("duration", 0)
+                ?: first.optInt("duration", 0)
             if (distance <= 0.0) return fail(providerId, "路线距离为 0")
             RouteResult(distance, duration, false, providerId, ok = true)
         } catch (e: Exception) {

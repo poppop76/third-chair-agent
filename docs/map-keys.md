@@ -119,6 +119,31 @@ cd E:\tc-repo\frontend\android
 
 ---
 
+## 五之二、实测过的高德 v5 返回结构
+
+2026-12-07 用真实的 Web 服务 key 打了一次高德 v5 路线规划，
+返回长这样（**这是解析器要面对的真东西**）：
+
+```json
+{"status":"1","info":"OK","infocode":"10000","count":"1","route":{
+  "origin":"116.397428,39.90923","destination":"116.398,39.912","paths":[
+    {"distance":"607",
+     "cost":{"duration":"486"},
+     "steps":[{"instruction":"向北步行391米右转","orientation":"北",
+               "road_name":"","step_distance":"391"}]}]}}
+```
+
+两个容易踩的点：
+
+1. **时长在 `paths[].cost.duration`**，不在 `paths[].duration`。
+   顶层那个 `duration` 是 v3 的老写法。
+2. `distance` 和 `duration` 都是**字符串**，不是数字。
+
+（这两点都写进 `RouteResponseParserTest` 的测试数据了——
+测试数据必须来自真实响应，手编的会给假信心。）
+
+顺带确认：**不需要 IP 白名单，也不需要数字签名**，只传 `key` 就能调通。
+
 ## 六、常见问题
 
 | 现象 | 多半是 |
