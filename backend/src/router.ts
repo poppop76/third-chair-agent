@@ -261,6 +261,52 @@ export class Router {
             route_provider: (body as { route_provider?: string }).route_provider,
           });
           return;
+        case "GET /v1/providers":
+          // 供应商清单（模型 + 地图）。**永远不含 Key**——引擎那边就不回显。
+          await this.#call(res, ctx, routeKey, "providers.get", {});
+          return;
+        case "PUT /v1/providers":
+          await this.#call(res, ctx, routeKey, "providers.save", {
+            kind: (body as { kind?: string }).kind ?? "",
+            providers: (body as { providers?: unknown }).providers,
+            active: (body as { active?: string }).active ?? "",
+          });
+          return;
+        case "POST /v1/providers/keys":
+          // Key 只进保管库，**不回显**。
+          await this.#call(res, ctx, routeKey, "providers.key.set", {
+            kind: (body as { kind?: string }).kind ?? "",
+            id: (body as { id?: string }).id ?? "",
+            slot: (body as { slot?: string }).slot ?? "",
+            value: (body as { value?: string }).value ?? "",
+          });
+          return;
+        case "DELETE /v1/providers/keys":
+          await this.#call(res, ctx, routeKey, "providers.key.delete", {
+            kind: (body as { kind?: string }).kind ?? "",
+            id: (body as { id?: string }).id ?? "",
+            slot: (body as { slot?: string }).slot ?? "",
+          });
+          return;
+        case "POST /v1/providers/activate":
+          // 模型侧当场生效，不用重启。
+          await this.#call(res, ctx, routeKey, "providers.activate", {
+            kind: (body as { kind?: string }).kind ?? "",
+            id: (body as { id?: string }).id ?? "",
+          });
+          return;
+        case "GET /v1/providers/models":
+          await this.#call(res, ctx, routeKey, "providers.models", {
+            id: url.searchParams.get("id") ?? "",
+          });
+          return;
+        case "POST /v1/providers/test":
+          await this.#call(res, ctx, routeKey, "providers.test", {
+            kind: (body as { kind?: string }).kind ?? "",
+            id: (body as { id?: string }).id ?? "",
+            slot: (body as { slot?: string }).slot ?? "",
+          });
+          return;
         case "GET /v1/device-share":
           await this.#call(res, ctx, routeKey, "device_share.get", {
             user: url.searchParams.get("user") ?? undefined,

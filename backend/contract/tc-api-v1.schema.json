@@ -1594,6 +1594,366 @@
         "configured",
         "has_key"
       ]
+    },
+    "ProviderModelView": {
+      "type": "object",
+      "description": "供应商下的一个模型。",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "模型名，比如 deepseek-chat"
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "这一项用不用。关掉的不会被选中。"
+        }
+      },
+      "required": [
+        "id",
+        "enabled"
+      ]
+    },
+    "ModelProviderView": {
+      "type": "object",
+      "description": "一个模型供应商。\n\n**这里没有 Key**——只有 has_key。Key 在保管库里，回显等于摊开。",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "标识（deepseek / openai / custom …）"
+        },
+        "name": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string",
+          "description": "OpenAI 兼容接口地址。"
+        },
+        "note": {
+          "type": "string",
+          "description": "一句提醒（这家的坑、适合什么）。"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "order": {
+          "type": "integer",
+          "description": "排序。小的在前。"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderModelView"
+          }
+        },
+        "has_key": {
+          "type": "boolean"
+        },
+        "catalog": {
+          "type": "boolean",
+          "description": "是不是内置清单里的一家。"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "base_url",
+        "enabled",
+        "models",
+        "has_key"
+      ]
+    },
+    "MapProviderSlotView": {
+      "type": "object",
+      "description": "地图供应商的一把 key。",
+      "properties": {
+        "slot": {
+          "type": "string",
+          "description": "槽位名（js / web）。"
+        },
+        "title": {
+          "type": "string"
+        },
+        "hint": {
+          "type": "string",
+          "description": "去哪儿申请、填哪种 key。"
+        },
+        "has_key": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "slot",
+        "title",
+        "has_key"
+      ]
+    },
+    "MapProviderEntryView": {
+      "type": "object",
+      "description": "一个地图供应商。",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "order": {
+          "type": "integer"
+        },
+        "slots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MapProviderSlotView"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "enabled",
+        "slots"
+      ]
+    },
+    "ModelProviderGroup": {
+      "type": "object",
+      "properties": {
+        "active": {
+          "type": "string",
+          "description": "当前生效的那家。空串 = 还没选。"
+        },
+        "providers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelProviderView"
+          }
+        }
+      },
+      "required": [
+        "active",
+        "providers"
+      ]
+    },
+    "MapProviderGroup": {
+      "type": "object",
+      "properties": {
+        "active": {
+          "type": "string"
+        },
+        "providers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MapProviderEntryView"
+          }
+        }
+      },
+      "required": [
+        "active",
+        "providers"
+      ]
+    },
+    "ProvidersView": {
+      "type": "object",
+      "description": "供应商清单（模型 + 地图）。\n\n**永远不含 Key**。",
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/ModelProviderGroup"
+        },
+        "map": {
+          "$ref": "#/$defs/MapProviderGroup"
+        }
+      },
+      "required": [
+        "model",
+        "map"
+      ]
+    },
+    "ProvidersSaveRequest": {
+      "type": "object",
+      "description": "存供应商清单。地址、开关、顺序、模型清单。",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "model",
+            "map"
+          ]
+        },
+        "providers": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "active": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "providers"
+      ]
+    },
+    "ProviderKeyRequest": {
+      "type": "object",
+      "description": "存一把 Key。**只进保管库，不回显。**",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "model",
+            "map"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "slot": {
+          "type": "string",
+          "description": "地图那边是 js / web；模型那边留空。"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "value"
+      ]
+    },
+    "ProviderKeyDeleteRequest": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "model",
+            "map"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "slot": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ]
+    },
+    "ProviderActivateRequest": {
+      "type": "object",
+      "description": "把某家设为当前生效的。模型侧**当场生效**。",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "model",
+            "map"
+          ]
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ]
+    },
+    "ProviderTestRequest": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "model",
+            "map"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "slot": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ]
+    },
+    "ProviderKeyReply": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "has_key": {
+          "type": "boolean"
+        },
+        "deleted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ]
+    },
+    "ProviderModelsReply": {
+      "type": "object",
+      "description": "供应商那边的模型清单。",
+      "properties": {
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "count": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "models"
+      ]
+    },
+    "ProviderTestReply": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "model": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok"
+      ]
+    },
+    "ProviderReply": {
+      "type": "object",
+      "description": "存完 / 激活完之后的清单。",
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/ModelProviderGroup"
+        },
+        "map": {
+          "$ref": "#/$defs/MapProviderGroup"
+        }
+      }
     }
   },
   "paths": {
@@ -2929,10 +3289,176 @@
           }
         }
       }
+    },
+    "/v1/providers": {
+      "get": {
+        "summary": "供应商清单",
+        "description": "模型供应商 + 地图供应商。\n\n**永远不含 Key**——只有 has_key。",
+        "responses": {
+          "200": {
+            "description": "当前清单",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/ProvidersView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "存供应商清单",
+        "description": "地址、开关、顺序、模型清单。只存用户改过的部分。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/$defs/ProvidersSaveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "当前清单",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/ProviderReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/providers/keys": {
+      "post": {
+        "summary": "存一把 Key",
+        "description": "Key 只进保管库（Windows: DPAPI；Android: App 私有目录），**不回显**。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/$defs/ProviderKeyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "当前清单",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/ProviderKeyReply"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "删一把 Key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/$defs/ProviderKeyDeleteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "当前清单",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/ProviderKeyReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/providers/activate": {
+      "post": {
+        "summary": "把某家设为当前生效的",
+        "description": "模型侧**当场生效**——不用重启。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/$defs/ProviderActivateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "当前清单",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/ProviderReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/providers/models": {
+      "get": {
+        "summary": "问供应商要模型清单",
+        "description": "走 OpenAI 兼容的 `GET {base}/models`。\n\n有些厂商不开这个接口——那时候回 400 并说清楚「手填就行」。",
+        "responses": {
+          "200": {
+            "description": "当前清单",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/ProviderModelsReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/providers/test": {
+      "post": {
+        "summary": "试一下这家能不能用",
+        "description": "模型侧发一次最小对话请求（能同时验掉「Key 对但模型名写错」）；\n地图侧用逆地理编码探一次 key。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/$defs/ProviderTestRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "当前清单",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/ProviderTestReply"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "x-errata": {
-    "date": "2026-12-04",
-    "note": "新增端点：POST /v1/observation/points（原始定位点上报）、POST /v1/observation/routes（路径规划回填）、GET+PUT /v1/map-provider（地图供应商选择与可用性）。全是新增，v1 的既有端点与字段没有变动，不升主版本号。"
+    "date": "2026-12-08",
+    "note": "新增端点：POST /v1/observation/points（原始定位点上报）、POST /v1/observation/routes（路径规划回填）、GET+PUT /v1/map-provider（地图供应商选择与可用性）。全是新增，v1 的既有端点与字段没有变动，不升主版本号。\n- 补上 /v1/providers 一组：模型与地图供应商的清单、Key、激活、列模型、测连通。"
   }
 }

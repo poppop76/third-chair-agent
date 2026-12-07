@@ -592,6 +592,104 @@ test("地图供应商：不认识的厂商 -> 400", async () => {
   assert.equal(r.status, 400);
 });
 
+// ---------- 供应商（模型 / 地图） ----------
+
+test("供应商：默认清单里有厂商，而且永远不含 Key", async () => {
+  const r = await req("GET", "/v1/providers");
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const model = r.body["model"] as Record<string, unknown>;
+  const providers = model["providers"] as Array<Record<string, unknown>>;
+  assert.ok(providers.length >= 10, "内置的模型厂商至少得十来家");
+  const ids = providers.map((p) => String(p["id"]));
+  assert.ok(ids.includes("deepseek"));
+  assert.ok(ids.includes("openai"));
+  assert.ok(ids.includes("custom"), "中转站要能用「自定义」那一档");
+  // **清单里绝不能出现 Key 本身**——只有 has_key 这种布尔。
+  for (const p of providers) {
+    assert.equal(p["api_key"], undefined);
+    assert.equal(typeof p["has_key"], "boolean");
+  }
+  const maps = (r.body["map"] as Record<string, unknown>)["providers"] as Array<
+    Record<string, unknown>
+  >;
+  assert.equal(maps.length, 3, "高德 / 百度 / 腾讯");
+});
+
+test("供应商：存模型清单 -> 开关和顺序都存得住", async () => {
+  const r = await req("PUT", "/v1/providers", {
+    kind: "model",
+    providers: [
+      { id: "deepseek", enabled: true, order: 0, base_url: "https://api.deepseek.com/v1" },
+      { id: "openai", enabled: false, order: 1, base_url: "https://api.openai.com/v1" },
+    ],
+    active: "deepseek",
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const model = r.body["model"] as Record<string, unknown>;
+  assert.equal(model["active"], "deepseek");
+  const providers = model["providers"] as Array<Record<string, unknown>>;
+  const openai = providers.find((p) => p["id"] === "openai");
+  assert.equal(openai["enabled"], false);
+});
+
+test("供应商：地址不合法 -> 400", async () => {
+  const r = await req("PUT", "/v1/providers", {
+    kind: "model",
+    providers: [{ id: "custom", base_url: "ftp://不是-http" }],
+  });
+  assert.equal(r.status, 400);
+});
+
+test("供应商：Key 存进去拿不到明文，但 has_key 变 true", async () => {
+  let r = await req("POST", "/v1/providers/keys", {
+    kind: "model",
+    id: "deepseek",
+    value: "sk-test-1234567890",
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+
+  r = await req("GET", "/v1/providers");
+  const providers = (r.body["model"] as Record<string, unknown>)["providers"] as
+    Array<Record<string, unknown>>;
+  const ds = providers.find((p) => p["id"] === "deepseek");
+  assert.equal(ds["has_key"], true);
+  assert.equal(JSON.stringify(r.body).includes("sk-test-1234567890"), false,
+    "响应里不能出现 Key 明文");
+
+  // 删掉，后面的测试干净。
+  r = await req("DELETE", "/v1/providers/keys", { kind: "model", id: "deepseek" });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+});
+
+test("供应商：没配 Key 就激活 -> 400（说清楚缺什么）", async () => {
+  const r = await req("POST", "/v1/providers/activate", {
+    kind: "model",
+    id: "deepseek",
+  });
+  assert.equal(r.status, 400);
+  assert.match(String(r.body["error_detail"]), /Key/);
+});
+
+test("供应商：地图 key 存进保管库", async () => {
+  let r = await req("POST", "/v1/providers/keys", {
+    kind: "map",
+    id: "amap",
+    slot: "web",
+    value: "fake-amap-web-key",
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+
+  r = await req("GET", "/v1/providers");
+  const maps = (r.body["map"] as Record<string, unknown>)["providers"] as Array<
+    Record<string, unknown>
+  >;
+  const amap = maps.find((p) => p["id"] === "amap");
+  const slots = amap["slots"] as Array<Record<string, unknown>>;
+  const web = slots.find((s) => s["slot"] === "web");
+  assert.equal(web["has_key"], true);
+  assert.equal(JSON.stringify(r.body).includes("fake-amap-web-key"), false);
+});
+
 // ---------- 原始定位点 ----------
 
 /**

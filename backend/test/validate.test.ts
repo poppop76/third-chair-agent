@@ -19,6 +19,7 @@ test("契约里声明的端点都能抽出 schema", () => {
   const keys = specs.map((s) => `${s.method} ${s.path}`).sort();
   assert.deepEqual(keys, [
     "DELETE /v1/memory/{content_hash}",
+    "DELETE /v1/providers/keys",
     "GET /v1/cards",
     "GET /v1/date-mode",
     "GET /v1/date-mode/restore-pending",
@@ -33,6 +34,8 @@ test("契约里声明的端点都能抽出 schema", () => {
     "GET /v1/observation",
     "GET /v1/persona",
     "GET /v1/progress",
+    "GET /v1/providers",
+    "GET /v1/providers/models",
     "GET /v1/relation",
     "GET /v1/trace/{trace_id}",
     "GET /v1/usage",
@@ -47,6 +50,9 @@ test("契约里声明的端点都能抽出 schema", () => {
     "POST /v1/memory/search",
     "POST /v1/observation/points",
     "POST /v1/observation/routes",
+    "POST /v1/providers/activate",
+    "POST /v1/providers/keys",
+    "POST /v1/providers/test",
     "POST /v1/relation/confirm",
     "POST /v1/relation/invite",
     "POST /v1/relation/join",
@@ -57,6 +63,7 @@ test("契约里声明的端点都能抽出 schema", () => {
     "PUT /v1/model-config",
     "PUT /v1/persona",
     "PUT /v1/persona/prompt",
+    "PUT /v1/providers",
   ]);
   for (const s of specs) {
     assert.ok(s.response, `${s.method} ${s.path} 应该有响应 schema`);

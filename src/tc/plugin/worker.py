@@ -96,6 +96,13 @@ _METHOD_TABLE: dict[str, str] = {
     "observation.routes": "_do_observation_routes",
     "map_provider.get": "_do_map_provider_get",
     "map_provider.set": "_do_map_provider_set",
+    "providers.get": "_do_providers_get",
+    "providers.save": "_do_providers_save",
+    "providers.key.set": "_do_provider_key_set",
+    "providers.key.delete": "_do_provider_key_delete",
+    "providers.activate": "_do_provider_activate",
+    "providers.models": "_do_provider_models",
+    "providers.test": "_do_provider_test",
     "device_share.get": "_do_device_share",
     "device_share.set": "_do_set_device_share",
     "relation.get": "_do_relation",
@@ -378,6 +385,9 @@ class Worker:
                 "persona.get", "persona.set", "usage", "progress",
                 "cards", "observation", "observation.points", "observation.routes",
                 "map_provider.get", "map_provider.set",
+                "providers.get", "providers.save", "providers.key.set",
+                "providers.key.delete", "providers.activate",
+                "providers.models", "providers.test",
                 "device_share.get", "device_share.set",
                 "relation.get", "relation.invite", "relation.join",
                 "relation.confirm", "relation.unbind",
@@ -489,6 +499,80 @@ class Worker:
                 api_key=str(params.get("api_key", "") or "")))
         except ValueError as exc:
             # 参数不对 -> 400（是用户填错了，不是服务端坏了）
+            raise BadRequest(str(exc)) from exc
+
+    # ---------- 供应商（模型 / 地图） ----------
+
+    def _do_providers_get(self, params: dict) -> dict:
+        """供应商清单。**永远不含 Key**（只有 has_key）。"""
+        return _plain(self.chair.providers_view())
+
+    def _do_providers_save(self, params: dict) -> dict:
+        """存供应商清单（地址、开关、顺序、模型清单）。"""
+        kind = str(params.get("kind", "") or "")
+        providers = params.get("providers")
+        if not isinstance(providers, list):
+            raise BadRequest("providers 必须是数组")
+        try:
+            return _plain(self.chair.save_providers(
+                kind, providers, str(params.get("active", "") or "")))
+        except ValueError as exc:
+            raise BadRequest(str(exc)) from exc
+
+    def _do_provider_key_set(self, params: dict) -> dict:
+        """存一把 Key。Key 进保管库，不回显。"""
+        kind = str(params.get("kind", "") or "")
+        provider_id = str(params.get("id", "") or "")
+        slot = str(params.get("slot", "") or "")
+        value = str(params.get("value", "") or "")
+        if not provider_id:
+            raise BadRequest("id 不能为空")
+        try:
+            return _plain(self.chair.set_provider_key(
+                kind, provider_id, slot, value))
+        except ValueError as exc:
+            raise BadRequest(str(exc)) from exc
+
+    def _do_provider_key_delete(self, params: dict) -> dict:
+        """删一把 Key。"""
+        kind = str(params.get("kind", "") or "")
+        provider_id = str(params.get("id", "") or "")
+        slot = str(params.get("slot", "") or "")
+        if not provider_id:
+            raise BadRequest("id 不能为空")
+        return _plain(self.chair.delete_provider_key(kind, provider_id, slot))
+
+    def _do_provider_activate(self, params: dict) -> dict:
+        """把某家设为当前生效的（模型侧当场生效）。"""
+        kind = str(params.get("kind", "") or "")
+        provider_id = str(params.get("id", "") or "")
+        if not provider_id:
+            raise BadRequest("id 不能为空")
+        try:
+            return _plain(self.chair.activate_provider(kind, provider_id))
+        except ValueError as exc:
+            raise BadRequest(str(exc)) from exc
+
+    def _do_provider_models(self, params: dict) -> dict:
+        """问供应商要模型清单。"""
+        provider_id = str(params.get("id", "") or "")
+        if not provider_id:
+            raise BadRequest("id 不能为空")
+        try:
+            return _plain(self.chair.fetch_provider_models(provider_id))
+        except ValueError as exc:
+            raise BadRequest(str(exc)) from exc
+
+    def _do_provider_test(self, params: dict) -> dict:
+        """试一下这家能不能用。"""
+        kind = str(params.get("kind", "") or "")
+        provider_id = str(params.get("id", "") or "")
+        slot = str(params.get("slot", "") or "")
+        if not provider_id:
+            raise BadRequest("id 不能为空")
+        try:
+            return _plain(self.chair.test_provider(kind, provider_id, slot))
+        except ValueError as exc:
             raise BadRequest(str(exc)) from exc
 
     def _do_persona(self, params: dict) -> dict:

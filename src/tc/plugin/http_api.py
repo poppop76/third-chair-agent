@@ -182,6 +182,50 @@ def _p_map_provider_set(query: dict, body: dict, path: dict) -> dict:
     }
 
 
+def _p_providers_save(query: dict, body: dict, path: dict) -> dict:
+    return {
+        "kind": str(body.get("kind", "") or ""),
+        "providers": body.get("providers"),
+        "active": str(body.get("active", "") or ""),
+    }
+
+
+def _p_provider_key_set(query: dict, body: dict, path: dict) -> dict:
+    return {
+        "kind": str(body.get("kind", "") or ""),
+        "id": str(body.get("id", "") or ""),
+        "slot": str(body.get("slot", "") or ""),
+        "value": str(body.get("value", "") or ""),
+    }
+
+
+def _p_provider_key_delete(query: dict, body: dict, path: dict) -> dict:
+    return {
+        "kind": str(body.get("kind", "") or ""),
+        "id": str(body.get("id", "") or ""),
+        "slot": str(body.get("slot", "") or ""),
+    }
+
+
+def _p_provider_activate(query: dict, body: dict, path: dict) -> dict:
+    return {
+        "kind": str(body.get("kind", "") or ""),
+        "id": str(body.get("id", "") or ""),
+    }
+
+
+def _p_provider_models(query: dict, body: dict, path: dict) -> dict:
+    return {"id": _q(query, "id") or str(body.get("id", "") or "")}
+
+
+def _p_provider_test(query: dict, body: dict, path: dict) -> dict:
+    return {
+        "kind": str(body.get("kind", "") or ""),
+        "id": str(body.get("id", "") or ""),
+        "slot": str(body.get("slot", "") or ""),
+    }
+
+
 def _p_persona_set(query: dict, body: dict, path: dict) -> dict:
     return {"key": str(body.get("key", "") or ""), "user": body.get("user")}
 
@@ -303,6 +347,13 @@ _ROUTES: list[tuple[str, str, str, Callable[[dict, dict, dict], dict]]] = [
     ("PUT", "/v1/map-provider", "map_provider.set", _p_map_provider_set),
     ("GET", "/v1/model-config", "model_config.get", _p_empty),
     ("PUT", "/v1/model-config", "model_config.set", _p_model_config_set),
+    ("GET", "/v1/providers", "providers.get", _p_empty),
+    ("PUT", "/v1/providers", "providers.save", _p_providers_save),
+    ("POST", "/v1/providers/keys", "providers.key.set", _p_provider_key_set),
+    ("DELETE", "/v1/providers/keys", "providers.key.delete", _p_provider_key_delete),
+    ("POST", "/v1/providers/activate", "providers.activate", _p_provider_activate),
+    ("GET", "/v1/providers/models", "providers.models", _p_provider_models),
+    ("POST", "/v1/providers/test", "providers.test", _p_provider_test),
     ("GET", "/v1/persona", "persona.get", _p_empty),
     ("PUT", "/v1/persona", "persona.set", _p_persona_set),
     ("PUT", "/v1/persona/prompt", "persona.set_prompt", _p_persona_prompt),

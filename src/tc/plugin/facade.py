@@ -348,6 +348,21 @@ class ThirdChair:
                 ledger_root=_geo_root,
             )
 
+        # 供应商注册表（模型供应商 + 地图供应商）。
+        #
+        # 跟 map_providers 分工：
+        #   map_providers  记「原生采集用哪家」（编译期就定好的结论）
+        #   registry       记「用户在 App 里配了哪些厂商、地址、Key」
+        # 后者才是设置页那两页要读写的东西。
+        from .registry import ProviderRegistry
+        # 用 storage.root 而不是 __init__ 的 root 参数：
+        # 后者可能是 None（存储由宿主给），而保管库要的是**实际的数据根**。
+        _storage_root = getattr(self.storage, "root", None) or root
+        self.registry = ProviderRegistry(
+            root=Path(_storage_root) if _storage_root else None,
+            state_dir=Path(_state_dir) if _state_dir else None,
+        )
+
         self.orchestrator = Orchestrator(
             store=self.storage, retriever=retriever, client=self.client,
             output=self.output, span_log=span_log, clock=self.clock,
@@ -2193,6 +2208,98 @@ class ThirdChair:
             "active_base_url": str(getattr(remote, "base_url", "") or ""),
             "active_model": str(getattr(remote, "model", "") or ""),
         }
+
+    # ---------- 供应商（模型 / 地图） ----------
+
+    def providers_view(self) -> dict:
+        """供应商清单。**永远不含 Key**（只有 has_key）。"""
+        return self.registry.view()
+
+    def save_providers(self, kind: str, providers: list,
+                       active: str = "") -> dict:
+        """存供应商清单。kind: "model" / "map"。"""
+        if kind == "model":
+            return self.registry.save_model(providers, active)
+        if kind == "map":
+            return self.registry.save_map(providers, active)
+        raise ValueError(f"不认识的供应商类型：{kind}")
+
+    def set_provider_key(self, kind: str, provider_id: str, slot: str,
+                         value: str) -> dict:
+        """存一把 Key。Key 进保管库，配置文件里只留「有」。"""
+        return self.registry.set_key(kind, provider_id, slot, value)
+
+    def delete_provider_key(self, kind: str, provider_id: str,
+                            slot: str = "") -> dict:
+        """删一把 Key。"""
+        return self.registry.delete_key(kind, provider_id, slot)
+
+    def activate_provider(self, kind: str, provider_id: str) -> dict:
+        """把某家设为当前生效的。
+
+        模型侧**当场生效**——用户点完就该能用，不该等重启。
+        """
+        if kind != "model":
+            self.registry.activate(kind, provider_id)
+            return self.registry.view()
+        view = self.registry.view()["model"]
+        item = next((p for p in view["providers"] if p["id"] == provider_id), None)
+        if item is None:
+            raise ValueError(f"没有这个供应商：{provider_id}")
+        models = [m["id"] for m in item["models"] if m.get("enabled")]
+        if not models:
+            raise ValueError("这个供应商还没选模型")
+        key = self.registry.key_for("model", provider_id)
+        if not key:
+            raise ValueError("这个供应商还没填 API Key")
+        base = (item["base_url"] or "").strip().rstrip("/")
+        if not base:
+            raise ValueError("这个供应商还没填服务地址")
+        from ..llm.providers.base import OpenAICompatibleTarget
+        self.client.remote = OpenAICompatibleTarget(
+            base, models[0], key, span_log=self.client.span_log)
+        self.registry.activate("model", provider_id)
+        # 旧的单端点配置也要跟着更新——不然「模型端点」那个老接口
+        # 报的还是上一家的地址，用户会以为没生效。
+        try:
+            self._sync_legacy_model_config(base, models[0], key)
+        except Exception:
+            pass
+        return self.registry.view()
+
+    def fetch_provider_models(self, provider_id: str) -> dict:
+        """问供应商要模型清单。"""
+        return self.registry.fetch_models(provider_id)
+
+    def test_provider(self, kind: str, provider_id: str,
+                      slot: str = "") -> dict:
+        """试一下这家能不能用。"""
+        if kind == "model":
+            return self.registry.test_model(provider_id)
+        if kind == "map":
+            return self.registry.test_map(provider_id, slot or "web")
+        raise ValueError(f"不认识的供应商类型：{kind}")
+
+    def _sync_legacy_model_config(self, base_url: str, model: str,
+                                  api_key: str) -> None:
+        """把当前生效的供应商同步到老的单端点配置。
+
+        为什么要有这一步：老接口（/v1/model-config）还在用，
+        它读的是 state/model.json + 保管库里的 "remote"。
+        不同步的话，两个接口会显示不一样的当前模型。
+        """
+        cfg_path = self._model_config_path()
+        if cfg_path is None:
+            return
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text(
+            json.dumps({"base_url": base_url, "model": model},
+                       ensure_ascii=False, indent=2),
+            encoding="utf-8")
+        root = getattr(self.storage, "root", None)
+        if root is not None:
+            from ..infra.keyring import store_key
+            store_key(Path(root), "remote", api_key, quiet=True)
 
     def set_model_endpoint(self, *, base_url: str, model: str,
                            api_key: str) -> dict:
