@@ -72,6 +72,38 @@ cd account-service; npm install; node src/server.ts
 这是一个**嵌入式库**：宿主项目通过 `tc.plugin.ThirdChair` 接入，
 它自己不提供界面与命令行。
 
+### 测试阶段：直接登就行
+
+App 的登录页已经**预填**了测试账号，装上点一下「登录并进入配对」就能进：
+
+| 项 | 值 |
+|---|---|
+| 手机号 | `13800000000` |
+| 密码 | `chair12345` |
+
+**这是明文写在前端里的**（`frontend/src/screens/LoginScreen.vue` 的
+`TEST_PHONE` / `TEST_PASSWORD`）。测试阶段就该省事——
+正式上线前把这段和「填入演示账号」按钮一起删掉。
+
+账号在**账号域**那边，不在 App 里。所以得先把账号域跑起来，
+再让手机连上它：
+
+```powershell
+# 1. 账号域（服务器侧）
+cd account-service
+$env:MYSQL_PASSWORD="你的密码"; $env:MYSQL_DATABASE="third_chair"
+$env:TC_JWT_SECRET="随便一个固定字符串"; $env:TC_ACC_PORT="8099"
+node src/server.ts
+
+# 2. 手机连上电脑的账号域
+#    手机上的 127.0.0.1 指的是手机自己，靠这个转发回电脑
+adb reverse tcp:8099 tcp:8099
+```
+
+App 里「我的 → 模型与 API」填自己的模型 Key（开源项目不替你付模型钱），
+填完**当场生效**，不用重启。
+
+
 ### 安装
 
 ```bash
