@@ -64,6 +64,63 @@ export function setAccountBaseUrl(url: string) {
   }
 }
 
+/**
+ * 测试账号服务器通不通。
+ *
+ * 用 `/v1/health`——它是**公开端点**（不要令牌），
+ * 正好用来验「地址对不对、服务器在不在、手机能不能连上」。
+ */
+export async function testAccountServer(
+  base: string,
+): Promise<{ ok: boolean; detail: string }> {
+  const addr = (base || "").trim().replace(/\/+$/, "");
+  if (!addr) {
+    return { ok: false, detail: "还没填账号服务器地址" };
+  }
+  const started = Date.now();
+  try {
+    const res = await fetch(`${addr}/v1/health`, { method: "GET" });
+    const text = await res.text();
+    let data: any = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      /* 不是 JSON——下面按状态码报。 */
+    }
+    if (!res.ok) {
+      return {
+        ok: false,
+        detail: `连上了，但回的是 HTTP ${res.status}${
+          data?.error_detail ? `（${data.error_detail}）` : ""
+        }`,
+      };
+    }
+    const ms = Date.now() - started;
+    return {
+      ok: true,
+      detail: `通了 · 契约 ${data?.contract_version ?? "?"} · ${ms}ms`,
+    };
+  } catch (err) {
+    return { ok: false, detail: `连不上：${(err as Error).message}` };
+  }
+}
+
+/**
+ * 连不上本地地址时，补一句**怎么办**。
+ *
+ * 手机上的 127.0.0.1 指的是手机自己。测试阶段账号域跑在电脑上，
+ * 手机要靠 `adb reverse tcp:8099 tcp:8099` 才连得到。
+ * 这一步 USB 一抖就掉——不写出来，用户会一直以为是自己地址填错了。
+ */
+export function connectionHint(base: string): string {
+  const addr = (base || "").trim();
+  if (!/(^https?:\/\/)?(127\.0\.0\.1|localhost)(:|\/|$)/i.test(addr)) {
+    return "";
+  }
+  return "手机上的 127.0.0.1 指的是手机自己。电脑上跑着账号域时，"
+    + "要先执行 adb reverse tcp:8099 tcp:8099";
+}
+
 export type AuthReply = {
   access_token: string;
   refresh_token: string;
@@ -158,11 +215,14 @@ async function raw(
     }
     return { status: res.status, data };
   } catch (err) {
+    const hint = connectionHint(base);
     return {
       status: 0,
       data: {
         error_code: "network",
-        error_detail: `连不上账号服务器：${(err as Error).message}`,
+        error_detail:
+          `连不上账号服务器：${(err as Error).message}` +
+          (hint ? `。${hint}` : ""),
       },
     };
   }

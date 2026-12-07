@@ -20,9 +20,11 @@ import { ref, watch } from "vue";
 import ToastHost from "@/components/ToastHost.vue";
 import {
   accountBaseUrl,
+  connectionHint,
   login,
   register,
   setAccountBaseUrl,
+  testAccountServer,
 } from "@/engine/account";
 
 const emit = defineEmits<{
@@ -68,6 +70,32 @@ const busy = ref(false);
  * 「手机号或密码不对」这种话，用户得来得及看清。
  */
 const error = ref("");
+
+/**
+ * 服务器连接测试的结果。
+ *
+ * 单独一个状态，不跟表单错误混在一起——
+ * 这两件事不是一回事：一个是填错了，一个是连不上。
+ */
+const serverCheck = ref<{ state: "idle" | "testing" | "ok" | "fail"; detail: string }>({
+  state: "idle",
+  detail: "",
+});
+
+/** 测一下账号服务器通不通。 */
+async function testServer() {
+  serverCheck.value = { state: "testing", detail: "正在试…" };
+  const r = await testAccountServer(serverUrl.value);
+  if (r.ok) {
+    serverCheck.value = { state: "ok", detail: r.detail };
+    return;
+  }
+  const hint = connectionHint(serverUrl.value);
+  serverCheck.value = {
+    state: "fail",
+    detail: hint ? `${r.detail}。${hint}` : r.detail,
+  };
+}
 
 /**
  * 账号域服务器地址。
@@ -155,6 +183,11 @@ async function submit() {
 // 留着它会让人以为「我改了还是错的」。
 watch([phone, password, password2], () => {
   if (error.value) error.value = "";
+});
+
+// 地址改了，之前的连通性结果就不作数了。
+watch(serverUrl, () => {
+  serverCheck.value = { state: "idle", detail: "" };
 });
 </script>
 
@@ -270,8 +303,13 @@ watch([phone, password, password2], () => {
         </div>
 
         <form class="flex flex-col gap-3" @submit.prevent="submit">
+          <!--
+            标签在框的**下面**。
+
+            标签是这格的说明，不是这格的标题——
+            先看到要填的地方，再看到这格填什么。
+          -->
           <div class="flex flex-col gap-1">
-            <label for="phoneInput" class="text-[12px] font-medium text-ink-charcoal">手机号</label>
             <input
               id="phoneInput"
               v-model="phone"
@@ -283,10 +321,10 @@ watch([phone, password, password2], () => {
               class="paper-input w-full px-3 py-2 font-hand text-[15px] text-ink-charcoal placeholder:text-pencil-gray/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-charcoal"
               :class="error ? 'border-red-800/60' : ''"
             />
+            <label for="phoneInput" class="text-[11px] text-pencil-gray">手机号</label>
           </div>
 
           <div class="flex flex-col gap-1">
-            <label for="pwdInput" class="text-[12px] font-medium text-ink-charcoal">登录密码</label>
             <div class="relative flex items-center">
               <input
                 id="pwdInput"
@@ -306,10 +344,12 @@ watch([phone, password, password2], () => {
                 {{ showPwd ? "隐藏" : "显示" }}
               </button>
             </div>
+            <label for="pwdInput" class="text-[11px] text-pencil-gray">
+              {{ mode === "login" ? "登录密码" : "设个密码" }}
+            </label>
           </div>
 
           <div v-if="mode === 'register'" class="flex flex-col gap-1">
-            <label for="nickInput" class="text-[12px] font-medium text-ink-charcoal">手账昵称</label>
             <input
               id="nickInput"
               v-model="nickname"
@@ -317,6 +357,9 @@ watch([phone, password, password2], () => {
               placeholder="例如：林小鹿（仅自己和 AI 可见）"
               class="paper-input w-full px-3 py-2 font-hand text-[15px] text-ink-charcoal placeholder:text-pencil-gray/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-charcoal"
             />
+            <label for="nickInput" class="text-[11px] text-pencil-gray">
+              手账昵称（只有你和 AI 看得见）
+            </label>
           </div>
 
           <!--
@@ -326,7 +369,6 @@ watch([phone, password, password2], () => {
             而且**改不回来**（还没有找回功能）。
           -->
           <div v-if="mode === 'register'" class="flex flex-col gap-1">
-            <label for="pwd2Input" class="text-[12px] font-medium text-ink-charcoal">再输一遍密码</label>
             <input
               id="pwd2Input"
               v-model="password2"
@@ -337,6 +379,7 @@ watch([phone, password, password2], () => {
               class="paper-input w-full px-3 py-2 font-hand text-[15px] text-ink-charcoal placeholder:text-pencil-gray/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-charcoal"
               :class="error ? 'border-red-800/60' : ''"
             />
+            <label for="pwd2Input" class="text-[11px] text-pencil-gray">再输一遍密码</label>
           </div>
 
           <div class="flex items-center justify-between pt-0.5 text-[11px] text-pencil-gray">
@@ -386,14 +429,36 @@ watch([phone, password, password2], () => {
 
       <!-- 3. 账号服务器地址（开源项目：用户填自己的） -->
       <section class="sticker-wobble torn-scrap-1 paper-shadow-sm flex flex-col gap-2 bg-cream-card p-3.5">
-        <button
-          type="button"
-          class="flex items-center justify-between gap-2 text-left"
-          @click="showServer = !showServer"
-        >
+        <div class="flex items-center justify-between gap-2">
           <span class="text-[12px] font-medium text-ink-charcoal">账号服务器地址</span>
-          <span class="text-[11px] text-pencil-gray">{{ showServer ? "收起 ▲" : "设置 ▼" }}</span>
-        </button>
+          <div class="flex items-center gap-1.5">
+            <!--
+              测试连接。
+
+              「连不上账号服务器」这句话本身不解决问题——
+              是地址写错了、服务器没起，还是手机连不到电脑？
+              按一下就知道。
+
+              测的是 /v1/health（公开端点，不要令牌），
+              所以它验的是「地址对不对 + 服务器在不在 + 手机能不能连上」。
+            -->
+            <button
+              type="button"
+              :disabled="serverCheck.state === 'testing'"
+              class="paper-btn-tag paper-shadow-sm shrink-0 bg-card-blue px-2.5 py-1 text-[10px] font-medium text-ink-charcoal disabled:opacity-60"
+              @click="testServer"
+            >
+              {{ serverCheck.state === "testing" ? "测着…" : "测试连接" }}
+            </button>
+            <button
+              type="button"
+              class="paper-btn-tag shrink-0 px-2 py-1 text-[10px] text-pencil-gray"
+              @click="showServer = !showServer"
+            >
+              {{ showServer ? "收起 ▲" : "设置 ▼" }}
+            </button>
+          </div>
+        </div>
         <div v-if="showServer" class="flex flex-col gap-2">
           <input
             v-model="serverUrl"
@@ -412,6 +477,23 @@ watch([phone, password, password2], () => {
         </div>
         <p v-else class="text-[11px] text-pencil-gray">
           {{ serverUrl || "还没配——登录会连不上" }}
+        </p>
+
+        <!-- 连接测试的结果：常驻，说清楚通没通、下一步怎么办 -->
+        <p
+          v-if="serverCheck.state !== 'idle'"
+          class="text-[11px] leading-snug"
+          :class="
+            serverCheck.state === 'ok'
+              ? 'text-emerald-800'
+              : serverCheck.state === 'fail'
+                ? 'text-red-900'
+                : 'text-pencil-gray'
+          "
+        >
+          {{
+            serverCheck.state === "ok" ? "✓ " : serverCheck.state === "fail" ? "✗ " : "… "
+          }}{{ serverCheck.detail }}
         </p>
       </section>
 
