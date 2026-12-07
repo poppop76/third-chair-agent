@@ -1,6 +1,7 @@
 package com.thirdchair;
 
 import android.os.Bundle;
+import android.util.Log;
 import android.view.Window;
 
 import androidx.activity.OnBackPressedCallback;
@@ -34,6 +35,42 @@ public class MainActivity extends BridgeActivity {
 
         setupEdgeToEdge();
         setupBackButton();
+        setupWebGeolocation();
+    }
+
+    /**
+     * WebView 的地理定位。
+     *
+     * ## 两件事
+     *
+     * 1. **地理定位数据目录**（Android 7+ 必需）：
+     *    不设的话，网页一调 navigator.geolocation 就抛
+     *    「Geolocation data directory is not set」。
+     *    Capacitor 没设这一步，所以网页定位在这台机器上必然失败。
+     *
+     * 2. **开定位开关**：Capacitor 已经开了，这里只是确认一下。
+     *
+     * ## 定位权限是谁管的
+     *
+     * Capacitor 的 BridgeWebChromeClient 已经在管了：
+     * 网页请求定位时，它会检查 App 有没有定位权限，
+     * 没有就替 App 申请，申请完再把授权结果回给网页。
+     */
+    private void setupWebGeolocation() {
+        android.webkit.WebSettings settings =
+                getBridge().getWebView().getSettings();
+        settings.setGeolocationEnabled(true);
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+            java.io.File dir = new java.io.File(getFilesDir(), "geolocation");
+            if (!dir.isDirectory() && !dir.mkdirs()) {
+                Log.e("TCGeo", "地理定位数据目录建不出来: " + dir);
+                return;
+            }
+            // 方法名是 setGeolocationDatabasePath（不是 ...DataDirectory）。
+            // 不设的话，Android 7+ 的网页定位会抛
+            // 「Geolocation database path is not set」。
+            settings.setGeolocationDatabasePath(dir.getAbsolutePath());
+        }
     }
 
     /**

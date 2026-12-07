@@ -1,3 +1,5 @@
+import { wgs84ToGcj02 } from "./gcj02";
+
 /**
  * 高德地图 JS API（浏览器端）。
  *
@@ -51,6 +53,14 @@ type AMapNS = {
   [k: string]: unknown;
 };
 
+/** 定位结果。坐标已经是 **GCJ02**（跟高德底图一套）。 */
+export interface Located {
+  lng: number;
+  lat: number;
+  /** 精度（米）。 */
+  accuracy: number;
+}
+
 export interface AMapInstance {
   getContainer(): HTMLElement;
   /**
@@ -64,6 +74,10 @@ export interface AMapInstance {
    */
   lngLatToContainer(lnglat: [number, number]): { x: number; y: number };
   setFitView(overlays?: unknown[]): void;
+  /** 把地图中心挪到某个点。 */
+  setCenter?(center: [number, number]): void;
+  /** 改缩放级别。 */
+  setZoom?(zoom: number): void;
   destroy(): void;
   on?(event: string, cb: (e: unknown) => void): void;
   off?(event: string, cb: (e: unknown) => void): void;
@@ -109,4 +123,67 @@ export function loadAmap(): Promise<AMapNS> {
     document.head.appendChild(s);
   });
   return loading;
+}
+
+/**
+ * 问一次「我在哪」。
+ *
+ * 返回的坐标是 **GCJ02**（跟高德底图同一套坐标系），可以直接往地图上钉。
+ *
+ * ## 两步
+ *
+ * 1. `navigator.geolocation` 给的是 **WGS84**（GPS 原始坐标）。
+ * 2. 本地转成 **GCJ02**（国测局加密坐标）——高德底图用的是这个。
+ *
+ * 不转的话会偏出去**几百米**（北京约 555m，宁波约 455m），
+ * 而且**不报错**——用户只会觉得「这 App 定位不准」。
+ */
+export async function amapLocate(timeoutMs = 12000): Promise<Located> {
+  const raw = await browserGeolocation(timeoutMs);
+  const gcj = wgs84ToGcj02(raw.lng, raw.lat);
+  return { lng: gcj.lng, lat: gcj.lat, accuracy: raw.accuracy };
+}
+
+/**
+ * 浏览器定位。
+ *
+ * 失败时抛的错带原因：
+ *   - 没权限（code 1）
+ *   - 定位超时（code 3）
+ *   - 定位服务关着（code 2）
+ */
+function browserGeolocation(timeoutMs: number): Promise<Located> {
+  return new Promise((resolve, reject) => {
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      reject(new Error("这台设备不支持网页定位"));
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        resolve({
+          lng: pos.coords.longitude,
+          lat: pos.coords.latitude,
+          accuracy: pos.coords.accuracy ?? 0,
+        });
+      },
+      (err) => {
+        const why =
+          err.code === 1
+            ? "定位权限被拒绝了"
+            : err.code === 2
+              ? "定位服务不可用（系统里把定位开关关了？）"
+              : err.code === 3
+                ? "定位超时（信号不好，或室内？）"
+                : err.message || "定位失败";
+        reject(new Error(why));
+      },
+      {
+        // 足迹地图要的是「他在哪」，不是「附近」-> 高精度。
+        enableHighAccuracy: true,
+        timeout: timeoutMs,
+        // 缓存位置会给出过时结果，定位就要最新的。
+        maximumAge: 0,
+      },
+    );
+  });
 }

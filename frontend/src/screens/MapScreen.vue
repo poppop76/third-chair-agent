@@ -23,7 +23,7 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 
 import BottomNav from "@/components/BottomNav.vue";
 import ToastHost from "@/components/ToastHost.vue";
-import { loadAmap, type AMapInstance } from "@/engine/amap";
+import { amapLocate, loadAmap, type AMapInstance, type Located } from "@/engine/amap";
 import { EngineClient } from "@/engine/client";
 import {
   checkPermissions,
@@ -73,6 +73,13 @@ const routeSummary = ref("还没有记录");
 const locPerm = ref<"unknown" | "granted" | "denied" | "prompt">("unknown");
 /** 观察层有数据没有。 */
 const hasDays = ref(false);
+
+/** 我现在在哪。坐标是 GCJ02（跟底图一套）。 */
+const myPos = ref<Located | null>(null);
+/** 正在定位。 */
+const locating = ref(false);
+/** 定位失败的原因。 */
+const locateError = ref("");
 
 // ---- 真地图 ----
 const mapEl = ref<HTMLElement | null>(null);
@@ -132,6 +139,25 @@ function pick(p: Pin) {
   selected.value = p;
 }
 
+/**
+ * 「我在这儿」贴纸的位置。
+ *
+ * 跟别的贴纸一样要用经纬度转屏幕像素——
+ * 钉在**地点**上，不是钉在屏幕上。
+ */
+function myPosStyle() {
+  void mapTick.value;
+  if (amap.value && myPos.value) {
+    try {
+      const pt = amap.value.lngLatToContainer([myPos.value.lng, myPos.value.lat]);
+      return { left: `${pt.x}px`, top: `${pt.y}px` };
+    } catch {
+      /* 地图还没就绪。 */
+    }
+  }
+  return { left: "50%", top: "50%" };
+}
+
 function toggleDateMode() {
   dateMode.value = !dateMode.value;
   say(dateMode.value ? "约会模式已开启" : "约会模式已关闭");
@@ -163,6 +189,34 @@ async function initMap() {
 }
 
 /**
+ * 真的问一次「我在哪」。
+ *
+ * 定位完把地图挪过去，钉一个「我在这儿」的贴纸。
+ */
+async function locate() {
+  if (locating.value) return;
+  locating.value = true;
+  locateError.value = "";
+  try {
+    const pos = await amapLocate();
+    myPos.value = pos;
+    // 地图挪过去。挪不动就算了（贴纸还是会在正确的位置上）。
+    try {
+      amap.value?.setCenter?.([pos.lng, pos.lat]);
+      amap.value?.setZoom?.(15);
+    } catch {
+      /* 地图还没就绪。 */
+    }
+    say(`定位到了 · 精度 ${Math.round(pos.accuracy)} 米`);
+  } catch (err) {
+    locateError.value = (err as Error).message;
+    say(`定位没成功：${locateError.value}`);
+  } finally {
+    locating.value = false;
+  }
+}
+
+/**
  * 查定位权限。
  *
  * **只查，不弹。** 一进 App 就弹系统对话框是骚扰——
@@ -175,6 +229,11 @@ async function refreshPermission() {
   if (v === "granted") locPerm.value = "granted";
   else if (v === "denied") locPerm.value = "denied";
   else locPerm.value = "prompt";
+  // **有权限就直接定位一次。**
+  // 之前是「权限开了也不定位」——地图停在写死的北京坐标上。
+  if (locPerm.value === "granted") {
+    void locate();
+  }
 }
 
 /**
@@ -187,6 +246,8 @@ async function askLocation() {
   const r = await requestPermission("location");
   if (r.granted) {
     locPerm.value = "granted";
+    // 权限拿到了就**马上定位一次**——不然用户点了授权却什么都没发生。
+    void locate();
     say("定位开了，采集器会自己在后台记");
   } else {
     locPerm.value = "denied";
@@ -300,20 +361,39 @@ onUnmounted(() => {
         用户点了按钮，系统那个弹窗才出来。
       -->
       <section
-        v-if="locPerm !== 'granted'"
-        class="sticker-wobble torn-scrap-2 paper-shadow-md flex flex-col gap-2.5 bg-card-yellow p-3.5"
+        v-if="locPerm !== 'granted' || locateError || myPos"
+        class="sticker-wobble torn-scrap-2 paper-shadow-md flex flex-col gap-2.5 p-3.5"
+        :class="locPerm !== 'granted' ? 'bg-card-yellow' : 'bg-cream-card'"
       >
         <div class="flex items-center justify-between gap-2">
-          <span class="text-[13px] font-medium text-ink-charcoal">要记足迹，先得知道你在哪</span>
+          <span class="text-[13px] font-medium text-ink-charcoal">
+            {{
+              locPerm !== "granted"
+                ? "要记足迹，先得知道你在哪"
+                : locateError
+                  ? "没定位上"
+                  : "找到你了"
+            }}
+          </span>
           <span class="paper-shadow-sm bg-cream-card px-2 py-0.5 text-[10px] text-ink-charcoal">
-            {{ locPerm === "denied" ? "已拒绝" : "未开启" }}
+            {{
+              locPerm === "granted"
+                ? myPos
+                  ? `精度 ${Math.round(myPos.accuracy)} 米`
+                  : "已开启"
+                : locPerm === "denied"
+                  ? "已拒绝"
+                  : "未开启"
+            }}
           </span>
         </div>
         <p class="font-hand text-[12px] leading-snug text-ink-charcoal">
           {{
             locPerm === "denied"
               ? "定位被拒绝了，足迹就记不了。到系统设置里可以再打开。"
-              : "开了定位，App 才认得出「你们在同一个地方待了多久」。原始坐标只留在这台设备上。"
+              : locateError
+                ? `定位没成功：${locateError}`
+                : "开了定位，App 才认得出「你们在同一个地方待了多久」。原始坐标只留在这台设备上。"
           }}
         </p>
         <button
@@ -325,12 +405,21 @@ onUnmounted(() => {
           打开定位权限
         </button>
         <button
-          v-else
+          v-else-if="locPerm === 'denied'"
           type="button"
           class="torn-strip paper-shadow-sm self-start bg-cream-card px-4 py-1.5 text-[12px] font-medium text-ink-charcoal"
           @click="say('到系统设置 → 应用 → 权限 → 定位里打开')"
         >
           去系统设置里开
+        </button>
+        <button
+          v-else
+          type="button"
+          :disabled="locating"
+          class="torn-strip paper-shadow-sm self-start bg-card-coral px-4 py-1.5 text-[12px] font-medium text-neutral-950 disabled:opacity-60"
+          @click="locate"
+        >
+          {{ locating ? "在找…" : "重新定位" }}
         </button>
       </section>
 
@@ -424,6 +513,25 @@ onUnmounted(() => {
           />
         </button>
 
+      <!--
+        「我在这儿」。
+
+        贴纸钉在**地点**上（经纬度转屏幕像素），
+        不是钉在屏幕上——地图一动它就跟着动。
+      -->
+      <div
+        v-if="myPos"
+        class="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2"
+        :style="myPosStyle()"
+      >
+        <span
+          class="map-pin paper-shadow-sm flex h-4 w-4 items-center justify-center rounded-full border-2 border-cream-card bg-card-blue"
+          aria-hidden="true"
+        >
+          <span class="h-1.5 w-1.5 rounded-full bg-cream-card" />
+        </span>
+      </div>
+
       <!-- 实体图钉控制钮 -->
         <div class="absolute bottom-5 right-1.5 z-20 flex flex-col gap-1.5">
           <button
@@ -445,8 +553,9 @@ onUnmounted(() => {
           <button
             type="button"
             aria-label="回到定位"
-            class="pushpin-btn flex h-7 w-7 items-center justify-center rounded-full bg-card-coral text-[11px] font-semibold text-neutral-950"
-            @click="say('已回到当前位置')"
+            :disabled="locating"
+            class="pushpin-btn flex h-7 w-7 items-center justify-center rounded-full bg-card-coral text-[11px] font-semibold text-neutral-950 disabled:opacity-60"
+            @click="locate"
           >
             ◎
           </button>
