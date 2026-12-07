@@ -130,7 +130,7 @@ async function submit() {
 </script>
 
 <template>
-  <div class="kraft-workbench relative flex min-h-[100dvh] w-full flex-col overflow-hidden">
+  <div class="kraft-workbench relative flex h-[100dvh] w-full flex-col overflow-hidden inset-top inset-bottom">
     <div class="pointer-events-none absolute inset-0 z-0 overflow-hidden" aria-hidden="true">
       <div class="absolute -left-4 top-20 h-5 w-24 -rotate-12 bg-cream-card/20" />
       <div class="absolute -right-5 bottom-28 h-5 w-28 rotate-12 bg-cream-card/20" />
@@ -158,7 +158,7 @@ async function submit() {
     </header>
 
     <main
-      class="relative z-10 flex flex-1 flex-col justify-between gap-5 overflow-y-auto px-4 pb-8 pt-6 no-scrollbar"
+      class="relative z-10 flex min-h-0 flex-1 flex-col justify-between gap-5 overflow-y-auto px-4 pb-8 pt-6 no-scrollbar"
     >
       <!-- 1. 顶部情绪便签欢迎条 -->
       <section

@@ -153,7 +153,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="kraft-workbench relative flex min-h-[100dvh] w-full flex-col overflow-hidden">
+  <div class="kraft-workbench relative flex h-[100dvh] w-full flex-col overflow-hidden inset-top inset-bottom">
     <div class="pointer-events-none absolute inset-0 z-0 overflow-hidden" aria-hidden="true">
       <div class="absolute -left-4 top-20 h-5 w-24 -rotate-12 bg-cream-card/20" />
       <div class="absolute -right-5 bottom-32 h-5 w-28 rotate-12 bg-cream-card/20" />
@@ -183,7 +183,7 @@ onUnmounted(() => {
       </span>
     </header>
 
-    <main class="relative z-10 flex flex-1 flex-col gap-3.5 overflow-y-auto px-4 py-2 no-scrollbar">
+    <main class="relative z-10 flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-4 py-2 no-scrollbar">
       <!-- 1. 双方头像 + 跳动爱心 -->
       <section
         class="sticker-wobble torn-scrap-1 paper-shadow-md relative flex flex-col items-center gap-2 bg-card-pink p-4"

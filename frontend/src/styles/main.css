@@ -34,13 +34,90 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* ------------------------------------------------------------------
+   手机 App 的基本规矩
+
+   Web 页面可以「网页」，App 不行。这几条是把网页的习惯掰过来：
+   ------------------------------------------------------------------ */
+
 /* 桌面浏览器里模拟手机；真机（Capacitor）上就是全屏 */
 #app {
-  min-height: 100dvh;
+  height: 100dvh;
+  overflow: hidden;
 }
 @media (min-width: 460px) {
   #app {
     background: #d9c9a8;
+  }
+}
+
+@layer base {
+  /*
+    1. 页面本身不滚。
+       滚动的是各个屏里的内容区。网页那种「整页被拖一下」的橡皮筋
+       在原生壳里是浏览器行为，不是 App 行为。
+  */
+  html,
+  body {
+    height: 100%;
+    overscroll-behavior: none;
+    overflow: hidden;
+  }
+
+  /*
+    2. 点一下不要有那圈蓝/灰的高亮。
+       Android WebView 默认给可点元素加 highlight，App 里不要。
+  */
+  * {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /*
+    3. 干掉 300ms 点击延迟。
+       touch-action: manipulation 让浏览器知道「这不是双击缩放」。
+  */
+  button,
+  a,
+  label,
+  input,
+  textarea,
+  select {
+    touch-action: manipulation;
+  }
+
+  /*
+    4. 界面上的字不让选，长按也不弹「复制/粘贴」菜单。
+       但输入框里的字要能选能改——那是用户自己的输入。
+  */
+  body {
+    -webkit-touch-callout: none;
+    user-select: none;
+  }
+  input,
+  textarea,
+  [contenteditable="true"],
+  .selectable {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  /*
+    5. 主操作的按钮至少 44dp。
+       Android 的可点目标建议不小于 48dp；这里取 44 是下限。
+
+       **只管主操作**（撕纸条按钮和底部导航），不管小标签纸。
+       一刀切地给所有 button 加 min-height 会把设计改坏：
+         - 票据袋那两个「抽卡标签」会撑到 44px，然后互相叠住
+           （粉色那个直接被压没了）
+         - 地图上的 +/− 会从圆钮变成椭圆
+         - 一堆纸片小标签会变成大砖头
+
+       小标签纸是**手账的一部分**，本来就该是那个大小。
+       真要加大点不着的控件，单独给它加 min-h-0 再按需处理。
+  */
+  button.torn-strip,
+  nav button {
+    min-height: 44px;
   }
 }
 
@@ -333,6 +410,31 @@
   - text-scale-lg 护眼大字：正文放大一档
 */
 @layer utilities {
+  /*
+    安全区。
+
+    原生把状态栏 / 导航条 / 挖孔的高度报过来（engine/insets.ts），
+    存在 --tc-safe-top / --tc-bottom-inset 里。
+
+    放在**根元素**上而不是顶栏上：padding 是在元素的盒子里面，
+    背景会画到 padding 底下——所以牛皮纸能一直铺到状态栏后面，
+    而内容自动让开。这才是「一整张纸」该有的样子。
+
+    （如果让开写在顶栏里，状态栏那块就只剩窗口底色，纸被切成两截。）
+  */
+  .inset-top {
+    padding-top: var(--tc-safe-top, 0px);
+  }
+  .inset-bottom {
+    padding-bottom: var(--tc-bottom-inset, 0px);
+  }
+  .inset-left {
+    padding-left: var(--tc-safe-left, 0px);
+  }
+  .inset-right {
+    padding-right: var(--tc-safe-right, 0px);
+  }
+
   .font-hand-all {
     font-family: "Caveat", "Ma Shan Zheng", cursive;
   }

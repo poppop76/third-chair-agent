@@ -331,7 +331,7 @@ onUnmounted(() => {
 
 <template>
   <div
-    class="kraft-workbench relative flex min-h-[100dvh] w-full flex-col overflow-hidden"
+    class="kraft-workbench relative flex h-[100dvh] w-full flex-col overflow-hidden inset-top inset-bottom"
   >
     <!-- 背景里那几片半透明的纸屑 -->
     <div class="pointer-events-none absolute inset-0 z-0 overflow-hidden" aria-hidden="true">
@@ -394,7 +394,7 @@ onUnmounted(() => {
     <!-- 消息流 -->
     <main
       ref="stream"
-      class="relative z-10 flex flex-1 flex-col gap-3.5 overflow-y-auto px-4 pb-3 pt-2 no-scrollbar"
+      class="relative z-10 flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-4 pb-3 pt-2 no-scrollbar"
       @scroll.passive="onScroll"
     >
       <template v-for="m in messages" :key="m.id">

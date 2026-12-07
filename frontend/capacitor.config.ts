@@ -18,6 +18,16 @@ const config: CapacitorConfig = {
     // 声明要用到的权限别名，和 TCPermissionsPlugin 里的 @Permission 对应。
     // Capacitor 的 checkPermissions 靠这个清单。
     permissions: ["camera", "notifications", "location"],
+    /**
+     * **关掉** Capacitor 的自动边距。
+     *
+     * 它做的事是给 WebView 加 margin——内容是让开了，
+     * 但背景不铺满，状态栏那块会露出窗口底色。
+     * 这个 App 的视觉是**一整张牛皮纸**，不能被切成两截。
+     *
+     * 我们反过来：内容铺满，JS 按内边距让开（见 TCInsetsPlugin）。
+     */
+    adjustMarginsForEdgeToEdge: "disable",
   },
   plugins: {
     SplashScreen: {
