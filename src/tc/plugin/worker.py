@@ -62,6 +62,54 @@ CONTRACT_VERSION = "v1"
 # 会跑一次独立的转达审稿（CarryAPI.request）——那是实打实的模型调用。
 _MODEL_METHODS = frozenset({"chat", "chat_stream", "translate", "confirm"})
 
+# 方法表：方法名 -> 处理函数名。
+#
+# **单一真相源**：stdio 通道（worker.serve）和 HTTP 通道（http_api）
+# 都从这里取。**不在两个地方各写一遍方法表**——
+# 那种表漂起来是必然的：加了个方法只改了一边，另一边报「未知方法」。
+_METHOD_TABLE: dict[str, str] = {
+    "chat": "_do_chat",
+    # chat_stream 在 call() 里特判（要 out_q），但也得在表里，
+    # 否则查表那一步就报「未知方法」。
+    "chat_stream": "_do_chat_stream",
+    "confirm": "_do_confirm",
+    "memory.diary": "_do_diary",
+    "memory.list": "_do_list",
+    "translate": "_do_translate",
+    "pending": "_do_pending",
+    "cards": "_do_cards",
+    "cards.get": "_do_cards",
+    "trace": "_do_trace",
+    "memory.search": "_do_search",
+    "memory.impressions": "_do_impressions",
+    "memory.episodes": "_do_episodes",
+    "persona.get": "_do_persona",
+    "persona.set": "_do_set_persona",
+    "persona.set_prompt": "_do_set_persona_prompt",
+    "usage": "_do_usage",
+    "progress": "_do_progress",
+    "observation": "_do_observation",
+    "observation.points": "_do_observation_points",
+    "observation.routes": "_do_observation_routes",
+    "map_provider.get": "_do_map_provider_get",
+    "map_provider.set": "_do_map_provider_set",
+    "device_share.get": "_do_device_share",
+    "device_share.set": "_do_set_device_share",
+    "relation.get": "_do_relation",
+    "relation.invite": "_do_relation_invite",
+    "relation.join": "_do_relation_join",
+    "relation.confirm": "_do_relation_confirm",
+    "relation.unbind": "_do_relation_unbind",
+    "date_mode.get": "_do_date_mode",
+    "date_mode.start": "_do_date_mode_start",
+    "date_mode.end": "_do_date_mode_end",
+    "date_mode.restored": "_do_date_mode_restored",
+    "date_mode.restore_pending": "_do_date_mode_restore_pending",
+    "backup.export": "_do_backup_export",
+    "backup.import": "_do_backup_import",
+    "health": "_health",
+}
+
 # 契约里的 MemoryItem 字段。引擎的 MemoryItem 还带 metadata，
 # 那是内部实现，不往宿主那边送。
 _MEMORY_FIELDS = (
@@ -757,34 +805,49 @@ class Worker:
             await out_q.put(None)
             await writer_task
 
-    async def _handle(self, req: dict, out_q: asyncio.Queue, loop) -> None:
-        req_id = str(req.get("id", "") or "")
-        method = str(req.get("method", "") or "")
-        params = req.get("params") or {}
-        if not isinstance(params, dict):
-            params = {}
+    async def call(self, method: str, params: dict, *,
+                   req_id: str = "", token: str | None = None,
+                   out_q: asyncio.Queue | None = None,
+                   loop: asyncio.AbstractEventLoop | None = None,
+                   ) -> tuple[str, Any]:
+        """调一个引擎方法。
 
-        # 令牌校验：宿主每次请求都带。
-        # 本机端口任何进程都能连，而这个进程握着全部记忆。
-        if self.token:
-            got = str(req.get("token", "") or "")
-            if got != self.token:
-                await out_q.put({"id": req_id, "type": "error",
-                                 "code": "privacy", "detail": "请求令牌不对"})
-                return
+        返回 ("result", 值) 或 ("error", {"code":..., "detail":...})。
+
+        ## 为什么单独抽出来
+
+        stdio 通道和 HTTP 通道走的是**同一份分发**。
+        以前这个分发只写在 _handle 里，HTTP 那头只能再写一份——
+        两份表必然漂。
+
+        ## 令牌
+
+        两个通道用同一个令牌，校验只有这一份。
+        本机端口任何进程都能连，而这个进程握着全部记忆。
+        """
+        params = params if isinstance(params, dict) else {}
+
+        if self.token and (token or "") != self.token:
+            return ("error", {"code": "privacy", "detail": "请求令牌不对"})
 
         if method == "cancel":
             target = str(params.get("target", "") or "")
             if target:
                 self._cancel(target)
-            await out_q.put({"id": req_id, "type": "result",
-                             "result": {"ok": True}})
-            return
+            return ("result", {"ok": True})
 
         if method == "ping":
-            await out_q.put({"id": req_id, "type": "result",
-                             "result": {"ok": True}})
-            return
+            return ("result", {"ok": True})
+
+        if method == "chat_stream" and out_q is None:
+            # 流式要一路往 out_q 推事件，只有 stdio 通道有那个队列。
+            return ("error", {"code": "protocol",
+                              "detail": "流式只在 stdio 通道可用"})
+
+        handler = _METHOD_TABLE.get(method)
+        if handler is None:
+            return ("error", {"code": "protocol",
+                              "detail": f"未知方法: {method}"})
 
         # 模型类方法走模型闸门，本地类方法走本地闸门。
         sem = self._model_sem if method in _MODEL_METHODS else self._local_sem
@@ -794,110 +857,39 @@ class Worker:
                     result = await asyncio.to_thread(
                         self._do_chat, params, None, None)
                 elif method == "chat_stream":
-                    result = await self._do_chat_stream(req_id, params, out_q, loop)
-                elif method == "confirm":
-                    result = await asyncio.to_thread(self._do_confirm, params)
-                elif method == "memory.diary":
-                    result = await asyncio.to_thread(self._do_diary, params)
-                elif method == "memory.list":
-                    result = await asyncio.to_thread(self._do_list, params)
-                elif method == "translate":
-                    result = await asyncio.to_thread(self._do_translate, params)
-                elif method == "pending":
-                    result = await asyncio.to_thread(self._do_pending, params)
-                elif method == "cards":
-                    result = await asyncio.to_thread(self._do_cards, params)
-                elif method == "trace":
-                    result = await asyncio.to_thread(self._do_trace, params)
-                elif method == "memory.search":
-                    result = await asyncio.to_thread(self._do_search, params)
-                elif method == "memory.impressions":
-                    result = await asyncio.to_thread(self._do_impressions, params)
-                elif method == "memory.episodes":
-                    result = await asyncio.to_thread(self._do_episodes, params)
-                elif method == "persona.get":
-                    result = await asyncio.to_thread(self._do_persona, params)
-                elif method == "persona.set":
-                    result = await asyncio.to_thread(self._do_set_persona, params)
-                elif method == "usage":
-                    result = await asyncio.to_thread(self._do_usage, params)
-                elif method == "progress":
-                    result = await asyncio.to_thread(self._do_progress, params)
-                elif method == "observation":
-                    result = await asyncio.to_thread(self._do_observation, params)
-                elif method == "cards.get":
-                    result = await asyncio.to_thread(self._do_cards, params)
-                elif method == "observation.points":
-                    result = await asyncio.to_thread(
-                        self._do_observation_points, params)
-                elif method == "observation.routes":
-                    result = await asyncio.to_thread(
-                        self._do_observation_routes, params)
-                elif method == "map_provider.get":
-                    result = await asyncio.to_thread(
-                        self._do_map_provider_get, params)
-                elif method == "map_provider.set":
-                    result = await asyncio.to_thread(
-                        self._do_map_provider_set, params)
-                elif method == "device_share.get":
-                    result = await asyncio.to_thread(self._do_device_share, params)
-                elif method == "device_share.set":
-                    result = await asyncio.to_thread(
-                        self._do_set_device_share, params)
-                elif method == "relation.get":
-                    result = await asyncio.to_thread(self._do_relation, params)
-                elif method == "relation.invite":
-                    result = await asyncio.to_thread(
-                        self._do_relation_invite, params)
-                elif method == "relation.join":
-                    result = await asyncio.to_thread(
-                        self._do_relation_join, params)
-                elif method == "relation.confirm":
-                    result = await asyncio.to_thread(
-                        self._do_relation_confirm, params)
-                elif method == "relation.unbind":
-                    result = await asyncio.to_thread(
-                        self._do_relation_unbind, params)
-                elif method == "date_mode.get":
-                    result = await asyncio.to_thread(self._do_date_mode, params)
-                elif method == "date_mode.start":
-                    result = await asyncio.to_thread(
-                        self._do_date_mode_start, params)
-                elif method == "date_mode.end":
-                    result = await asyncio.to_thread(
-                        self._do_date_mode_end, params)
-                elif method == "date_mode.restored":
-                    result = await asyncio.to_thread(
-                        self._do_date_mode_restored, params)
-                elif method == "date_mode.restore_pending":
-                    result = await asyncio.to_thread(
-                        self._do_date_mode_restore_pending, params)
-                elif method == "persona.set_prompt":
-                    result = await asyncio.to_thread(
-                        self._do_set_persona_prompt, params)
-                elif method == "backup.export":
-                    result = await asyncio.to_thread(
-                        self._do_backup_export, params)
-                elif method == "backup.import":
-                    result = await asyncio.to_thread(
-                        self._do_backup_import, params)
-                elif method == "health":
-                    result = await asyncio.to_thread(self._health, params)
+                    result = await self._do_chat_stream(
+                        req_id, params, out_q, loop)
                 else:
-                    await out_q.put({"id": req_id, "type": "error",
-                                     "code": "protocol",
-                                     "detail": f"未知方法: {method}"})
-                    return
+                    result = await asyncio.to_thread(
+                        getattr(self, handler), params)
+            return ("result", result)
         except Exception as exc:
             code, detail = _classify(exc)
             traceback.print_exc(file=sys.stderr)
-            await out_q.put({"id": req_id, "type": "error",
-                             "code": code, "detail": detail})
-            return
+            return ("error", {"code": code, "detail": detail})
+
+    async def _handle(self, req: dict, out_q: asyncio.Queue, loop) -> None:
+        req_id = str(req.get("id", "") or "")
+        method = str(req.get("method", "") or "")
+        params = req.get("params") or {}
+        if not isinstance(params, dict):
+            params = {}
+
+        try:
+            kind, payload = await self.call(
+                method, params,
+                req_id=req_id,
+                token=str(req.get("token", "") or ""),
+                out_q=out_q,
+                loop=loop,
+            )
         finally:
             self._finish(req_id)
 
-        await out_q.put({"id": req_id, "type": "result", "result": result})
+        if kind == "result":
+            await out_q.put({"id": req_id, "type": "result", "result": payload})
+        else:
+            await out_q.put({"id": req_id, "type": "error", **payload})
 
     async def _do_chat_stream(self, req_id: str, params: dict,
                               out_q: asyncio.Queue, loop) -> dict:
