@@ -202,3 +202,22 @@ export interface EpisodeTurn {
   mode: string;
   text: string;
 }
+
+/**
+ * 模型端点的状态。
+ *
+ * **永远没有 Key 字段**——引擎那边就不回显。
+ * 只说「有没有」，不说「是什么」：这个对象是要给界面显示的，
+ * 回显 Key 等于把它摊开给任何能看日志的人。
+ */
+export interface ModelConfigView {
+  /** 端点和 Key 都在 = 配好了。两个都要。 */
+  configured: boolean;
+  base_url: string;
+  model: string;
+  /** 保管库里有 Key。 */
+  has_key: boolean;
+  /** 当前实际在用的。 */
+  active_base_url: string;
+  active_model: string;
+}

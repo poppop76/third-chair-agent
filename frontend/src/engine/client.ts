@@ -5,6 +5,7 @@ import type {
   Episode,
   InviteReply,
   MapProviderReply,
+  ModelConfigView,
   ObservationView,
   TraceReply,
 } from "./types";
@@ -90,6 +91,27 @@ export class EngineClient {
   episodes(user?: string) {
     const q = user ? `?user=${encodeURIComponent(user)}` : "";
     return this.call<{ items: Episode[] }>(`/v1/memory/episodes${q}`);
+  }
+
+  /** 模型端点的状态。**永远不返回 Key。** */
+  modelConfig() {
+    return this.call<ModelConfigView>("/v1/model-config");
+  }
+
+  /**
+   * 设模型端点（用户填自己的 Key）。
+   *
+   * 填完**当场生效**，不用重启 App。
+   */
+  setModelConfig(baseUrl: string, model: string, apiKey: string) {
+    return this.call<ModelConfigView>("/v1/model-config", {
+      method: "PUT",
+      body: JSON.stringify({
+        base_url: baseUrl,
+        model,
+        api_key: apiKey,
+      }),
+    });
   }
 
   observation(user?: string) {

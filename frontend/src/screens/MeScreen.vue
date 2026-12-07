@@ -30,6 +30,7 @@ import { EngineClient } from "@/engine/client";
 import { currentBinding, type Binding } from "@/engine/binding";
 import { checkPermissions, engineConfig } from "@/engine/native";
 import { loadPrefs, savePrefs, type FontMode, type Prefs, type SizeMode } from "@/engine/prefs";
+import type { ModelConfigView } from "@/engine/types";
 
 const emit = defineEmits<{
   (e: "change", tab: "chat" | "map" | "memory" | "me"): void;
@@ -67,9 +68,21 @@ const myShort = ref("小鹿");
 const partnerShort = ref("阿屿");
 const connectedDays = ref(128);
 
-const MODELS = ["DeepSeek-V3", "GPT-4o-mini", "Claude-3.5", "端侧离线"];
-const model = ref(MODELS[0]!);
+/**
+ * 模型端点。
+ *
+ * **不是下拉**——各家服务商的地址和模型名都不一样，
+ * 写死几个选项等于替用户做决定（而且「端侧离线」那一档
+ * v4.9 已经砍了：手机上跑不动 7B，搬上服务器就不再是「本地」了）。
+ *
+ * 所以就是两个输入框 + 一个 Key。
+ */
+const modelBaseUrl = ref("https://api.deepseek.com/v1");
+const modelName = ref("deepseek-chat");
 const apiKey = ref("");
+/** 引擎那边的状态（**永远没有 Key**）。 */
+const modelState = ref<ModelConfigView | null>(null);
+const savingModel = ref(false);
 
 /** 提示词：自定义性格 + 用户性格。 */
 const personaTone = ref("");
@@ -115,7 +128,14 @@ async function load() {
   locPerm.value = perms["location"] ?? "";
   if (!c) return;
   try {
-    const [persona, mp] = await Promise.all([c.persona(), c.mapProvider()]);
+    const [persona, mp, mc] = await Promise.all([
+      c.persona(),
+      c.mapProvider(),
+      c.modelConfig(),
+    ]);
+    modelState.value = mc;
+    if (mc.base_url) modelBaseUrl.value = mc.base_url;
+    if (mc.model) modelName.value = mc.model;
     const p = persona as { tone?: string; user?: string };
     personaTone.value = p.tone ?? "";
     personaUser.value = p.user ?? "";
@@ -165,6 +185,39 @@ async function savePersona() {
   }
 }
 
+/**
+ * 存模型端点。
+ *
+ * Key 走设备域 -> 保管库（Windows DPAPI / Android App 私有目录），
+ * **不落配置文件、不回显**。存完**当场生效**，不用重启。
+ */
+async function saveModel() {
+  const c = await ensureClient();
+  if (!c) {
+    say("设备域还没起来");
+    return;
+  }
+  if (!apiKey.value.trim()) {
+    say("先填 API Key");
+    return;
+  }
+  savingModel.value = true;
+  try {
+    const st = await c.setModelConfig(
+      modelBaseUrl.value.trim(),
+      modelName.value.trim(),
+      apiKey.value.trim(),
+    );
+    modelState.value = st;
+    apiKey.value = "";   // 存完就把输入框清掉——不留一份在内存里
+    say("存好了，现在就能对话了");
+  } catch (err) {
+    say(`没存成功：${(err as Error).message}`);
+  } finally {
+    savingModel.value = false;
+  }
+}
+
 async function saveMapProvider() {
   const c = await ensureClient();
   if (!c) {
@@ -199,7 +252,10 @@ const ENTRIES: { key: SubPage; title: string; hint: string; tone: string }[] = [
 const ENTRY_SUMMARY: Record<SubPage, () => string> = {
   profile: () => profileName.value || "还没填",
   persona: () => (personaTone.value.trim() ? "已设定" : "默认"),
-  model: () => model.value,
+  model: () =>
+    modelState.value?.configured
+      ? modelState.value.active_model || modelName.value
+      : "还没配",
   appearance: () =>
     prefs.value.size === "16" ? "护眼大字" : "标准",
   permissions: () => {
@@ -531,46 +587,59 @@ onUnmounted(() => {
           <div class="flex items-center justify-between gap-2">
             <h2 class="text-[14px] font-medium text-ink-charcoal">模型 API 接入</h2>
             <span
-              class="paper-shadow-sm bg-card-yellow px-2 py-0.5 text-[10px] font-medium text-ink-charcoal"
-              >{{ model }}</span
+              class="paper-shadow-sm px-2 py-0.5 text-[10px] font-medium text-ink-charcoal"
+              :class="modelState?.configured ? 'bg-card-coral' : 'bg-card-yellow'"
             >
+              {{ modelState?.configured ? "已配好" : "还没配" }}
+            </span>
           </div>
 
-          <div class="flex flex-wrap gap-1.5">
-            <button
-              v-for="m in MODELS"
-              :key="m"
-              type="button"
-              class="paper-btn-tag paper-shadow-sm px-2.5 py-1 text-[11px]"
-              :class="
-                model === m
-                  ? 'bg-card-coral font-medium text-neutral-950'
-                  : 'bg-card-blue/70 text-ink-charcoal'
-              "
-              @click="model = m"
-            >
-              {{ m }}
-            </button>
-          </div>
-
-          <div class="flex items-center gap-2">
+          <div class="flex flex-col gap-1">
+            <label for="modelBase" class="text-[12px] text-ink-charcoal">模型服务地址</label>
             <input
-              v-model="apiKey"
-              type="password"
-              aria-label="API Key"
-              placeholder="填你自己的模型 API Key"
-              class="paper-input flex-1 px-2.5 py-1.5 font-hand text-[14px] text-ink-charcoal focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-charcoal"
+              id="modelBase"
+              v-model="modelBaseUrl"
+              type="url"
+              inputmode="url"
+              placeholder="https://api.deepseek.com/v1"
+              class="paper-input w-full px-3 py-2 font-hand text-[13px] text-ink-charcoal placeholder:text-pencil-gray/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-charcoal"
             />
-            <button
-              type="button"
-              class="torn-strip paper-shadow-sm shrink-0 bg-card-coral px-3 py-1.5 text-[11px] font-medium text-neutral-950"
-              @click="say('Key 存在本机，不上云')"
-            >
-              存入
-            </button>
+          </div>
+
+          <div class="flex flex-col gap-1">
+            <label for="modelName" class="text-[12px] text-ink-charcoal">模型名</label>
+            <input
+              id="modelName"
+              v-model="modelName"
+              type="text"
+              placeholder="deepseek-chat"
+              class="paper-input w-full px-3 py-2 font-hand text-[13px] text-ink-charcoal placeholder:text-pencil-gray/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-charcoal"
+            />
+          </div>
+
+          <div class="flex flex-col gap-1">
+            <label for="modelKey" class="text-[12px] text-ink-charcoal">API Key</label>
+            <div class="flex items-center gap-2">
+              <input
+                id="modelKey"
+                v-model="apiKey"
+                type="password"
+                placeholder="填你自己的模型 API Key"
+                class="paper-input flex-1 px-3 py-2 font-hand text-[13px] text-ink-charcoal placeholder:text-pencil-gray/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-charcoal"
+              />
+              <button
+                type="button"
+                :disabled="savingModel"
+                class="torn-strip paper-shadow-sm shrink-0 bg-card-coral px-3.5 py-2 text-[11px] font-medium text-neutral-950 disabled:opacity-60"
+                @click="saveModel"
+              >
+                {{ savingModel ? "存着…" : "存入" }}
+              </button>
+            </div>
           </div>
           <p class="text-[10px] leading-snug text-pencil-gray">
-            开源项目不替你付模型钱。Key 只存在这台设备上，不上传任何服务器。
+            开源项目不替你付模型钱。Key 只存在这台设备上，不上传任何服务器——
+            存进本机的保管库，填完当场生效，不用重启。
           </p>
         </section>
       </template>
