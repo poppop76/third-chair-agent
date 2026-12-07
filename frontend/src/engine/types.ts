@@ -176,3 +176,29 @@ export type InviteReply = {
   /** 过期时间（Unix 秒）。 */
   expires_at?: number;
 };
+
+/**
+ * 一个话题段（L3）。
+ *
+ * 引擎把连续的一轮轮对话按话题切成段存起来。
+ * `turns` 就是原始的「谁在什么时候说了什么」——
+ * 前端把它摊平成消息列表，就是那段对话的历史。
+ */
+export interface Episode {
+  id: string;
+  /** private = 本机私密层。shared = 双方都知道的。 */
+  scope: string;
+  topic: string;
+  session_id: string;
+  started_at: string;
+  ended_at: string;
+  closed_reason: string;
+  turns: EpisodeTurn[];
+}
+
+export interface EpisodeTurn {
+  ts: string;
+  role: "user" | "assistant";
+  mode: string;
+  text: string;
+}

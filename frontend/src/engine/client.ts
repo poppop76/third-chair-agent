@@ -2,6 +2,7 @@ import type {
   Card,
   ChatReply,
   ConfirmReply,
+  Episode,
   InviteReply,
   MapProviderReply,
   ObservationView,
@@ -78,6 +79,17 @@ export class EngineClient {
 
   diary(limit = 50) {
     return this.call<{ items: unknown[] }>(`/v1/memory/diary?limit=${limit}`);
+  }
+
+  /**
+   * 话题段（L3）——也就是这段对话的历史。
+   *
+   * 引擎把每一轮写进 `memories/episodes/private/`，那边是**本机私密层**。
+   * 前端把 `turns` 摊平成消息列表就能当对话历史用。
+   */
+  episodes(user?: string) {
+    const q = user ? `?user=${encodeURIComponent(user)}` : "";
+    return this.call<{ items: Episode[] }>(`/v1/memory/episodes${q}`);
   }
 
   observation(user?: string) {

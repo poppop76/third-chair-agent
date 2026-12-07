@@ -15,7 +15,7 @@
  * 2. 卡片里的文案**可以改**，改完点「温柔递出」才执行。
  * 3. 每条 AI 回复下面加了三个操作：复制 / 重新生成 / 查看完整调用链。
  */
-import { nextTick, onMounted, onUnmounted, ref } from "vue";
+import { nextTick, onMounted, onUnmounted, ref, shallowRef } from "vue";
 
 import BottomNav, { type TabKey } from "@/components/BottomNav.vue";
 import RelayCard from "@/components/RelayCard.vue";
@@ -24,13 +24,6 @@ import ToastHost from "@/components/ToastHost.vue";
 import TracePanel from "@/components/TracePanel.vue";
 import { EngineClient } from "@/engine/client";
 import { engineConfig, notifyCards } from "@/engine/native";
-import {
-  MOCK_CARDS,
-  MOCK_CITED,
-  MOCK_MESSAGES,
-  MOCK_QUICK_REPLIES,
-  MOCK_TRACE,
-} from "@/engine/mock";
 import type { Card, CitedRef, TraceReply } from "@/engine/types";
 
 const emit = defineEmits<{
@@ -50,11 +43,17 @@ type Msg = {
   traceId?: string;
 };
 
-/** 引擎没起来时的兜底回复（原型里也是这么演示的）。 */
-const FALLBACK_REPLIES = [
-  "这张纸条我替你用胶带稳稳贴好了。先深呼吸一下，原话不会给对方看到；需要的话，我可以帮你润色成更软一点的话。",
-  "收到你的小情绪啦！我已经把它夹进今天的私密手账页里，等你想好怎么开口时，我们再一起挑几句温柔的话递过去。",
-];
+/**
+ * 引擎没起来时说的话。
+ *
+ * **不能拿一段编好的温柔话术去糊弄用户**——
+ * 那会让人以为 AI 真的这么回过。引擎没起来就是没起来，说清楚。
+ */
+const ENGINE_DOWN_TEXT =
+  "（设备域还没醒，这句话先记在纸上。等它起来我再回你。）";
+
+/** 常见的开场。界面上的小按钮，不是假数据。 */
+const QUICK_REPLIES = ["好委屈", "好累呀"];
 
 /**
  * 设备域客户端。
@@ -62,21 +61,38 @@ const FALLBACK_REPLIES = [
  * 引擎是 Chaquopy 拉起来的，起来要时间，地址也只能问原生要——
  * 所以这里先空着，等拿到地址再 new 一个。
  */
-const client = ref<EngineClient | null>(null);
+const client = shallowRef<EngineClient | null>(null);
 const engine = ref<{ baseUrl: string; token: string } | null>(null);
 
-const messages = ref<Msg[]>(
-  MOCK_MESSAGES.map((m) => ({
-    id: m.id,
-    side: m.side,
-    text: m.text,
-    at: m.at,
-    tone: m.tone === "blue" ? "cream" : m.tone,
-    cite: m.cite ? MOCK_CITED.slice(0, m.cite) : undefined,
-    traceId: m.traceId,
-  })),
-);
-const cards = ref<Card[]>([...MOCK_CARDS]);
+/**
+ * 拿到设备域客户端。
+ *
+ * 引擎是 Chaquopy 拉起来的，起来要时间，地址也只能问原生要——
+ * 所以这里先空着，等拿到地址再 new 一个。
+ */
+async function ensureClient(): Promise<EngineClient | null> {
+  if (client.value) return client.value;
+  const cfg = await engineConfig();
+  if (!cfg) return null;
+  engine.value = cfg;
+  client.value = new EngineClient(cfg.baseUrl, cfg.token);
+  return client.value;
+}
+
+/**
+ * 对话历史。
+ *
+ * **空的**——不要在这儿塞几段演示对话。
+ *
+ * 之前塞的是原型演示数据。用户看到的是别人编的对话，
+ * 而且两个账号共用一台手机时谁都看得见——那不叫数据隔离。
+ * 真实历史从引擎读（见 loadHistory）。
+ */
+const messages = ref<Msg[]>([]);
+const cards = ref<Card[]>([]);
+/** 引擎还没起来（或者读历史失败）。界面上要说清楚，不能装作有。 */
+const engineDown = ref(false);
+const loading = ref(true);
 const input = ref("");
 const busy = ref(false);
 const typing = ref(false);
@@ -100,6 +116,60 @@ function say(message: string) {
   toastTimer = window.setTimeout(() => {
     toast.value = { ...toast.value, visible: false };
   }, 1800);
+}
+
+/**
+ * 读回这段对话。
+ *
+ * ## 数据从哪来
+ *
+ * 引擎把每一轮写进 **L3 话题段**（memories/episodes/private/），
+ * 那边已经是**本机私密层**——只有这台设备上这个人的对话。
+ * 我们把话题段里的 turns 摊平成消息列表。
+ *
+ * ## 为什么不用前端自己的缓存
+ *
+ * 前端缓存是**换个人登录就能看见**的那种缓存。
+ * 隔离要落在存储层，不能靠前端记得清空。
+ */
+async function loadHistory() {
+  const c = await ensureClient();
+  if (!c) {
+    engineDown.value = true;
+    loading.value = false;
+    return;
+  }
+  try {
+    const [eps, cs] = await Promise.all([c.episodes(), c.cards()]);
+    const out: Msg[] = [];
+    for (const ep of eps.items ?? []) {
+      for (const t of ep.turns ?? []) {
+        out.push({
+          id: `${ep.id}-${out.length}`,
+          side: t.role === "user" ? "me" : "her",
+          text: t.text,
+          at: clockOf(t.ts),
+          tone: t.role === "user" ? "coral" : "pink",
+        });
+      }
+    }
+    messages.value = out;
+    cards.value = cs.cards ?? [];
+    engineDown.value = false;
+  } catch (err) {
+    engineDown.value = true;
+    say(`对话没读回来：${(err as Error).message}`);
+  } finally {
+    loading.value = false;
+  }
+}
+
+/** ISO 时间 -> HH:MM。 */
+function clockOf(ts: string): string {
+  if (!ts) return "";
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 function now(): string {
@@ -167,10 +237,11 @@ async function send(text: string) {
       traceId = reply.trace_id;
       newCards = reply.cards;
     } else {
-      // 引擎没起来：走演示数据，界面照样能跑。
-      replyText = FALLBACK_REPLIES[messages.value.length % FALLBACK_REPLIES.length];
-      cite = MOCK_CITED;
-      traceId = MOCK_TRACE.trace_id;
+      // 引擎没起来。**不要拿编好的话术糊弄人**——
+      // 用户会以为 AI 真的这么回过。
+      replyText = ENGINE_DOWN_TEXT;
+      cite = undefined;
+      traceId = undefined;
     }
 
     messages.value.push({
@@ -263,9 +334,10 @@ async function openTrace(m: Msg) {
   }
   trace.value = null;
   try {
-    trace.value = client.value ? await client.value.trace(m.traceId) : MOCK_TRACE;
-  } catch {
-    trace.value = MOCK_TRACE;
+    trace.value = (await client.value!.trace(m.traceId)) as TraceReply;
+  } catch (err) {
+    say(`调用链没取到：${(err as Error).message}`);
+    return;
   }
   traceOpen.value = true;
 }
@@ -302,12 +374,9 @@ function toggleCite(id: string) {
 
 onMounted(async () => {
   document.addEventListener("visibilitychange", onVisibility);
+  // 读回这段对话（真实数据，不是演示）。
+  await loadHistory();
   scrollToEnd();
-  const cfg = await engineConfig();
-  if (cfg) {
-    engine.value = cfg;
-    client.value = new EngineClient(cfg.baseUrl, cfg.token);
-  }
 });
 
 /**
@@ -397,6 +466,39 @@ onUnmounted(() => {
       class="relative z-10 flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-4 pb-3 pt-2 no-scrollbar"
       @scroll.passive="onScroll"
     >
+      <!--
+        空态 / 引擎没起来。
+
+        之前这里什么都有——写死的两段对话、一条演示卡片。
+        用户第一眼看到的是**别人编的对话**，那不叫「你的手账」。
+      -->
+      <section
+        v-if="loading"
+        class="sticker-wobble torn-scrap-1 paper-shadow-md flex flex-col items-center gap-2 bg-cream-card p-6 text-center"
+      >
+        <span class="font-hand text-[14px] text-pencil-gray">正在翻手账…</span>
+      </section>
+
+      <section
+        v-else-if="engineDown"
+        class="sticker-wobble torn-scrap-2 paper-shadow-md flex flex-col items-center gap-2 bg-card-yellow p-6 text-center"
+      >
+        <span class="text-[13px] font-medium text-ink-charcoal">设备域还没醒</span>
+        <span class="font-hand text-[13px] text-pencil-gray">
+          本机上的 AI 引擎正在启动，好了就自动接上
+        </span>
+      </section>
+
+      <section
+        v-else-if="!messages.length"
+        class="sticker-wobble torn-scrap-1 paper-shadow-md flex flex-col items-center gap-2 bg-cream-card p-6 text-center"
+      >
+        <span class="text-[13px] font-medium text-ink-charcoal">还没说过话</span>
+        <span class="font-hand text-[13px] text-pencil-gray">
+          说点什么吧 —— 原话只留在这台设备上
+        </span>
+      </section>
+
       <template v-for="m in messages" :key="m.id">
         <!-- 我说的 -->
         <div v-if="m.side === 'me'" class="sticker-wobble flex flex-col items-end gap-1.5">
@@ -466,7 +568,13 @@ onUnmounted(() => {
             >
               重新生成
             </button>
+            <!--
+              调用链按钮**只在有 trace_id 时才出现**。
+              从引擎读回来的历史没有 trace_id（引擎那边没记进话题段），
+              给一个点开是空的按钮，比不给更糟。
+            -->
             <button
+              v-if="m.traceId"
               type="button"
               class="paper-btn-tag paper-shadow-sm -rotate-1 bg-cream-card px-2 py-0.5 text-[10px] text-ink-charcoal"
               @click="openTrace(m)"
@@ -503,12 +611,12 @@ onUnmounted(() => {
 
         <div class="flex items-center gap-1.5">
           <button
-            v-for="q in MOCK_QUICK_REPLIES"
+            v-for="q in QUICK_REPLIES"
             :key="q"
             type="button"
             class="paper-btn-tag paper-shadow-sm px-2 py-0.5 text-[10px] text-ink-charcoal"
             :class="[
-              q === MOCK_QUICK_REPLIES[0] ? 'bg-card-pink -rotate-1' : 'bg-card-blue rotate-1',
+              q === QUICK_REPLIES[0] ? 'bg-card-pink -rotate-1' : 'bg-card-blue rotate-1',
             ]"
             @click="send(q)"
           >
