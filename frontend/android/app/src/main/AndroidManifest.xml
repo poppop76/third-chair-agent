@@ -34,6 +34,41 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
+        <!--
+            地图 key。
+
+            **每家两把**：
+              - 定位 SDK 的 key（Android 平台）
+              - 路线规划 Web 服务 key
+
+            两者「服务平台」类型不同，必须分别创建。
+            key 跟**包名 + 签名 SHA1** 绑定，调试版和发布版的 SHA1 不一样，
+            两套 key 要分别申请。
+
+            值由 build.gradle 的 manifestPlaceholders 从 local.properties 注入，
+            没配就是空串（这家没配 key，界面会明说）。
+        -->
+        <meta-data
+            android:name="com.amap.api.v2.apikey"
+            android:value="${AMAP_KEY}" />
+        <meta-data
+            android:name="com.thirdchair.route.amap"
+            android:value="${AMAP_ROUTE_KEY}" />
+
+        <meta-data
+            android:name="com.baidu.lbs.API_KEY"
+            android:value="${BAIDU_KEY}" />
+        <meta-data
+            android:name="com.thirdchair.route.baidu"
+            android:value="${BAIDU_ROUTE_KEY}" />
+
+        <meta-data
+            android:name="com.tencent.lbs.APPKEY"
+            android:value="${TENCENT_KEY}" />
+        <meta-data
+            android:name="com.thirdchair.route.tencent"
+            android:value="${TENCENT_ROUTE_KEY}" />
+
     </application>
 
     <!-- Permissions -->

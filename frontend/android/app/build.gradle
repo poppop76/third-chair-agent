@@ -73,6 +73,28 @@ android {
             // x86_64 是给模拟器用的。
             abiFilters "arm64-v8a", "x86_64"
         }
+
+        // ---- 地图 key ----
+        //
+        // **每家两把**：定位 SDK 一把、路线规划（Web 服务）一把。
+        // 同一个控制台里分别创建，「服务平台」类型不同——
+        // 拿定位的 key 去调 Web 服务接口，会被回 INVALID_USER_KEY。
+        //
+        // key 写在 local.properties（机器相关，不进版本库）：
+        //
+        //   AMAP_KEY=...          AMAP_ROUTE_KEY=...
+        //   BAIDU_KEY=...         BAIDU_ROUTE_KEY=...
+        //   TENCENT_KEY=...       TENCENT_ROUTE_KEY=...
+        //
+        // 没填也能编译——空串进 manifest，功能就是「这家没配 key」。
+        manifestPlaceholders = [
+            AMAP_KEY       : _localProps.getProperty("AMAP_KEY", ""),
+            AMAP_ROUTE_KEY : _localProps.getProperty("AMAP_ROUTE_KEY", ""),
+            BAIDU_KEY      : _localProps.getProperty("BAIDU_KEY", ""),
+            BAIDU_ROUTE_KEY: _localProps.getProperty("BAIDU_ROUTE_KEY", ""),
+            TENCENT_KEY    : _localProps.getProperty("TENCENT_KEY", ""),
+            TENCENT_ROUTE_KEY: _localProps.getProperty("TENCENT_ROUTE_KEY", ""),
+        ]
         versionCode 1
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
