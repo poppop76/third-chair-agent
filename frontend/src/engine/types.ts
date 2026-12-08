@@ -316,6 +316,13 @@ export interface TrackStay {
   lat: number;
   anchor?: string;
   confidence?: "normal" | "low";
+  /**
+   * place     = 到过的地方（待够引擎那边的门槛，20 分钟）
+   * temporary = 临时停留（8~20 分钟：等人、等红灯、临时有事耽搁）
+   *
+   * 引擎给的口径，界面照着用，**不自己再写一个阈值**。
+   */
+  kind?: "place" | "temporary";
 }
 
 /**

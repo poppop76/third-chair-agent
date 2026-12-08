@@ -186,6 +186,13 @@ export interface AMapInstance {
    * 参数可以是 `[lng, lat]` 数组，也可以是 `new AMap.LngLat(lng, lat)`。
    */
   lngLatToContainer(lnglat: [number, number]): { x: number; y: number };
+  /**
+   * 容器像素 -> 经纬度（`lngLatToContainer` 的反过来）。
+   *
+   * 要它是因为「点线」这件事得**自己**算：
+   * 高德的覆盖物会吃掉鼠标事件，地图自己的 click 也不一定派发。
+   */
+  containerToLngLat?(pixel: [number, number]): { lng: number; lat: number };
   setFitView(overlays?: unknown[]): void;
   /** 把地图中心挪到某个点。 */
   setCenter?(center: [number, number]): void;

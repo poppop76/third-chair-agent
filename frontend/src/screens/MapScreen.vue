@@ -62,7 +62,7 @@ import {
   stopBackgroundLocation,
 } from "@/engine/native";
 import type { TrackStay, TrackTrip, TrackView } from "@/engine/types";
-import { buildTrace, toTuples, type LatLng } from "@/engine/trace";
+import { buildTrace, distanceM, toTuples, type LatLng } from "@/engine/trace";
 import { canSnap, planViaRoute } from "@/engine/route";
 
 const emit = defineEmits<{
@@ -72,7 +72,10 @@ const emit = defineEmits<{
 /** 地图上的一枚贴纸（这里只放停留点）。 */
 type Pin = {
   key: string;
+  /** 图钉上的小标签（「42 分钟」）。 */
   title: string;
+  /** 详情卡的标题（不给就用 title）。 */
+  detail?: string;
   note: string;
   lng: number;
   lat: number;
@@ -219,8 +222,23 @@ const mapFallbackText = ref("底图还没加载出来");
 const mapTick = ref(0);
 /** 画出来的折线（画新的之前先把旧的清掉）。 */
 const polylines = ref<AMapPolyline[]>([]);
-/** 画出来的原始采集点。 */
-const rawPoints = ref<AMapPolyline[]>([]);
+/**
+ * 每条线点一下要干什么（跟 `polylines` **一一对应**）。
+ *
+ * 为什么要自己记：
+ *     高德 2.0 的 **Polyline 根本不派发 click 事件**——
+ *     实测同一张图上，CircleMarker 的 click 正常，
+ *     Polyline 的 click 根本不进来。
+ *     （折线画在 canvas 上，命中测试没给线条做。）
+ *
+ * 所以改成：**地图的 click + 自己算离哪条线最近**。
+ */
+const polylineHits: {
+  handler: (ll: { lng: number; lat: number }) => void;
+  path: [number, number][];
+}[] = [];
+/** 画出来的临时停留小圈。 */
+const temporaryMarks = ref<AMapPolyline[]>([]);
 /**
  * 已经「贴合到路网」的行程段。
  *
@@ -230,20 +248,56 @@ const rawPoints = ref<AMapPolyline[]>([]);
 const snappedRoutes = ref<Record<string, LatLng[]>>({});
 /** 正在贴合哪一段（转圈用）。 */
 const snappingTrip = ref(-1);
+/**
+ * 点了轨迹线上某一个「还没成段」的点。
+ *
+ * 它既不是停留也不是行程——就是「记了一个点，还没走成一段路」。
+ */
+const pickedPoint = ref<{ ts: string; lng: number; lat: number } | null>(null);
 /** 停留点的「地砖圈」（贴纸是 HTML，圈是地图上的图形，两层配合）。 */
 const stayMarks = ref<AMapPolyline[]>([]);
 
 // --------------------------------------------------------------------------
 
+/**
+ * 一次停留是「到过的地方」还是「临时停了一下」。
+ *
+ * 口径在引擎那边（`geo.STAY_PLACE_MIN_MINUTES`），
+ * 这里只认引擎给的 `kind`，**不自己再写一个阈值**——
+ * 两处各写一个阈值，迟早会漂移。
+ */
+function stayKind(s: { kind?: string }): "place" | "temporary" {
+  return s.kind === "temporary" ? "temporary" : "place";
+}
+
+/** 今天到过几个地方。 */
+const placeCount = computed(
+  () => stays.value.filter((s) => stayKind(s) === "place").length,
+);
+
+/** 今天有几次「临时停了一下」。 */
+const temporaryCount = computed(
+  () => stays.value.filter((s) => stayKind(s) === "temporary").length,
+);
+
 const visiblePins = computed(() => {
   if (filter.value === "行程") return [];
-  return stays.value.map((s, i) => ({
-    key: `stay-${i}`,
-    title: formatDuration(s.minutes),
-    note: `${s.anchor || placeName(s.lng, s.lat)} · ${formatClock(s.start)}`,
-    lng: s.lng,
-    lat: s.lat,
-  }));
+  // **只有「到过的地方」才给大头针。**
+  //
+  // 临时停留（路边等个人、等个红灯）在地图上给个小圈就够了。
+  // 给它一个带标签的大头针，地图上会多出一堆「去过的地方」——
+  // 其实他哪也没去，只是临时有事耽搁了一下。
+  return stays.value
+    .map((s, i) => ({ s, i }))
+    .filter(({ s }) => stayKind(s) === "place")
+    .map(({ s, i }) => ({
+      key: `stay-${i}`,
+      title: formatDuration(s.minutes),
+      detail: `停留 ${formatDuration(s.minutes)}`,
+      note: `${s.anchor || placeName(s.lng, s.lat)} · ${formatClock(s.start)}`,
+      lng: s.lng,
+      lat: s.lat,
+    }));
 });
 
 /** 今天记了多少原始点。 */
@@ -338,9 +392,17 @@ const detail = computed<{
   /** 这一段是不是已经贴过了。 */
   snapped: boolean;
 } | null>(() => {
+  if (pickedPoint.value) {
+    return {
+      title: `这里记了一个点 · ${formatClock(pickedPoint.value.ts)}`,
+      lines: ["这一段还没走成一段路（还没攒够 200 米 / 1 分钟）"],
+      snap: false,
+      snapped: false,
+    };
+  }
   if (selected.value) {
     return {
-      title: `停留 ${selected.value.title}`,
+      title: selected.value.detail ?? selected.value.title,
       lines: [selected.value.note],
       snap: false,
       snapped: false,
@@ -378,7 +440,10 @@ const todaySummary = computed(() => {
     return n ? `已记 ${n} 个点` : "今天还没有记录";
   }
   const km = trips.value.reduce((a, t) => a + (t.distance_m || 0), 0) / 1000;
-  return `今天 ${km.toFixed(1)}km · ${stays.value.length} 个停留`;
+  // 「几处」说的是**去过的地方**，临时停留不算。
+  //
+  // （注意这里是 computed 内部，ref 要手动 .value）
+  return `今天 ${km.toFixed(1)}km · ${placeCount.value} 处`;
 });
 
 // --------------------------------------------------------------------------
@@ -626,6 +691,7 @@ function pick(p: Pin) {
   selected.value = p;
   // 停留点和行程段不同时高亮——免得地图上两种颜色一起闪。
   activeTrip.value = -1;
+  pickedPoint.value = null;
 }
 
 /**
@@ -638,9 +704,15 @@ function pick(p: Pin) {
 function pickStay(i: number) {
   const s = stays.value[i];
   if (!s) return;
+  const temporary = stayKind(s) === "temporary";
   pick({
     key: `stay-${i}`,
-    title: formatDuration(s.minutes),
+    // 临时停留**不叫「停留」**——
+    // 它不是「到了一个地方」，是「在这儿停了一下」。
+    title: temporary ? `临时停了 ${s.minutes} 分钟` : formatDuration(s.minutes),
+    detail: temporary
+      ? `临时停了 ${s.minutes} 分钟`
+      : `停留 ${formatDuration(s.minutes)}`,
     note: `${s.anchor || placeName(s.lng, s.lat)} · ${formatClock(s.start)} → ${formatClock(s.end)}`,
     lng: s.lng,
     lat: s.lat,
@@ -680,6 +752,13 @@ async function initMap() {
     };
     map.on?.("mapmove", onMove);
     map.on?.("zoomchange", onMove);
+    // **点线**：高德的 click 不可靠（覆盖物会吃掉事件），
+    // 所以在**容器 DOM 上**自己判定（见 onMapPointerUp）。
+    const el = mapEl.value;
+    el?.addEventListener("mousedown", onMapPointerDown);
+    el?.addEventListener("mouseup", onMapPointerUp);
+    el?.addEventListener("touchstart", onMapPointerDown);
+    el?.addEventListener("touchend", onMapPointerUp);
 
     // **底图好了才画足迹。**
     //
@@ -703,6 +782,7 @@ function clearPolylines() {
     }
   }
   polylines.value = [];
+  polylineHits.length = 0;
 }
 
 /**
@@ -715,7 +795,7 @@ function drawLine(
   color: string,
   weight = 6,
   showDir = false,
-  onClick?: () => void,
+  onClick?: (ll: { lng: number; lat: number }) => void,
   zIndex = 40,
 ): AMapPolyline | null {
   const A = amapNs.value;
@@ -735,9 +815,9 @@ function drawLine(
     // **必须 setMap** —— 高德 2.0 里 new Polyline 只是造对象，
     // 不挂到地图上它是不显示的（而且不报错）。
     line.setMap?.(map);
-    // 点某一段 -> 告诉用户这段多长、多久。
-    if (onClick) line.on?.("click", onClick);
     polylines.value.push(line);
+    // 点线 -> 干什么。**自己记**，靠地图的 click 派发（见 hitTestPolylines）。
+    if (onClick) polylineHits.push({ handler: onClick, path });
     return line;
   } catch {
     return null;
@@ -1166,6 +1246,8 @@ function focusLeg(i: number) {
 function focusTrip(i: number) {
   activeTrip.value = i;
   activeLeg.value = -1;
+  selected.value = null;
+  pickedPoint.value = null;
   const t = trips.value[i];
   if (!t) return;
   drawTrack();
@@ -1208,7 +1290,7 @@ function clearRoute() {
  */
 function drawTrack() {
   clearPolylines();
-  clearPoints();
+  clearTemporaryMarks();
   clearStayMarks();
 
   const rawPts = (track.value?.points ?? []).map((p) => ({ lng: p.lng, lat: p.lat }));
@@ -1225,33 +1307,32 @@ function drawTrack() {
   //     原始点会抖、会飞出去、会因为后台采样变稀。
   //     直接连线 = 一团锯齿 + 几根穿墙的飞线。
   //     洗三遍（去野点 -> 去重 -> 圆角）之后才像人走的。
+  //
+  // **点它能查**——见 pickTracePoint。
   if (rawPts.length >= 2) {
-    drawLine(toTuples(buildTrace(rawPts)), "#E2572B", 3, false, undefined, 20);
+    drawLine(
+      toTuples(buildTrace(rawPts)),
+      "#E2572B",
+      3,
+      false,
+      (ll) => pickTracePoint(ll.lng, ll.lat),
+      20,
+    );
   }
 
-  // **二、原始采集点**：画那些**还没归进停留/行程**的点。
+  // **二、停留点**。
   //
-  // 为什么不能一个都不画：
-  //     停留要待够 8 分钟、行程要移动够 200 米才成段。
-  //     用户刚打开 App、或者就在一个地方待着的时候，
-  //     「什么都没有」但其实**一直在记**——
-  //     不画原始点，用户会以为 App 没在工作。
-  //
-  // 为什么已经归进去的**不画**：
-  //     那些点已经被线和圈说清楚了，再画一遍只是噪声。
-  //     一两百个点叠在粗线上，线会被糊成一条毛边带子。
-  for (const p of track.value?.points ?? []) {
-    if (!isCovered(p.ts)) drawPoint(p.lng, p.lat, "raw");
-  }
+  // 「到过的地方」给一个淡色的圈 + HTML 大头针；
+  // 「临时停留」只给一个更小的圈——
+  //     它多半是路边等个人、等个红灯，
+  //     给它一个带标签的大头针，地图上会多出一堆假地点。
+  stays.value.forEach((s, i) => {
+    drawPoint(s.lng, s.lat, stayKind(s) === "place" ? "stay" : "temporary", () =>
+      pickStay(i),
+    );
+  });
 
-  // **三、停留点**：一个淡色的圈，底下垫着 HTML 贴纸。
-  // 圈的作用是让用户知道「这一片区域被记住了」，
-  // 贴纸负责点进去看详情。
-  for (const s of stays.value) {
-    drawPoint(s.lng, s.lat, "stay");
-  }
-
-  // **四、行程段**：一根粗的实线。点它就告诉你这段多长、多久。
+  // **三、行程段**：一根粗的实线。点它就告诉你这段多长、多久。
   //
   // 这一段**优先用贴合到路网的线**（用户点过「贴合到路上」的），
   // 没有就用这段自己的实测点（洗过、平滑）。
@@ -1270,6 +1351,185 @@ function drawTrack() {
   });
 }
 
+/**
+ * 点轨迹线上的某一点。
+ *
+ * ## 为什么不能直接说「这是某某段」
+ *
+ * 底色那条线是**一整天**连起来的，
+ * 点了它得回答「你点的这儿发生了什么」。
+ *
+ * 所以先找**离得最近的采集点**，再按那个点落在哪一段里回答：
+ *   - 在某段行程里 -> 选中那一段（多长、多久、怎么走的）
+ *   - 在某次停留里 -> 选中那一次
+ *   - 都不在       -> 是个「正在记」的点，还没走成一段路
+ */
+function pickTracePoint(lng: number, lat: number) {
+  const pts = track.value?.points ?? [];
+  if (!pts.length) return;
+  let best = 0;
+  let bestD = Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const d = distanceM({ lng: pts[i].lng, lat: pts[i].lat }, { lng, lat });
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  if (bestD > 250) {
+    showToast("这儿还没记到点", "warn");
+    return;
+  }
+  const p = pts[best];
+  const t = Date.parse(p.ts);
+  const ti = trips.value.findIndex(
+    (tr) => t >= Date.parse(tr.start) && t <= Date.parse(tr.end),
+  );
+  if (ti >= 0) {
+    focusTrip(ti);
+    return;
+  }
+  const si = stays.value.findIndex(
+    (s) => t >= Date.parse(s.start) && t <= Date.parse(s.end),
+  );
+  if (si >= 0) {
+    pickStay(si);
+    return;
+  }
+  pickedPoint.value = { ts: p.ts, lng: p.lng, lat: p.lat };
+  activeTrip.value = -1;
+  selected.value = null;
+}
+
+/**
+ * 点到一条折线的**像素距离**（取每一段的最近点）。
+ */
+function pixelDistanceToPath(
+  px: number,
+  py: number,
+  path: [number, number][],
+): number {
+  let best = Infinity;
+  for (let i = 0; i < path.length - 1; i++) {
+    const [x1, y1] = path[i];
+    const [x2, y2] = path[i + 1];
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len2 = dx * dx + dy * dy;
+    let t = len2 > 0 ? ((px - x1) * dx + (py - y1) * dy) / len2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    const cx = x1 + t * dx;
+    const cy = y1 + t * dy;
+    const d = Math.hypot(px - cx, py - cy);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+/**
+ * 地图被点了 -> 看看点中了哪条线。
+ *
+ * ## 为什么自己算，不靠高德
+ *
+ * 高德 2.0 的 **Polyline 不派发 click**（实测：同一张图上
+ * CircleMarker 的 click 正常触发，Polyline 的 click 根本不进来）。
+ * 所以「线可点」这件事，高德没给。
+ *
+ * 自己算：把点击位置和每条线的顶点都换算成**容器像素**，
+ * 取最近的那条。阈值 14 像素——跟手指头的误差差不多。
+ *
+ * ## 谁优先
+ *
+ * **后画的优先**（行程段画在底色轨迹线上面），
+ * 所以从后往前找，点在重叠处时选行程段。
+ */
+/** 按下的位置（用来判断「这是一次点击」，不是一次拖动）。 */
+let pointerDownAt: { x: number; y: number; t: number } | null = null;
+
+/**
+ * 在地图容器上**自己**判定点击。
+ *
+ * ## 为什么不用地图的 click 事件
+ *
+ * 高德 2.0 的覆盖物（折线、圆点）画在**地图画布之上的一层**，
+ * 鼠标事件会被那一层吃掉。实测同一张图上：
+ *   - CircleMarker 的 click 正常触发
+ *   - Polyline 的 click 根本不派发
+ *   - 有时候连**地图自己的** click 也不派发
+ *
+ * 完全不可靠。所以改成在**容器 DOM 上**自己判：
+ *   按下 -> 抬起，位移不超过 6 像素、时间不超过 0.8 秒 -> 算一次点击。
+ *
+ * ## 谁优先
+ *
+ * **后画的优先**（行程段画在底色轨迹线上面），
+ * 所以从后往前找，点在重叠处时选行程段。
+ */
+function onMapPointerDown(e: MouseEvent | TouchEvent) {
+  const p = pointOf(e);
+  pointerDownAt = p ? { x: p.x, y: p.y, t: Date.now() } : null;
+}
+
+function onMapPointerUp(e: MouseEvent | TouchEvent) {
+  const down = pointerDownAt;
+  pointerDownAt = null;
+  if (!down) return;
+  const p = pointOf(e);
+  if (!p) return;
+  // 位移大 -> 是拖动地图，不是点线
+  if (Math.hypot(p.x - down.x, p.y - down.y) > 6) return;
+  if (Date.now() - down.t > 800) return;
+  hitTestAt(p.x, p.y);
+}
+
+/** 从鼠标/触摸事件里取出视口坐标。 */
+function pointOf(e: MouseEvent | TouchEvent): { x: number; y: number } | null {
+  if ("changedTouches" in e && e.changedTouches.length) {
+    const t = e.changedTouches[0];
+    return { x: t.clientX, y: t.clientY };
+  }
+  const m = e as MouseEvent;
+  if (typeof m.clientX !== "number") return null;
+  return { x: m.clientX, y: m.clientY };
+}
+
+/**
+ * 容器里 (px, py) 这个位置，命中了哪条线？
+ *
+ * 命中就把那条线的回调叫起来，并把**地理坐标**给它
+ * （回调要拿经纬度去找「离得最近的采集点」）。
+ */
+function hitTestAt(clientX: number, clientY: number): void {
+  const el = mapEl.value;
+  const map = amap.value;
+  if (!el || !map) return;
+  const rect = el.getBoundingClientRect();
+  const px = clientX - rect.left;
+  const py = clientY - rect.top;
+  for (let i = polylineHits.length - 1; i >= 0; i--) {
+    const item = polylineHits[i];
+    let pts: [number, number][];
+    try {
+      pts = item.path.map(([lng, lat]) => {
+        const p = map.lngLatToContainer([lng, lat]);
+        return [p.x, p.y] as [number, number];
+      });
+    } catch {
+      continue;
+    }
+    // 阈值 14 像素——跟手指头的误差差不多
+    if (pixelDistanceToPath(px, py, pts) > 14) continue;
+    let ll = { lng: 0, lat: 0 };
+    try {
+      const c = map.containerToLngLat?.([px, py]);
+      if (c) ll = c;
+    } catch {
+      /* 拿不到坐标就算了。 */
+    }
+    item.handler(ll);
+    return;
+  }
+}
 /**
  * 把这一段**贴合到真实路网**上。
  *
@@ -1309,28 +1569,25 @@ async function snapTripToRoad(i: number) {
 }
 
 /**
- * 这个时刻的点是不是**已经归进停留或行程**了。
+ * 采集点的两种画法。
  *
- * 归进去了就别再画点——线和圈已经说清楚了，
- * 再叠一层点只会把线糊成毛边。
+ * "temporary" 是「临时停留」——
+ *     它多半是路边等个人、等个红灯，
+ *     所以只给一个很淡的小圈，不给带标签的大头针。
  */
-function isCovered(ts: string): boolean {
-  const t = Date.parse(ts);
-  if (!Number.isFinite(t)) return false;
-  for (const s of stays.value) {
-    if (t >= Date.parse(s.start) && t <= Date.parse(s.end)) return true;
-  }
-  for (const tr of trips.value) {
-    if (t >= Date.parse(tr.start) && t <= Date.parse(tr.end)) return true;
-  }
-  return false;
-}
+type DotKind = "stay" | "temporary";
 
-/** 采集点的两种画法。 */
-type DotKind = "raw" | "stay";
-
-/** 画一个点。 */
-function drawPoint(lng: number, lat: number, kind: DotKind): void {
+/**
+ * 画一个点。
+ *
+ * @param onClick 点这个圈要干什么（停留的圈可点）
+ */
+function drawPoint(
+  lng: number,
+  lat: number,
+  kind: DotKind,
+  onClick?: () => void,
+): void {
   const A = amapNs.value;
   const map = amap.value;
   if (!A?.CircleMarker || !map) return;
@@ -1347,41 +1604,38 @@ function drawPoint(lng: number, lat: number, kind: DotKind): void {
             fillOpacity: 0.32,
             zIndex: 20,
           }
-        // 原始点要**淡**。
-        //
-        // 一两百个点叠在一起会糊成一条粗带，
-        // 把底下那条轨迹线整个盖住——那就白描了。
-        // 它们的作用是「让用户看见 App 一直在记」，
-        // 不是让人数点。
+        // 临时停留：小一点、淡一点。
+        // 它不是「一个去过的地方」，只是「在这儿停了一下」。
         : {
             center: [lng, lat],
-            radius: 3,
+            radius: 7,
             strokeColor: "#E2572B",
-            strokeWeight: 1,
-            strokeOpacity: 0.35,
+            strokeWeight: 1.5,
+            strokeOpacity: 0.5,
             fillColor: "#F2A07B",
-            fillOpacity: 0.4,
-            zIndex: 25,
+            fillOpacity: 0.18,
+            zIndex: 18,
           },
     );
     dot.setMap?.(map);
+    if (onClick) dot.on?.("click", onClick);
     if (kind === "stay") stayMarks.value.push(dot);
-    else rawPoints.value.push(dot);
+    else temporaryMarks.value.push(dot);
   } catch {
     /* 画不上就算了。 */
   }
 }
 
-/** 清掉所有原始点。 */
-function clearPoints(): void {
-  for (const d of rawPoints.value) {
+/** 清掉所有临时停留的圈。 */
+function clearTemporaryMarks(): void {
+  for (const d of temporaryMarks.value) {
     try {
       d.destroy?.();
     } catch {
       /* 忽略。 */
     }
   }
-  rawPoints.value = [];
+  temporaryMarks.value = [];
 }
 
 /** 清掉停留点上的圈。 */
@@ -1675,7 +1929,8 @@ onMounted(async () => {
 
 onUnmounted(() => {
   stopLiveSync();
-  clearPoints();
+  clearTemporaryMarks();
+  clearStayMarks();
   clearPolylines();
   try {
     amap.value?.destroy();
@@ -1765,7 +2020,10 @@ onUnmounted(() => {
           已记 <b class="tabular-nums text-ink-charcoal">{{ pointCount }}</b> 个点
         </span>
         <span class="text-[11px] text-ink-charcoal/70">
-          <b class="tabular-nums text-ink-charcoal">{{ stays.length }}</b> 个停留
+          <b class="tabular-nums text-ink-charcoal">{{ placeCount }}</b> 处
+        </span>
+        <span v-if="temporaryCount" class="text-[11px] text-ink-charcoal/70">
+          <b class="tabular-nums text-ink-charcoal">{{ temporaryCount }}</b> 次临时停留
         </span>
         <span class="text-[11px] text-ink-charcoal/70">
           <b class="tabular-nums text-ink-charcoal">{{ trips.length }}</b> 段行程
@@ -2043,7 +2301,7 @@ onUnmounted(() => {
           <button
             type="button"
             class="paper-btn-tag shrink-0 text-[11px] text-ink-charcoal/70"
-            @click="selected = null; activeTrip = -1"
+            @click="selected = null; activeTrip = -1; pickedPoint = null"
           >
             收起
           </button>
@@ -2106,7 +2364,9 @@ onUnmounted(() => {
         <div class="flex items-center justify-between gap-2">
           <span class="text-[13px] font-medium text-ink-charcoal">今天待过的地方</span>
           <span class="paper-shadow-sm bg-card-pink px-2 py-0.5 text-[10px] text-ink-charcoal">
-            {{ stays.length }} 处
+            {{ placeCount }} 处<template v-if="temporaryCount">
+              · {{ temporaryCount }} 次临时</template
+            >
           </span>
         </div>
         <ul class="flex flex-col gap-1.5">
@@ -2114,22 +2374,35 @@ onUnmounted(() => {
             <button
               type="button"
               class="paper-btn-tag flex w-full items-center gap-2 px-2.5 py-1.5 text-left"
-              :class="selected?.key === `stay-${i}` ? 'bg-card-coral/85' : 'bg-cream-card'"
+              :class="[
+                selected?.key === `stay-${i}` ? 'bg-card-coral/85' : 'bg-cream-card',
+                stayKind(s) === 'temporary' ? 'opacity-70' : '',
+              ]"
               @click="pickStay(i)"
             >
               <span
-                class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-card-yellow text-[12px]"
+                class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[12px]"
+                :class="stayKind(s) === 'temporary' ? 'bg-ink-charcoal/10' : 'bg-card-yellow'"
                 aria-hidden="true"
-              >⏱</span>
+              >{{ stayKind(s) === "temporary" ? "⏸" : "⏱" }}</span>
               <span class="min-w-0 flex-1">
                 <span class="block truncate text-[11px] font-medium text-ink-charcoal">
-                  {{ formatDuration(s.minutes) }}
+                  {{
+                    stayKind(s) === "temporary"
+                      ? `临时停了 ${s.minutes} 分钟`
+                      : formatDuration(s.minutes)
+                  }}
                 </span>
                 <span class="block truncate text-[10px] text-pencil-gray">
                   {{ formatClock(s.start) }} → {{ formatClock(s.end) }} ·
                   {{ s.anchor || placeName(s.lng, s.lat) }}
                 </span>
               </span>
+              <span
+                v-if="stayKind(s) === 'temporary'"
+                class="paper-shadow-sm shrink-0 bg-ink-charcoal/10 px-1.5 py-0.5 text-[10px] text-ink-charcoal/70"
+                >临时</span
+              >
             </button>
           </li>
         </ul>
