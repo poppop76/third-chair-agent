@@ -41,7 +41,7 @@
 /** 纠错等级。数字是格式信息里用的那两位。 */
 export type EcLevel = "L" | "M" | "Q" | "H";
 
-/** 每个版本的总码字���（数据 + 纠错）。 */
+/** 每个版本的总码字数（数据 + 纠错）。 */
 const TOTAL_CODEWORDS = [
   0, 26, 44, 70, 100, 134, 172, 196, 242, 292, 346,
 ];
@@ -595,7 +595,7 @@ function placeFormatInfo(m: boolean[][], ec: EcLevel, mask: number, size: number
   for (let i = 8; i < 15; i++) path2.push([8, size - 15 + i]);
 
   // **两份拷贝各自从 0 数**——
-  // 之前写成一个循环里数，���二份的位号就错了 15 位，
+  // 之前写成一个循环里数，第二份的位号就错了 15 位，
   // 移位还溢出了（`>>> -1` 在 JS 里等于 `>>> 31`）。
   // 结果：第二份格式信息是乱的，扫出来是空的，而且**不报错**。
   const write = (path: [number, number][]) => {

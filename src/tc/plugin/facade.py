@@ -692,7 +692,7 @@ class ThirdChair:
         """这个用户的基础提示词 = 用户的形象 + 产品级行为规范。
 
         行为规范**永远是系统那份**——它写的是怎么处理危机、
-        记忆的边界、输出格式，不是「这��陪伴官的人设」。
+        记忆的边界、输出格式，不是「这位陪伴官的人设」。
         """
         from ..orchestrator import PROMPT_PERSONA, PROMPT_RULES
         image = PROMPT_PERSONA
