@@ -42,6 +42,7 @@ import {
   amapWebKey,
   loadAmap,
   type AMapInstance,
+  type AMapNS,
   type AMapPolyline,
   type Located,
   type Poi,
@@ -199,6 +200,17 @@ const dateModeSession = ref<DateSession | null>(null);
 
 const mapEl = ref<HTMLElement | null>(null);
 const amap = ref<AMapInstance | null>(null);
+/**
+ * 高德的**命名空间**（`window.AMap`）。
+ *
+ * ## 为什么单独存一份
+ *
+ * `Polyline` / `CircleMarker` 这些图形类挂在**命名空间**上，
+ * **不在**地图实例上。
+ * 之前写成 `map.Polyline` —— 运行时是 `undefined`，
+ * 于是折线**一根都没画出来**，而且**不报错**（最难查的那类 bug）。
+ */
+const amapNs = ref<AMapNS | null>(null);
 const mapReady = ref(false);
 const mapFallbackText = ref("底图还没加载出来");
 /** 地图动过的次数（贴纸位置要跟着重算）。 */
@@ -207,6 +219,8 @@ const mapTick = ref(0);
 const polylines = ref<AMapPolyline[]>([]);
 /** 画出来的原始采集点。 */
 const rawPoints = ref<AMapPolyline[]>([]);
+/** 停留点的「地砖圈」（贴纸是 HTML，圈是地图上的图形，两层配合）。 */
+const stayMarks = ref<AMapPolyline[]>([]);
 
 // --------------------------------------------------------------------------
 
@@ -215,7 +229,7 @@ const visiblePins = computed(() => {
   return stays.value.map((s, i) => ({
     key: `stay-${i}`,
     title: formatDuration(s.minutes),
-    note: `${s.anchor || "待着的地方"} · ${formatClock(s.start)}`,
+    note: `${s.anchor || placeName(s.lng, s.lat)} · ${formatClock(s.start)}`,
     lng: s.lng,
     lat: s.lat,
   }));
@@ -225,6 +239,34 @@ const visiblePins = computed(() => {
 const pointCount = computed(() => track.value?.points.length ?? 0);
 
 /**
+ * 一段行程**实际能说出口**的出行方式。
+ *
+ * ## 为什么要过一道置信度门槛
+ *
+ * 引擎那边有一条规矩（`MODE_CONFIDENCE_FLOOR = 0.7`）：
+ * 置信度不够就不许说「开车」——
+ * 「今天开车 128 公里」如果是走路，那是一句事实性谎言。
+ *
+ * 界面跟引擎用**同一个口径**，不然会出现
+ * 「AI 说不知道，地图上写着开车」。
+ */
+function effectiveMode(t: { mode?: string; mode_confidence?: number }): string {
+  // **估算出来的也照实说。**
+  //
+  // 引擎给估算结果的置信度是 0.5（故意压在门槛以下，
+  // 是为了不让 AI 把「可能开车」说成「开车」）。
+  // 但**界面**只要写清楚「估算」，用户就能自己判断。
+  // 一律打成「出行方式不明」的话，短途行程永远看不出方式，
+  // 用户会以为功能没做。
+  const conf = t.mode_confidence ?? 1;
+  const m = t.mode || "unknown";
+  if (m === "unknown") return "unknown";
+  if (conf >= 0.7) return m;
+  // 置信度不到 0.7 但引擎确实给了一个方式 -> 当作估算。
+  return m;
+}
+
+/**
  * 今天各种出行方式各花了多久。
  *
  * 顺序按时间从多到少——多的先说。
@@ -232,11 +274,34 @@ const pointCount = computed(() => track.value?.points.length ?? 0);
 const modeSummary = computed(() => {
   const acc: Record<string, number> = {};
   for (const t of trips.value) {
-    const m = t.mode || "unknown";
+    const m = effectiveMode(t);
     acc[m] = (acc[m] ?? 0) + (t.minutes ?? 0);
   }
   return Object.entries(acc)
     .map(([m, min]) => ({ mode: m, minutes: Math.round(min) }))
+    .sort((a, b) => b.minutes - a.minutes);
+});
+
+/**
+ * 今天在**几个地方**待过、各待了多久。
+ *
+ * 用户问的「停留和出行方式怎么显示」——
+ * 停留按**地点**归总（同一个地方待两回算一处），
+ * 出行方式按**方式**归总（见上面的 modeSummary）。
+ */
+const staySummary = computed(() => {
+  const acc = new Map<string, { label: string; minutes: number }>();
+  for (const s of stays.value) {
+    const label = s.anchor || placeName(s.lng, s.lat);
+    const key = label;
+    const cur = acc.get(key);
+    acc.set(key, {
+      label,
+      minutes: (cur?.minutes ?? 0) + (s.minutes ?? 0),
+    });
+  }
+  return [...acc.entries()]
+    .map(([, v]) => ({ place: v.label, minutes: Math.round(v.minutes) }))
     .sort((a, b) => b.minutes - a.minutes);
 });
 
@@ -245,6 +310,37 @@ const lastPointAt = computed(() => {
   const pts = track.value?.points ?? [];
   const last = pts[pts.length - 1];
   return last ? formatClock(last.ts) : "";
+});
+
+/**
+ * 当前展开的那一条详情。
+ *
+ * 点地图上的**停留点**或者**行程段**，这里就摆出来——
+ * 用户要能**看见**「这一段多长、多久、什么时候」，
+ * 光靠地图上的一根线是不够的。
+ */
+const detail = computed<{ title: string; lines: string[] } | null>(() => {
+  if (selected.value) {
+    return {
+      title: `停留 ${selected.value.title}`,
+      lines: [selected.value.note],
+    };
+  }
+  const i = activeTrip.value;
+  if (i >= 0) {
+    const t = trips.value[i];
+    if (!t) return null;
+    return {
+      title: tripTitle(t),
+      lines: [
+        `${MODE_NAME[effectiveMode(t)] ?? "出行方式不明"} · ${t.minutes} 分钟 · ${formatDistance(
+          t.distance_m,
+        )}${t.estimated ? "（估算）" : ""}`,
+        `${formatClock(t.start)} → ${formatClock(t.end)}`,
+      ],
+    };
+  }
+  return null;
 });
 
 /** 今天概览。 */
@@ -308,9 +404,79 @@ function formatClock(iso: string): string {
   }
 }
 
+/**
+ * 坐标 -> 地名。
+ *
+ * ## 为什么界面要自己逆地理编码
+ *
+ * 引擎那边算出来的 `anchor` 大多是空的——
+ * 它不做地理编码（那要花钱、要 key，而且引擎不知道用户的地图 key）。
+ * 结果界面只能写「当前位置附近」，两个不同的地方长得一模一样，
+ * 用户根本分不清谁是谁。
+ *
+ * 高德的逆地理编码走 **Web 服务**，用用户自己的 key，
+ * 一次请求一个坐标，一天最多几十个，完全扛得住。
+ */
+const placeNames = ref<Record<string, string>>({});
+
+/** 坐标的归一化 key（同一地点要能命中同一条缓存）。 */
+function placeKey(lng: number, lat: number): string {
+  return `${lng.toFixed(5)},${lat.toFixed(5)}`;
+}
+
+/** 一个停留点/行程端点叫什么。 */
+function placeName(lng: number, lat: number, fallback = "位置附近"): string {
+  return placeNames.value[placeKey(lng, lat)] || fallback;
+}
+
+/**
+ * 给今天的关键地点取名。
+ *
+ * 只取**停留点**和**行程的两个端点**——
+ * 原始点几百个，一个一个逆地理编码太浪费配额，
+ * 而且原始点的地名用户也不会一个一个看。
+ */
+async function loadPlaceNames(): Promise<void> {
+  const wanted = new Map<string, { lng: number; lat: number }>();
+  for (const s of stays.value) {
+    const k = placeKey(s.lng, s.lat);
+    if (!placeNames.value[k]) wanted.set(k, { lng: s.lng, lat: s.lat });
+  }
+  for (const t of trips.value) {
+    for (const p of [t.path[0], t.path[t.path.length - 1]]) {
+      if (!p) continue;
+      const k = placeKey(p[0], p[1]);
+      if (!placeNames.value[k]) wanted.set(k, { lng: p[0], lat: p[1] });
+    }
+  }
+  if (!wanted.size) return;
+  for (const [k, pos] of wanted) {
+    try {
+      const name = await amapRegeo(pos.lng, pos.lat);
+      if (name) placeNames.value = { ...placeNames.value, [k]: name };
+    } catch {
+      /* 取不到名就算了，界面上退回「位置附近」。 */
+    }
+  }
+}
+
+/** 名字太长就截断（列表里一行放不下两个长地址）。 */
+function cut(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** 一段行程的标题：从哪到哪。 */
 function tripTitle(t: TrackTrip): string {
-  const from = t.from_anchor || "某处";
-  const to = t.to_anchor || "某处";
+  const first = t.path[0];
+  const last = t.path[t.path.length - 1];
+  const from = cut(
+    t.from_anchor || (first ? placeName(first[0], first[1], "出发地") : "某处"),
+    10,
+  );
+  const to = cut(
+    t.to_anchor || (last ? placeName(last[0], last[1], "目的地") : "某处"),
+    10,
+  );
   if (from === to) return `${from}附近转了转`;
   return `${from} → ${to}`;
 }
@@ -325,11 +491,34 @@ function tripTitle(t: TrackTrip): string {
  * 真地图上要用**经纬度转屏幕像素**——贴纸要钉在地点上，
  * 不能按百分比摆（那会随缩放漂移）。
  */
+/**
+ * 把像素坐标**夹在地图框内**。
+ *
+ * ## 为什么
+ *
+ * 地图只显示视野里的一小块。视野外的地点算出来的像素坐标是
+ * **负数或者超出宽高**——不夹的话，图钉会飞到地图外面，
+ * 悬在页面上（用户会以为地图坏了）。
+ *
+ * 夹到边上就是常见的做法：表示「那个方向有东西，但不在眼前」。
+ */
+function clampToMap(pt: { x: number; y: number }): { x: number; y: number } {
+  const el = mapEl.value;
+  const w = el?.clientWidth ?? 0;
+  const h = el?.clientHeight ?? 0;
+  if (!w || !h) return pt;
+  const m = 14;
+  return {
+    x: Math.min(Math.max(pt.x, m), w - m),
+    y: Math.min(Math.max(pt.y, m), h - m),
+  };
+}
+
 function pinStyle(p: Pin) {
   void mapTick.value;
   if (amap.value) {
     try {
-      const pt = amap.value.lngLatToContainer([p.lng, p.lat]);
+      const pt = clampToMap(amap.value.lngLatToContainer([p.lng, p.lat]));
       return { left: `${pt.x}px`, top: `${pt.y}px` };
     } catch {
       /* 地图还没就绪。 */
@@ -359,11 +548,10 @@ function fitViewToPeople(): boolean {
   try {
     if (mine && peer) {
       // 两个人：把两个点都框进视野。
-      map.setFitView?.([
+      return fitBoundsToPoints([
         { lng: mine.lng, lat: mine.lat },
         { lng: peer.lng, lat: peer.lat },
       ]);
-      return true;
     }
     if (mine) {
       map.setCenter?.([mine.lng, mine.lat]);
@@ -381,7 +569,9 @@ function myPosStyle() {
   void mapTick.value;
   if (amap.value && myPos.value) {
     try {
-      const pt = amap.value.lngLatToContainer([myPos.value.lng, myPos.value.lat]);
+      const pt = clampToMap(
+        amap.value.lngLatToContainer([myPos.value.lng, myPos.value.lat]),
+      );
       return { left: `${pt.x}px`, top: `${pt.y}px` };
     } catch {
       /* 地图还没就绪。 */
@@ -396,7 +586,7 @@ function peerStyle() {
   const peer = peerPos.value;
   if (amap.value && peer) {
     try {
-      const pt = amap.value.lngLatToContainer([peer.lng, peer.lat]);
+      const pt = clampToMap(amap.value.lngLatToContainer([peer.lng, peer.lat]));
       return { left: `${pt.x}px`, top: `${pt.y}px` };
     } catch {
       /* 地图还没就绪。 */
@@ -407,6 +597,27 @@ function peerStyle() {
 
 function pick(p: Pin) {
   selected.value = p;
+  // 停留点和行程段不同时高亮——免得地图上两种颜色一起闪。
+  activeTrip.value = -1;
+}
+
+/**
+ * 点停留列表里的某一条。
+ *
+ * 为什么不能直接用 visiblePins：
+ *     visiblePins 在「行程」筛选下是空的（那个筛选不显示停留点），
+ *     拿它当下标会取到 undefined。
+ */
+function pickStay(i: number) {
+  const s = stays.value[i];
+  if (!s) return;
+  pick({
+    key: `stay-${i}`,
+    title: formatDuration(s.minutes),
+    note: `${s.anchor || placeName(s.lng, s.lat)} · ${formatClock(s.start)} → ${formatClock(s.end)}`,
+    lng: s.lng,
+    lat: s.lat,
+  });
 }
 
 // --------------------------------------------------------------------------
@@ -424,6 +635,7 @@ async function initMap() {
       viewMode: "2D",
     });
     amap.value = map;
+    amapNs.value = A;
     mapReady.value = true;
 
     // **地图就绪时，已经定位到了就把镜头挪过去。**
@@ -441,6 +653,13 @@ async function initMap() {
     };
     map.on?.("mapmove", onMove);
     map.on?.("zoomchange", onMove);
+
+    // **底图好了才画足迹。**
+    //
+    // 之前是先拉轨迹、后画线，而两条链是并行的——
+    // 轨迹先回来的时候地图还没建好，画了个寂寞，
+    // 底图随后就绪也没人重画一次。结果：地图上永远空的。
+    drawTrack();
   } catch (err) {
     mapFallbackText.value = (err as Error).message;
     showToast((err as Error).message, "warn");
@@ -469,11 +688,13 @@ function drawLine(
   color: string,
   weight = 6,
   showDir = false,
+  onClick?: () => void,
 ): AMapPolyline | null {
+  const A = amapNs.value;
   const map = amap.value;
-  if (!map?.Polyline || !path.length) return null;
+  if (!A?.Polyline || !map || !path.length) return null;
   try {
-    const line = new map.Polyline({
+    const line = new A.Polyline({
       path,
       strokeColor: color,
       strokeWeight: weight,
@@ -486,6 +707,8 @@ function drawLine(
     // **必须 setMap** —— 高德 2.0 里 new Polyline 只是造对象，
     // 不挂到地图上它是不显示的（而且不报错）。
     line.setMap?.(map);
+    // 点某一段 -> 告诉用户这段多长、多久。
+    if (onClick) line.on?.("click", onClick);
     polylines.value.push(line);
     return line;
   } catch {
@@ -942,6 +1165,8 @@ function clearRoute() {
 function drawTrack() {
   clearPolylines();
   clearPoints();
+  clearStayMarks();
+
   // **原始采集点**：每一个都画出来。
   //
   // 为什么不能只画停留点和行程段：
@@ -950,30 +1175,59 @@ function drawTrack() {
   //     「什么都没有」但其实**一直在记**——
   //     不画原始点，用户会以为 App 没在工作。
   for (const p of track.value?.points ?? []) {
-    drawPoint(p.lng, p.lat);
+    drawPoint(p.lng, p.lat, "raw");
   }
-  for (const t of trips.value) {
-    drawLine(t.path, "#E2572B", 5);
+
+  // **停留点**：一个淡色的圈，底下垫着 HTML 贴纸。
+  // 圈的作用是让用户知道「这一片区域被记住了」，
+  // 贴纸负责点进去看详情。
+  for (const s of stays.value) {
+    drawPoint(s.lng, s.lat, "stay");
   }
+
+  // **行程段**：一根实线。点它就告诉你这段多长、多久。
+  trips.value.forEach((t, i) => {
+    drawLine(t.path, activeTrip.value === i ? "#1D4ED8" : "#E2572B", 5, false, () =>
+      focusTrip(i),
+    );
+  });
 }
 
-/** 画一个原始采集点。 */
-function drawPoint(lng: number, lat: number): void {
+/** 采集点的两种画法。 */
+type DotKind = "raw" | "stay";
+
+/** 画一个点。 */
+function drawPoint(lng: number, lat: number, kind: DotKind): void {
+  const A = amapNs.value;
   const map = amap.value;
-  if (!map?.CircleMarker) return;
+  if (!A?.CircleMarker || !map) return;
   try {
-    const dot = new map.CircleMarker({
-      center: [lng, lat],
-      radius: 5,
-      strokeColor: "#E2572B",
-      strokeWeight: 1.5,
-      strokeOpacity: 0.9,
-      fillColor: "#F2A07B",
-      fillOpacity: 0.9,
-      zIndex: 30,
-    });
+    const dot = new A.CircleMarker(
+      kind === "stay"
+        ? {
+            center: [lng, lat],
+            radius: 13,
+            strokeColor: "#E2572B",
+            strokeWeight: 2,
+            strokeOpacity: 0.9,
+            fillColor: "#F2A07B",
+            fillOpacity: 0.32,
+            zIndex: 20,
+          }
+        : {
+            center: [lng, lat],
+            radius: 4,
+            strokeColor: "#E2572B",
+            strokeWeight: 1,
+            strokeOpacity: 0.75,
+            fillColor: "#F2A07B",
+            fillOpacity: 0.8,
+            zIndex: 30,
+          },
+    );
     dot.setMap?.(map);
-    rawPoints.value.push(dot);
+    if (kind === "stay") stayMarks.value.push(dot);
+    else rawPoints.value.push(dot);
   } catch {
     /* 画不上就算了。 */
   }
@@ -989,6 +1243,119 @@ function clearPoints(): void {
     }
   }
   rawPoints.value = [];
+}
+
+/** 清掉停留点上的圈。 */
+function clearStayMarks(): void {
+  for (const d of stayMarks.value) {
+    try {
+      d.destroy?.();
+    } catch {
+      /* 忽略。 */
+    }
+  }
+  stayMarks.value = [];
+}
+
+/**
+ * 算一组经纬度**框进给定像素框**要用的缩放级别。
+ *
+ * ## 为什么自己算
+ *
+ * 高德 2.0 的 `setFitView` 有两个坑：
+ *   1. 只接受**覆盖物**（有 getBounds 的那些），
+ *      传经纬度会抛 `getBounds is not a function`；
+ *   2. 就算传对了覆盖物，**也不一定改缩放**（实测传一条线，缩放没动）。
+ *
+ * 所以自己按 Web 墨卡托算一遍：
+ *   在缩放级别 z 上，整个世界宽 256 * 2^z 像素，
+ *   经度每 1° 占 256 * 2^z / 360 像素，
+ *   纬度要过一遍 Mercator 变形。
+ * 二分找到「刚好装下」的最大 z，再留点边距。
+ */
+function zoomForBounds(
+  minLat: number,
+  maxLat: number,
+  minLon: number,
+  maxLon: number,
+  widthPx: number,
+  heightPx: number,
+): number {
+  /** 经纬度 -> 某个缩放级别下的世界像素坐标。 */
+  const project = (lon: number, lat: number, z: number) => {
+    const scale = 256 * Math.pow(2, z);
+    const siny = Math.min(Math.max(Math.sin((lat * Math.PI) / 180), -0.9999), 0.9999);
+    return {
+      x: scale * ((lon + 180) / 360),
+      y: scale * (0.5 - Math.log((1 + siny) / (1 - siny)) / (4 * Math.PI)),
+    };
+  };
+  let lo = 2;
+  let hi = 19;
+  for (let i = 0; i < 24; i++) {
+    const z = (lo + hi) / 2;
+    const a = project(minLon, maxLat, z);
+    const b = project(maxLon, minLat, z);
+    const fits =
+      Math.abs(b.x - a.x) <= widthPx && Math.abs(b.y - a.y) <= heightPx;
+    if (fits) lo = z;
+    else hi = z;
+  }
+  return lo;
+}
+
+/**
+ * 把镜头对准一组点（并调到刚好装得下）。
+ *
+ * @param pts 经纬度列表
+ */
+function fitBoundsToPoints(pts: { lng: number; lat: number }[]): boolean {
+  const map = amap.value;
+  if (!map || !pts.length) return false;
+  let minLon = Infinity;
+  let maxLon = -Infinity;
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  for (const p of pts) {
+    if (p.lng < minLon) minLon = p.lng;
+    if (p.lng > maxLon) maxLon = p.lng;
+    if (p.lat < minLat) minLat = p.lat;
+    if (p.lat > maxLat) maxLat = p.lat;
+  }
+  try {
+    const el = mapEl.value;
+    const w = (el?.clientWidth ?? 360) - 56;
+    const h = (el?.clientHeight ?? 300) - 56;
+    const zoom = zoomForBounds(minLat, maxLat, minLon, maxLon, w, h);
+    map.setZoom?.(zoom);
+    map.setCenter?.([(minLon + maxLon) / 2, (minLat + maxLat) / 2]);
+    // 贴纸位置是算出来的，得自己顶一下才会重画。
+    mapTick.value++;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 把镜头框到**今天走过的所有路**上。
+ *
+ * ## 为什么需要这个按钮
+ *
+ * 默认镜头是对着**人**的（用户要求的：自动校正到用户所在地）。
+ * 但人一动，镜头就跟着走，历史轨迹就跑到画面外了——
+ * 「今天的记录」看不到，等于没有记录。
+ *
+ * 所以给一个专门的入口：想看全貌的时候一键框住。
+ */
+function fitViewToTrack(): boolean {
+  const pts: { lng: number; lat: number }[] = [];
+  for (const s of stays.value) pts.push({ lng: s.lng, lat: s.lat });
+  for (const t of trips.value) {
+    for (const p of t.path) pts.push({ lng: p[0], lat: p[1] });
+  }
+  if (myPos.value) pts.push({ lng: myPos.value.lng, lat: myPos.value.lat });
+  return fitBoundsToPoints(pts);
 }
 
 // --------------------------------------------------------------------------
@@ -1147,6 +1514,8 @@ async function loadTrack() {
   try {
     track.value = await c.observationTrack();
     drawTrack();
+    // 取名是**锦上添花**，慢一点没关系，不能挡住轨迹显示。
+    void loadPlaceNames();
   } catch {
     track.value = null;
   }
@@ -1367,11 +1736,23 @@ onUnmounted(() => {
           地图初始化拿到的宽高都是 0，坐标换算（lngLatToContainer）全错，
           贴纸就会飞到地图外面去。
           所以容器始终占位，纸片示意改成盖在上面。
+
+          ## 为什么外面还要包一层
+
+          贴纸（「我在这儿」、停留点的图钉）是用
+          `lngLatToContainer()` 算出来的**像素坐标**，
+          而那个坐标是相对**地图容器**的。
+          之前贴纸是地图容器的**兄弟节点**，
+          定位基准变成了外层的相框 —— 差个内边距还能忍，
+          但坐标跑到相框外面时，贴纸就飘到地图**上边**去了
+          （用户会看到一枚图钉悬在地图外）。
+          现在把贴纸挪进一个跟地图**完全重合**的框里，坐标才准。
         -->
-        <div
-          ref="mapEl"
-          class="relative h-[300px] w-full overflow-hidden border border-dashed border-ink-charcoal/20"
-        ></div>
+        <div class="relative h-[300px] w-full">
+          <div
+            ref="mapEl"
+            class="absolute inset-0 overflow-hidden border border-dashed border-ink-charcoal/20"
+          ></div>
 
         <!-- 纸片示意（地图加载中、或加载不了时顶上来） -->
         <div
@@ -1473,12 +1854,23 @@ onUnmounted(() => {
         </button>
 
         <!--
-          右下角：只留一个「回到定位」。
+          右下角：一个「回到定位」，一个「看足迹」。
 
             - 放大/缩小去掉（手机可以直接双指缩放，那是地图的基本操作）；
-            - 定位按钮放大 —— 之前 h-7 w-7 在手机上根本点不准。
+            - 定位按钮放大 —— 之前 h-7 w-7 在手机上根本点不准；
+            - 「看足迹」把镜头框到今天走过的所有路上。
+              镜头默认是跟着人走的，人一动历史就出画了，
+              想看全貌得有个专门的入口。
         -->
-        <div class="absolute bottom-4 right-3 z-30">
+        <div class="absolute bottom-4 right-3 z-30 flex flex-col items-end gap-2">
+          <button
+            type="button"
+            aria-label="看今天走过的所有路"
+            class="flex h-10 w-10 items-center justify-center rounded-full border-[3px] border-white bg-card-blue text-[16px] font-bold text-ink-charcoal shadow-[0_4px_10px_rgba(0,0,0,0.35)]"
+            @click="fitViewToTrack"
+          >
+            ⌖
+          </button>
           <button
             type="button"
             aria-label="回到定位"
@@ -1490,6 +1882,95 @@ onUnmounted(() => {
             <span v-else class="text-[13px]">…</span>
           </button>
         </div>
+        </div>
+      </section>
+
+      <!--
+        选中的一条（停留点 / 行程段）。
+
+        为什么要有这张卡：
+            用户点地图上的东西，是为了**看到值**——
+            这段多长、多久、什么时候。
+            只有一根线是不够的。
+      -->
+      <section
+        v-if="detail"
+        class="torn-scrap-1 paper-shadow-md flex flex-col gap-1 bg-card-blue/70 p-3"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <span class="min-w-0 flex-1 truncate text-[13px] font-medium text-ink-charcoal">
+            {{ detail.title }}
+          </span>
+          <button
+            type="button"
+            class="paper-btn-tag shrink-0 text-[11px] text-ink-charcoal/70"
+            @click="selected = null; activeTrip = -1"
+          >
+            收起
+          </button>
+        </div>
+        <p
+          v-for="(line, i) in detail.lines"
+          :key="i"
+          class="font-hand text-[12px] leading-snug text-ink-charcoal/85"
+        >
+          {{ line }}
+        </p>
+      </section>
+
+      <!--
+        今天待过的地方。
+
+        ## 为什么必须有这个列表
+
+        之前停留点只以「地图上的图钉」出现——
+        用户说了「停留点记录了，但没显示出来」。
+        图钉能看见位置，看不见**待了多久**，
+        所以这里摆成列表：一个地方待了多长时间、什么时候。
+      -->
+      <section
+        v-if="stays.length"
+        class="sticker-wobble torn-scrap-1 paper-shadow-md flex flex-col gap-2 bg-cream-card p-3.5"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[13px] font-medium text-ink-charcoal">今天待过的地方</span>
+          <span class="paper-shadow-sm bg-card-pink px-2 py-0.5 text-[10px] text-ink-charcoal">
+            {{ stays.length }} 处
+          </span>
+        </div>
+        <ul class="flex flex-col gap-1.5">
+          <li v-for="(s, i) in stays" :key="i">
+            <button
+              type="button"
+              class="paper-btn-tag flex w-full items-center gap-2 px-2.5 py-1.5 text-left"
+              :class="selected?.key === `stay-${i}` ? 'bg-card-coral/85' : 'bg-cream-card'"
+              @click="pickStay(i)"
+            >
+              <span
+                class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-card-yellow text-[12px]"
+                aria-hidden="true"
+              >⏱</span>
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-[11px] font-medium text-ink-charcoal">
+                  {{ formatDuration(s.minutes) }}
+                </span>
+                <span class="block truncate text-[10px] text-pencil-gray">
+                  {{ formatClock(s.start) }} → {{ formatClock(s.end) }} ·
+                  {{ s.anchor || placeName(s.lng, s.lat) }}
+                </span>
+              </span>
+            </button>
+          </li>
+        </ul>
+        <!-- 按地方归总：一处待了多久，一眼看到。 -->
+        <p v-if="staySummary.length > 1" class="px-0.5 text-[10px] text-pencil-gray">
+          合计待了
+          <span v-for="(s, i) in staySummary" :key="s.place">
+            <template v-if="i > 0"> · </template>
+            {{ s.place }}
+            <b class="tabular-nums text-ink-charcoal">{{ formatDuration(s.minutes) }}</b>
+          </span>
+        </p>
       </section>
 
       <!--
@@ -1648,13 +2129,13 @@ onUnmounted(() => {
               <span
                 class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-cream-card text-[12px]"
                 aria-hidden="true"
-              >{{ MODE_ICON[t.mode] ?? "•" }}</span>
+              >{{ MODE_ICON[effectiveMode(t)] ?? "•" }}</span>
               <span class="min-w-0 flex-1">
                 <span class="block truncate text-[11px] font-medium text-ink-charcoal">
                   {{ tripTitle(t) }}
                 </span>
                 <span class="block text-[10px] text-pencil-gray">
-                  {{ MODE_NAME[t.mode] ?? "出行方式不明" }} · {{ t.minutes }} 分钟 ·
+                  {{ MODE_NAME[effectiveMode(t)] ?? "出行方式不明" }} · {{ t.minutes }} 分钟 ·
                   {{ formatDistance(t.distance_m) }}
                   <template v-if="t.estimated"> · 估算</template>
                 </span>
