@@ -41,6 +41,8 @@ interface TCEnginePlugin {
     token?: string;
     reason?: string;
   }>;
+  /** 这个**进程**起来的时刻（毫秒）。用来分「冷启动」和「从后台回来」。 */
+  processInfo(): Promise<{ startedAt: number }>;
 }
 
 interface TCNotifyPlugin {
@@ -384,4 +386,41 @@ export async function requestIgnoreBatteryOptimizations(): Promise<void> {
   } catch {
     /* 不给就算了。 */
   }
+}
+
+/**
+ * 这个进程是什么时候起来的（毫秒）。
+ *
+ * 用来分「冷启动」和「从后台回来」——
+ * 光靠网页里的标志位分不出来：系统为了省内存会把 Activity 重建，
+ * 网页整个重载，内存里的东西就没了。
+ */
+export async function processStartedAt(): Promise<number> {
+  if (!isNative()) return 0;
+  try {
+    const r = await TCEngine.processInfo();
+    return Number(r?.startedAt ?? 0);
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * 权限齐了就把后台采集**起起来**。
+ *
+ * ## 为什么 App 一启动就该记
+ *
+ * 之前只有打开「地图」页才会起采集服务——
+ * 于是用户没用过地图的那半天，**一点轨迹都没有**，
+ * 地图上自然什么都没有（「在公司呆了一上午只记了三个点」）。
+ *
+ * 足迹这种数据本来就该在后台默默记着，用户不该记得去点一下。
+ */
+export async function ensureBackgroundCollection(): Promise<boolean> {
+  const st = await locationStatus();
+  if (!st) return false;
+  // 三样缺一样都跑不起来：定位、后台定位、通知（前台服务的常驻通知）。
+  if (!st.foreground || !st.background || !st.notification) return false;
+  if (st.service_running) return true;
+  return startBackgroundLocation("system", 20_000);
 }

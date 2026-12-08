@@ -173,6 +173,8 @@ export interface AMapInstance {
   off?(event: string, cb: (e: unknown) => void): void;
   /** 折线。**核心类**，不受插件 CDN 的影响。 */
   Polyline?: new (opts: Record<string, unknown>) => AMapPolyline;
+  /** 小圆点（画原始采集点）。也是**核心类**。 */
+  CircleMarker?: new (opts: Record<string, unknown>) => AMapPolyline;
 }
 
 let loading: Promise<AMapNS> | null = null;

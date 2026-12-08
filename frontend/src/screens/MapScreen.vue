@@ -175,6 +175,9 @@ const routeLegs = ref<RouteLeg[]>([]);
 const routeInfo = ref("");
 const routing = ref(false);
 
+/** 「算一条路」这一块展开没有（默认收起来）。 */
+const routePanelOpen = ref(false);
+
 /** 刚才算路的目的地（换方式时要重算）。 */
 const routeTarget = ref<Located | null>(null);
 const routeTargetName = ref("");
@@ -202,6 +205,8 @@ const mapFallbackText = ref("底图还没加载出来");
 const mapTick = ref(0);
 /** 画出来的折线（画新的之前先把旧的清掉）。 */
 const polylines = ref<AMapPolyline[]>([]);
+/** 画出来的原始采集点。 */
+const rawPoints = ref<AMapPolyline[]>([]);
 
 // --------------------------------------------------------------------------
 
@@ -214,6 +219,32 @@ const visiblePins = computed(() => {
     lng: s.lng,
     lat: s.lat,
   }));
+});
+
+/** 今天记了多少原始点。 */
+const pointCount = computed(() => track.value?.points.length ?? 0);
+
+/**
+ * 今天各种出行方式各花了多久。
+ *
+ * 顺序按时间从多到少——多的先说。
+ */
+const modeSummary = computed(() => {
+  const acc: Record<string, number> = {};
+  for (const t of trips.value) {
+    const m = t.mode || "unknown";
+    acc[m] = (acc[m] ?? 0) + (t.minutes ?? 0);
+  }
+  return Object.entries(acc)
+    .map(([m, min]) => ({ mode: m, minutes: Math.round(min) }))
+    .sort((a, b) => b.minutes - a.minutes);
+});
+
+/** 最后一条记录是几点。 */
+const lastPointAt = computed(() => {
+  const pts = track.value?.points ?? [];
+  const last = pts[pts.length - 1];
+  return last ? formatClock(last.ts) : "";
 });
 
 /** 今天概览。 */
@@ -910,13 +941,54 @@ function clearRoute() {
  */
 function drawTrack() {
   clearPolylines();
-  const raw = (track.value?.points ?? []).map((p) => [p.lng, p.lat] as [number, number]);
-  if (raw.length >= 2 && !trips.value.length) {
-    drawLine(raw, "#E2572B", 3, false);
+  clearPoints();
+  // **原始采集点**：每一个都画出来。
+  //
+  // 为什么不能只画停留点和行程段：
+  //     停留要待够 8 分钟、行程要移动够 200 米才成段。
+  //     用户刚打开 App、或者就在一个地方待着的时候，
+  //     「什么都没有」但其实**一直在记**——
+  //     不画原始点，用户会以为 App 没在工作。
+  for (const p of track.value?.points ?? []) {
+    drawPoint(p.lng, p.lat);
   }
   for (const t of trips.value) {
     drawLine(t.path, "#E2572B", 5);
   }
+}
+
+/** 画一个原始采集点。 */
+function drawPoint(lng: number, lat: number): void {
+  const map = amap.value;
+  if (!map?.CircleMarker) return;
+  try {
+    const dot = new map.CircleMarker({
+      center: [lng, lat],
+      radius: 5,
+      strokeColor: "#E2572B",
+      strokeWeight: 1.5,
+      strokeOpacity: 0.9,
+      fillColor: "#F2A07B",
+      fillOpacity: 0.9,
+      zIndex: 30,
+    });
+    dot.setMap?.(map);
+    rawPoints.value.push(dot);
+  } catch {
+    /* 画不上就算了。 */
+  }
+}
+
+/** 清掉所有原始点。 */
+function clearPoints(): void {
+  for (const d of rawPoints.value) {
+    try {
+      d.destroy?.();
+    } catch {
+      /* 忽略。 */
+    }
+  }
+  rawPoints.value = [];
 }
 
 // --------------------------------------------------------------------------
@@ -1095,6 +1167,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   stopLiveSync();
+  clearPoints();
   clearPolylines();
   try {
     amap.value?.destroy();
@@ -1166,6 +1239,50 @@ onUnmounted(() => {
           </button>
         </div>
         <span class="washi-tape px-2 py-0.5 text-[10px] text-ink-charcoal">{{ todaySummary }}</span>
+      </div>
+
+      <!--
+        今天记了什么。
+
+        为什么要有这一条：
+            之前用户看到的是「今天还没有留下停留点」——
+            听着像「什么都没记」，其实**一直在记**，只是还没凑成停留点。
+            摆出「已记 N 个点」，用户就知道 App 在干活。
+      -->
+      <div
+        v-if="pointCount || stays.length || trips.length"
+        class="flex items-center gap-3 px-1"
+      >
+        <span class="text-[11px] text-ink-charcoal/70">
+          已记 <b class="tabular-nums text-ink-charcoal">{{ pointCount }}</b> 个点
+        </span>
+        <span class="text-[11px] text-ink-charcoal/70">
+          <b class="tabular-nums text-ink-charcoal">{{ stays.length }}</b> 个停留
+        </span>
+        <span class="text-[11px] text-ink-charcoal/70">
+          <b class="tabular-nums text-ink-charcoal">{{ trips.length }}</b> 段行程
+        </span>
+        <span v-if="lastPointAt" class="text-[10px] text-pencil-gray">
+          最后一条 {{ lastPointAt }}
+        </span>
+      </div>
+
+      <!--
+        出行方式：每种各花了多久。
+
+        「坐车」不细分开车还是公交——**速度分不出来**，
+        分不出来就不猜（见引擎那边 MODE_LABELS）。
+      -->
+      <div v-if="modeSummary.length" class="flex flex-wrap items-center gap-2 px-1">
+        <span
+          v-for="m in modeSummary"
+          :key="m.mode"
+          class="flex items-center gap-1 text-[11px] text-ink-charcoal/70"
+        >
+          <span aria-hidden="true">{{ MODE_ICON[m.mode] ?? "•" }}</span>
+          {{ MODE_NAME[m.mode] ?? "出行方式不明" }}
+          <b class="tabular-nums text-ink-charcoal">{{ m.minutes }}</b>分
+        </span>
       </div>
 
       <!--
@@ -1375,14 +1492,37 @@ onUnmounted(() => {
         </div>
       </section>
 
-      <!-- 算一条路：搜地点 -> 算路 -> 每段可点 -->
+      <!--
+        算一条路：**次要入口**，默认收起来。
+
+        为什么要留着它：
+            它算的是「从**现在**到某个地方怎么走」——
+            跟「今天实际走了哪些路」不是一回事。
+            约会的时候要用（「约在哪，怎么过去」）。
+
+        为什么不摆主位：
+            用户打开地图页想看的是**自己的记录**（停留点、行程、方式），
+            算路是偶尔才用的工具。
+      -->
       <section
         class="sticker-wobble torn-scrap-2 paper-shadow-md flex flex-col gap-2.5 bg-cream-card p-3.5"
       >
-        <div class="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          class="flex items-center justify-between gap-2"
+          @click="routePanelOpen = !routePanelOpen"
+        >
           <span class="text-[13px] font-medium text-ink-charcoal">算一条路</span>
           <span class="paper-shadow-sm bg-card-blue px-2 py-0.5 text-[10px] text-ink-charcoal">
-            {{ ROUTE_MODE_NAME[routeMode] }}
+            {{ routePanelOpen ? "收起 ▲" : "现在去某个地方 ▼" }}
+          </span>
+        </button>
+
+        <template v-if="routePanelOpen">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[12px] text-ink-charcoal">搜个地方</span>
+          <span class="paper-shadow-sm bg-card-blue px-2 py-0.5 text-[10px] text-ink-charcoal">
+            按{{ ROUTE_MODE_NAME[routeMode] }}规划（自动选的）
           </span>
         </div>
 
@@ -1479,6 +1619,7 @@ onUnmounted(() => {
             </li>
           </ul>
         </div>
+        </template>
       </section>
 
       <!--

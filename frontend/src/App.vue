@@ -48,7 +48,11 @@ import { isLoggedIn } from "./engine/account";
 import { currentBinding } from "./engine/binding";
 import { exitApp, setBackHandler, setupBackButton } from "./engine/back";
 import { setupInsets } from "./engine/insets";
-import { notifySystem } from "./engine/native";
+import {
+  ensureBackgroundCollection,
+  notifySystem,
+  processStartedAt,
+} from "./engine/native";
 import { startPairWatcher } from "./engine/pairWatcher";
 import { mePageRequest, meSubPage, type MePage } from "./engine/nav";
 import { fontClass, loadPrefs, sizeClass } from "./engine/prefs";
@@ -106,27 +110,39 @@ const INTRO_SEEN_KEY = "tc_intro_seen";
 const devOverride = ref(false);
 
 /**
- * 这个 App 进程**曾经被切到后台**。
+ * 「刚才切到后台过」的时刻（毫秒），记在 **localStorage** 里。
  *
- * ## 为什么要在意这个
+ * ## 为什么要记在 localStorage，不放内存里
  *
- * 用户说的：「软件没有清空后台时，每次打开都是重启形式，这样不对」。
+ * 系统为了省内存会把 Activity 重建 —— **网页整个重载**，
+ * 内存里的标志位就没了。于是从后台回来还是会重播启动动画。
  *
- * 切到后台再点开图标 —— 这是**回到刚才那个 App**，不是重新启动一个。
- * 这时候重播一遍启动动画（标题五张纸片落下来）等于在说「你重新装了」。
+ * 记在 localStorage 里就不会丢。
  *
- * ## 怎么判断「切到后台过」
- *
- * WebView 在 App 切到后台时会收到 `visibilitychange`（变成 hidden）。
- * 进程还活着的话，这个事件一定会来；进程被杀重开的话，
- * 页面是全新加载的，`wasBackgrounded` 自然是 false —— 那就该播启动动画。
- *
- * 所以：**冷启动播，从后台回来不播**。这正是用户要的分寸。
+ * 但光有时刻还不够：进程被杀后重开，localStorage 里还留着上次的时刻。
+ * 所以还要跟「进程启动时刻」比一下（见 processStartedAt）：
+ *   切到后台的时刻 **晚于** 进程启动的时刻 -> 是回来的，不是新的。
  */
-let wasBackgrounded = false;
+const RESUME_FLAG = "tc_bg_at";
 
 /** 启动页要不要跳过（从后台回来时跳过）。 */
 const skipLaunch = ref(false);
+
+function markBackgrounded(): void {
+  try {
+    localStorage.setItem(RESUME_FLAG, String(Date.now()));
+  } catch {
+    /* 存不了就存不了（最多多播一次动画）。 */
+  }
+}
+
+function backgroundedAt(): number {
+  try {
+    return Number(localStorage.getItem(RESUME_FLAG) ?? "0") || 0;
+  } catch {
+    return 0;
+  }
+}
 
 function introSeen(): boolean {
   try {
@@ -252,20 +268,35 @@ async function decideStart() {
   goto("main");
 }
 
+/**
+ * 从后台回到前台。
+ *
+ * 两件事：
+ *   1. **后台采集得还活着**——系统为了省内存可能把服务杀了，
+ *      回来就得起一次（不然用户「在公司待了一上午」却只有几个点）。
+ *   2. 什么提示都不弹——回来就是回到刚才那屏。
+ */
+async function onResume(): Promise<void> {
+  void ensureBackgroundCollection();
+}
+
 // ---------------------------------------------------------------- 配对推送
 
 let stopWatcher: (() => void) | null = null;
 let stopInsets: (() => void) | null = null;
 let stopBack: (() => void) | null = null;
 
-onMounted(() => {
+onMounted(async () => {
   // 记着「切到后台过」这件事。
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") wasBackgrounded = true;
+    if (document.visibilityState === "hidden") markBackgrounded();
+    else void onResume();
   });
 
   // 从后台回来的：**不重播启动动画**，直接回到刚才那屏。
-  if (wasBackgrounded) {
+  const bgAt = backgroundedAt();
+  const procStart = await processStartedAt();
+  if (bgAt > 0 && (procStart === 0 || bgAt > procStart)) {
     skipLaunch.value = true;
     void decideStart();
   }
@@ -303,6 +334,9 @@ onMounted(() => {
     mePageRequest.value = "";
     openMeSub(v, from);
   });
+
+  // 足迹这种数据该在后台默默记着，用户不该记得去点一下地图。
+  void ensureBackgroundCollection();
 
   stopWatcher = startPairWatcher({
     onRequest: (r) => {

@@ -16,8 +16,17 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import androidx.work.Constraints;
+import androidx.work.ExistingPeriodicWorkPolicy;
+import androidx.work.NetworkType;
+import androidx.work.PeriodicWorkRequest;
+import androidx.work.WorkManager;
+
+import com.thirdchair.location.KeepAliveWorker;
 import com.thirdchair.location.LocationForegroundService;
 import com.thirdchair.location.LocationPermissionManager;
+
+import java.util.concurrent.TimeUnit;
 
 /**
  * 后台定位采集的控制面。
@@ -49,6 +58,9 @@ public class TCLocationPlugin extends Plugin {
     private static final String ENGINE_PREFS = "tc_engine";
     private static final String KEY_BASE_URL = "base_url";
     private static final String KEY_TOKEN = "token";
+
+    /** 保活任务的唯一名字（WorkManager 靠它去重）。 */
+    private static final String KEEP_ALIVE_WORK = "tc_location_keepalive";
 
     /** 采集用的地图供应商（用户选的那家）。 */
     private static final String LOC_PREFS = "tc_location_prefs";
@@ -106,6 +118,7 @@ public class TCLocationPlugin extends Plugin {
         // Kotlin 的 companion object 里的方法，从 Java 要写成 Companion.xxx
         LocationForegroundService.Companion.start(
                 getContext(), provider, baseUrl, token, interval, "");
+        scheduleKeepAlive();
         call.resolve();
     }
 
@@ -113,7 +126,47 @@ public class TCLocationPlugin extends Plugin {
     @PluginMethod
     public void stop(PluginCall call) {
         LocationForegroundService.Companion.stop(getContext());
+        cancelKeepAlive();
         call.resolve();
+    }
+
+    /**
+     * 排上保活兜底：每 15 分钟查一次服务还在不在。
+     *
+     * ## 为什么需要它
+     *
+     * 前台服务在大多数情况下是稳的，但国产 ROM 的「一键清理」、
+     * 系统的内存回收、厂商的省电策略都可能把它干掉。
+     * 这时候**用户什么都察觉不到**——只是「行程记录好像没更新了」。
+     *
+     * 之前 KeepAliveWorker 写好了却**没人排它**，等于没有。
+     */
+    private void scheduleKeepAlive() {
+        try {
+            PeriodicWorkRequest req = new PeriodicWorkRequest.Builder(
+                    KeepAliveWorker.class, 15, TimeUnit.MINUTES)
+                    .setConstraints(new Constraints.Builder()
+                            .setRequiredNetworkType(NetworkType.NOT_REQUIRED)
+                            .build())
+                    .build();
+            WorkManager.getInstance(getContext()).enqueueUniquePeriodicWork(
+                    KEEP_ALIVE_WORK,
+                    ExistingPeriodicWorkPolicy.KEEP,
+                    req);
+        } catch (Exception e) {
+            // 排不上就算了——前台服务本身还在跑，只是不保活。
+            android.util.Log.w("TCLocation", "保活任务没排上: " + e.getMessage());
+        }
+    }
+
+    /** 停采集就把保活任务也撤了（用户说别记了，就别再拉起来）。 */
+    private void cancelKeepAlive() {
+        try {
+            WorkManager.getInstance(getContext())
+                    .cancelUniqueWork(KEEP_ALIVE_WORK);
+        } catch (Exception e) {
+            android.util.Log.w("TCLocation", "保活任务没撤掉: " + e.getMessage());
+        }
     }
 
     /**

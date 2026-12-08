@@ -166,6 +166,10 @@ dependencies {
     // 三家的具体实现在 :thirdchair-location-providers，
     // 那个模块要闭源 AAR 才编得过，所以默认没接进来。
     implementation project(':thirdchair-location')
+    // 保活兜底用的 WorkManager。
+    // （:thirdchair-location 里也有，但它是 implementation，不对外暴露，
+    //   所以 app 这一侧要自己声明一次。）
+    implementation "androidx.work:work-runtime:2.9.1"
 }
 
 apply from: 'capacitor.build.gradle'
