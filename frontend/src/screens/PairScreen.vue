@@ -36,6 +36,7 @@ import {
   type Binding,
 } from "@/engine/binding";
 import { onBindRequest, onBindResult } from "@/engine/pairWatcher";
+import QrCode from "@/components/QrCode.vue";
 
 const emit = defineEmits<{
   (e: "done"): void;    // 配好了 → 进对话
@@ -489,23 +490,12 @@ onUnmounted(() => {
                 aria-label="扫码配对"
                 @click="scan"
               >
-                <svg class="h-20 w-20 text-ink-charcoal" viewBox="0 0 36 36" fill="currentColor" aria-hidden="true">
-                  <rect x="2" y="2" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2" />
-                  <rect x="5" y="5" width="4" height="4" />
-                  <rect x="24" y="2" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2" />
-                  <rect x="27" y="5" width="4" height="4" />
-                  <rect x="2" y="24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2" />
-                  <rect x="5" y="27" width="4" height="4" />
-                  <rect x="15" y="4" width="3" height="3" />
-                  <rect x="15" y="10" width="5" height="3" />
-                  <rect x="14" y="16" width="8" height="3" />
-                  <rect x="4" y="15" width="6" height="3" />
-                  <rect x="25" y="16" width="6" height="3" />
-                  <rect x="16" y="24" width="4" height="4" />
-                  <rect x="24" y="24" width="4" height="4" />
-                  <rect x="30" y="28" width="4" height="6" />
-                  <rect x="22" y="30" width="5" height="4" />
-                </svg>
+                <!--
+                  **真二维码**（之前那张是手绘的，扫不出来）。
+                  内容是 `thirdchair://join?code=…`，
+                  对方扫了直接进配对流程。
+                -->
+                <QrCode :text="invite?.uri ?? ''" :size="132" />
                 <span class="text-[11px] text-ink-charcoal">点击二维码扫一扫</span>
               </button>
 

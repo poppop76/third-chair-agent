@@ -26,6 +26,8 @@ import { computed, onMounted, ref } from "vue";
 import { showToast } from "@/engine/toast";
 
 import { EngineClient } from "@/engine/client";
+import SlideSwitch from "@/components/SlideSwitch.vue";
+import VendorIcon from "@/components/VendorIcon.vue";
 import { engineConfig } from "@/engine/native";
 import type { ModelProviderView, ProvidersView } from "@/engine/types";
 
@@ -49,6 +51,14 @@ const providers = computed<ModelProviderView[]>(
   () => view.value?.model.providers ?? [],
 );
 const activeId = computed(() => view.value?.model.active ?? "");
+
+/**
+ * **配好了的**（存过 Key 的那些）。
+ *
+ * 上面那一栏放的就是它们——配好的才值得单独列出来，
+ * 剩下的只是「还没配的清单」。
+ */
+const configured = computed(() => providers.value.filter((p) => p.has_key));
 
 /** 正在看详情的那家。 */
 const detail = computed(
@@ -118,15 +128,15 @@ async function saveAll(next: ProvidersView) {
   }
 }
 
-/** 启用 / 停用一家。 */
-async function toggleProvider(p: ModelProviderView) {
+/** 启用 / 停用一家（上面的滑动开关用）。 */
+async function setEnabled(p: ModelProviderView, enabled: boolean) {
   if (!view.value) return;
   const next: ProvidersView = {
     ...view.value,
     model: {
       ...view.value.model,
       providers: view.value.model.providers.map((x) =>
-        x.id === p.id ? { ...x, enabled: !x.enabled } : x,
+        x.id === p.id ? { ...x, enabled } : x,
       ),
     },
   };
@@ -148,25 +158,6 @@ async function activate(p: ModelProviderView) {
   }
 }
 
-/** 往上挪 / 往下挪。 */
-async function move(p: ModelProviderView, dir: -1 | 1) {
-  if (!view.value) return;
-  const list = [...view.value.model.providers];
-  const i = list.findIndex((x) => x.id === p.id);
-  const j = i + dir;
-  if (i < 0 || j < 0 || j >= list.length) return;
-  const tmp = list[i]!;
-  list[i] = list[j]!;
-  list[j] = tmp;
-  const next: ProvidersView = {
-    ...view.value,
-    model: {
-      ...view.value.model,
-      providers: list.map((x, k) => ({ ...x, order: k })),
-    },
-  };
-  await saveAll(next);
-}
 
 // --------------------------------------------------------------------------
 // 详情
@@ -235,6 +226,36 @@ async function saveDetail() {
   }
 }
 
+/**
+ * 把输入框里的 Key 先存起来。
+ *
+ * ## 为什么必须先存
+ *
+ * 用户填完 Key 直接点「获取模型」是很自然的动作——
+ * 但如果这时 Key 还在输入框里、没进保管库，
+ * 后端拿不到它，请求就带着空 Key 去厂商那边 -> 401。
+ *
+ * 报错信息会是「Key 不对」，而用户明明刚填了——
+ * **这个反馈是骗人的**。所以先存，再调。
+ *
+ * @returns 有没有存成功
+ */
+async function saveKeyIfAny(): Promise<boolean> {
+  const c = await ensureClient();
+  const p = detail.value;
+  if (!c || !p) return false;
+  const v = apiKey.value.trim();
+  if (!v) return true;          // 没填就当没这回事
+  try {
+    await c.setProviderKey("model", p.id, v);
+    apiKey.value = "";
+    return true;
+  } catch (err) {
+    showToast(`Key 没存上：${(err as Error).message}`, "error");
+    return false;
+  }
+}
+
 /** 问厂商要模型清单。 */
 async function fetchModels() {
   const c = await ensureClient();
@@ -242,6 +263,8 @@ async function fetchModels() {
   if (!c || !p) return;
   busy.value = true;
   try {
+    // 先把刚填的 Key 存上——不然请求带的是空 Key。
+    if (!(await saveKeyIfAny())) return;
     const r = await c.fetchProviderModels(p.id);
     if (!r.models.length) {
       showToast("这家没给出模型清单，手填就行", "warn");
@@ -383,6 +406,8 @@ async function testConnection() {
   if (!c || !p) return;
   busy.value = true;
   try {
+    // 同样先存 Key。
+    if (!(await saveKeyIfAny())) return;
     const r = await c.testProvider("model", p.id);
     showToast(r.message ?? "连上了", "success");
   } catch (err) {
@@ -406,94 +431,124 @@ function restoreDefault() {
   <div class="flex flex-col gap-3.5">
     <!-- ============ 列表页 ============ -->
     <template v-if="!detail">
+      <!--
+        上面一栏：**配好了的模型**。
+
+        为什么要单独一栏：
+            19 家厂商摆一屏，用户找不到「我现在用的是哪家」。
+            配好了的才值得单独列——它就是「我现在在用什么」。
+      -->
       <section
+        v-if="configured.length"
         class="sticker-wobble torn-scrap-2 paper-shadow-md relative flex flex-col gap-2.5 bg-cream-card p-3.5"
       >
         <span class="washi-tape absolute -top-1.5 right-6 z-20 h-3 w-8 rotate-12" aria-hidden="true" />
         <div class="flex items-center justify-between gap-2">
-          <h2 class="text-[14px] font-medium text-ink-charcoal">模型供应商</h2>
+          <h2 class="text-[14px] font-medium text-ink-charcoal">配好的模型</h2>
+          <span class="paper-shadow-sm bg-card-coral px-2 py-0.5 text-[10px] text-neutral-950">
+            {{ configured.length }} 个
+          </span>
+        </div>
+        <ul class="flex flex-col gap-2">
+          <li
+            v-for="p in configured"
+            :key="p.id"
+            class="paper-shadow-sm flex items-center gap-2.5 bg-cream-card/90 px-2.5 py-2"
+            :class="activeId === p.id ? 'ring-2 ring-card-coral' : ''"
+          >
+            <VendorIcon :id="p.id" :size="30" />
+            <button
+              type="button"
+              class="min-w-0 flex-1 text-left"
+              @click="openDetail(p)"
+            >
+              <span class="flex items-center gap-1.5">
+                <span class="truncate text-[13px] font-medium text-ink-charcoal">{{ p.name }}</span>
+                <span
+                  v-if="activeId === p.id"
+                  class="paper-shadow-sm shrink-0 bg-card-coral px-1.5 py-0.5 text-[9px] font-medium text-neutral-950"
+                  >在用</span
+                >
+              </span>
+              <span class="block truncate text-[10px] text-pencil-gray">{{ p.base_url }}</span>
+            </button>
+            <button
+              v-if="activeId !== p.id"
+              type="button"
+              class="paper-btn-tag shrink-0 px-2 py-1 text-[10px] text-ink-charcoal/80"
+              @click="activate(p)"
+            >
+              用这家
+            </button>
+            <!--
+              开关做成**左右滑动**的：
+              拖到哪儿就是哪儿，拖一半松手会弹回去——
+              一眼就知道「没开成」，不用点完才知道。
+            -->
+            <SlideSwitch
+              :model-value="p.enabled"
+              :label="`${p.name} 启用`"
+              @update:model-value="(v: boolean) => setEnabled(p, v)"
+            />
+          </li>
+        </ul>
+        <p class="text-[10px] leading-snug text-pencil-gray">
+          滑动开关可以停用某一家（停了就不参与对话），但不删配置——
+          滑回来还能用。
+        </p>
+      </section>
+
+      <!--
+        下面一栏：**全部厂商**，只管「配置」。
+
+        这里**不放开关**——开关在上面那一栏（配好了的才有意义）。
+        这一栏的职责就一件事：选一家、去配它。
+      -->
+      <section
+        class="sticker-wobble torn-scrap-1 paper-shadow-md relative flex flex-col gap-2.5 bg-cream-card p-3.5"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="text-[14px] font-medium text-ink-charcoal">模型厂商</h2>
           <span class="paper-shadow-sm bg-card-blue px-2 py-0.5 text-[10px] text-ink-charcoal">
             用你自己的 Key
           </span>
         </div>
         <p class="font-hand text-[12px] leading-snug text-pencil-gray">
           开源项目不替你付模型钱。选一家、填上你自己的 Key，就能聊了。
-          点进去能改地址、挑模型。
+          官方地址已经填好了，不用自己查。
         </p>
 
-        <ul class="flex flex-col gap-2">
-          <li v-for="(p, i) in providers" :key="p.id">
-            <div
-              class="paper-shadow-sm flex items-center gap-2 bg-cream-card/90 px-2.5 py-2"
-              :class="activeId === p.id ? 'ring-2 ring-card-coral' : ''"
+        <ul class="flex flex-col gap-1.5">
+          <li
+            v-for="p in providers"
+            :key="p.id"
+            class="flex items-center gap-2.5 bg-cream-card/90 px-2.5 py-2"
+          >
+            <VendorIcon :id="p.id" :size="28" />
+            <button
+              type="button"
+              class="min-w-0 flex-1 text-left"
+              @click="openDetail(p)"
             >
-              <!-- 排序 -->
-              <span class="flex shrink-0 flex-col">
-                <button
-                  type="button"
-                  aria-label="上移"
-                  class="px-1 text-[9px] leading-none text-ink-charcoal/60 disabled:opacity-30"
-                  :disabled="i === 0 || busy"
-                  @click="move(p, -1)"
+              <span class="flex items-center gap-1.5">
+                <span class="truncate text-[12px] font-medium text-ink-charcoal">{{ p.name }}</span>
+                <span
+                  v-if="p.has_key"
+                  class="paper-shadow-sm shrink-0 bg-card-blue/70 px-1.5 py-0.5 text-[9px] text-ink-charcoal"
+                  >已配</span
                 >
-                  ▲
-                </button>
-                <button
-                  type="button"
-                  aria-label="下移"
-                  class="px-1 text-[9px] leading-none text-ink-charcoal/60 disabled:opacity-30"
-                  :disabled="i === providers.length - 1 || busy"
-                  @click="move(p, 1)"
-                >
-                  ▼
-                </button>
               </span>
-
-              <button
-                type="button"
-                class="min-w-0 flex-1 text-left"
-                @click="openDetail(p)"
-              >
-                <span class="flex items-center gap-1.5">
-                  <span class="truncate text-[13px] font-medium text-ink-charcoal">{{ p.name }}</span>
-                  <span
-                    v-if="activeId === p.id"
-                    class="paper-shadow-sm shrink-0 bg-card-coral px-1.5 py-0.5 text-[9px] font-medium text-neutral-950"
-                    >在用</span
-                  >
-                </span>
-                <span class="block truncate text-[10px] text-pencil-gray">
-                  {{ p.base_url || "还没填地址" }}
-                </span>
-                <span class="mt-0.5 flex items-center gap-1.5">
-                  <span
-                    v-if="p.has_key"
-                    class="paper-shadow-sm bg-card-blue/70 px-1.5 py-0.5 text-[9px] text-ink-charcoal"
-                    >Key 已配</span
-                  >
-                  <span class="text-[10px] text-pencil-gray">{{ p.models.length }} 个模型</span>
-                </span>
-              </button>
-
-              <span class="flex shrink-0 flex-col items-end gap-1">
-                <button
-                  type="button"
-                  class="paper-btn-tag paper-shadow-sm px-2 py-0.5 text-[10px]"
-                  :class="p.enabled ? 'bg-card-yellow text-ink-charcoal' : 'bg-cream-card text-pencil-gray'"
-                  @click="toggleProvider(p)"
-                >
-                  {{ p.enabled ? "开着" : "关着" }}
-                </button>
-                <button
-                  v-if="activeId !== p.id"
-                  type="button"
-                  class="paper-btn-tag px-2 py-0.5 text-[10px] text-ink-charcoal/70"
-                  @click="activate(p)"
-                >
-                  用这家
-                </button>
+              <span class="block truncate text-[10px] text-pencil-gray">
+                {{ p.base_url || "还没填地址" }}
               </span>
-            </div>
+            </button>
+            <button
+              type="button"
+              class="paper-btn-tag paper-shadow-sm shrink-0 px-2.5 py-1 text-[11px] text-ink-charcoal"
+              @click="openDetail(p)"
+            >
+              配置
+            </button>
           </li>
         </ul>
 

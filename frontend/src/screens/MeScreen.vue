@@ -33,29 +33,30 @@ import PersonalitySettings from "@/components/settings/PersonalitySettings.vue";
 import { EngineClient } from "@/engine/client";
 import { currentBinding, type Binding } from "@/engine/binding";
 import { checkPermissions, engineConfig } from "@/engine/native";
-import { mePageRequest } from "@/engine/nav";
+import { meSubPage, type MePage } from "@/engine/nav";
 import { loadPrefs, savePrefs, type FontMode, type Prefs, type SizeMode } from "@/engine/prefs";
 import type { ModelConfigView } from "@/engine/types";
 
 const emit = defineEmits<{
   (e: "change", tab: "chat" | "map" | "memory" | "me"): void;
   (e: "pair"): void;
+  /** 打开某个子页（App.vue 负责把它压进返回栈）。 */
+  (e: "open-sub", page: MePage): void;
+  /** 退出子页。 */
+  (e: "close-sub"): void;
 }>();
 
-/** 二级页面。root = 一级页。 */
-type Page = "root" | SubPage;
-/** 二级页面。 */
-type SubPage =
-  | "profile"
-  | "persona"
-  | "personality"
-  | "model"
-  | "appearance"
-  | "permissions"
-  | "map"
-  | "data";
+/**
+ * 二级页面。
+ *
+ * **状态放在 `engine/nav.ts` 里**（`meSubPage`），不在这个组件里——
+ * 因为**系统返回键**也要能退子页，而返回键的处理在 App.vue。
+ * 状态藏在组件里的话，App.vue 就不知道该退到哪，只能整个退出 App。
+ */
+type SubPage = MePage;
 
-const page = ref<Page>("root");
+/** 当前子页。空串 = 一级页。 */
+const page = ref<SubPage | "">("");
 
 
 const prefs = ref<Prefs>(loadPrefs());
@@ -231,26 +232,23 @@ const PAGE_TITLES: Record<SubPage, string> = {
 };
 
 function open(p: SubPage) {
-  page.value = p;
+  // 交给 App.vue：它才知道该往返回栈里压什么，
+  // 返回键才能退到「进这个子页之前所在的地方」。
+  emit("open-sub", p);
 }
 
-// 别的屏（比如对话页降级时）请求「去某个设置页」。
-//
-// **immediate 是必须的**：请求可能发生在「我的」页还没挂载的时候
-// （比如从对话页跳过来——那时候「我的」页是 v-if 着的，组件根本不在）。
-// immediate 让它在挂载那一刻就把积压的请求补上。
+function back() {
+  emit("close-sub");
+}
+
+// 外部改了子页（App.vue 那边按返回键退回来的），这里跟着变。
 watch(
-  mePageRequest,
+  meSubPage,
   (v) => {
-    if (!v) return;
     page.value = v;
-    mePageRequest.value = "";
   },
   { immediate: true },
 );
-function back() {
-  page.value = "root";
-}
 
 // ---------------------------------------------------------------- 滚动联动
 //
@@ -301,7 +299,7 @@ onUnmounted(() => {
     <!-- 固定顶部剪纸导航 -->
     <header class="relative z-20 flex shrink-0 items-center justify-between gap-2 px-4 pb-2 pt-5">
       <button
-        v-if="page !== 'root'"
+        v-if="page"
         type="button"
         class="paper-btn-tag paper-shadow-sm -rotate-1 bg-cream-card px-3 py-1 text-[13px] text-ink-charcoal"
         @click="back"
@@ -327,7 +325,7 @@ onUnmounted(() => {
         >
       </div>
       <span class="washi-tape rotate-1 px-2 py-0.5 text-[10px] leading-none text-ink-charcoal">
-        {{ page === "root" ? "本地锁存 · 全部可调" : PAGE_TITLES[page as SubPage] }}
+        {{ page ? PAGE_TITLES[page as SubPage] : "本地锁存 · 全部可调" }}
       </span>
     </header>
 
@@ -336,7 +334,7 @@ onUnmounted(() => {
       @scroll.passive="onScroll"
     >
       <!-- ================= 一级页 ================= -->
-      <template v-if="page === 'root'">
+      <template v-if="!page">
         <!--
           顶部：配对状态。
 

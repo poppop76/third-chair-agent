@@ -1,23 +1,19 @@
 /**
- * 跨屏的「去某个设置页」请求。
+ * 跨屏导航：设置子页 + 「去某个设置页」的请求。
  *
- * ## 为什么需要它
+ * ## 为什么设置子页的状态要提到这里
  *
- * 对话页降级时会提示「去「我的 → 模型与 API」填一下」——
- * 但让用户自己找过去，等于把活推给用户。
+ * 因为**系统返回键**也要能退子页。
  *
- * 这个模块就是一个**一次性的跳转请求**：
- *   1. 别的屏调 `requestMePage("model")`；
- *   2. 「我的」页 watch 到它，跳过去，然后把请求清空。
+ * 返回键在原生侧（MainActivity → TCBackPlugin → 网页），
+ * 网页侧决定「退到哪」。如果子页的状态藏在 MeScreen 内部，
+ * App.vue 就不知道该退到哪——只能整个退出 App。
  *
- * ## 为什么不走路由
- *
- * 这个 App 没有 vue-router（见 App.vue 的说明：8 个屏，ref 就够）。
- * 这里也一样——一个 ref 加上一个 watch。
+ * 所以：状态放在这里，App.vue 和 MeScreen 都看它。
  */
 import { ref } from "vue";
 
-/** 「我的」页的二级页面。跟 MeScreen 的 SubPage 对齐。 */
+/** 「我的」页的二级页面。 */
 export type MePage =
   | "profile"
   | "persona"
@@ -28,7 +24,10 @@ export type MePage =
   | "map"
   | "data";
 
-/** 待处理的跳转请求。空串 = 没有。 */
+/** 当前打开的设置子页。空串 = 在「我的」主页面。 */
+export const meSubPage = ref<MePage | "">("");
+
+/** 待处理的跳转请求（跳过去之后要清空）。 */
 export const mePageRequest = ref<MePage | "">("");
 
 /** 请求「我的」页跳到某个二级页。 */

@@ -1,6 +1,8 @@
 package com.thirdchair;
 
+import android.os.Build;
 import android.os.Bundle;
+import android.window.OnBackInvokedDispatcher;
 import android.util.Log;
 import android.view.Window;
 
@@ -107,25 +109,55 @@ public class MainActivity extends BridgeActivity {
     }
 
     /**
-     * 系统返回键。
+     * 系统返回键 —— 包括**侧边滑动返回**。
      *
-     * 用 OnBackPressedDispatcher（不是过时的 onBackPressed）——
-     * Android 13+ 的预测性返回走的就是它。
+     * ## 为什么要注册两个
      *
-     * 规则在网页里（它知道当前在哪个屏）：
-     * 配对页退回主界面、登录页退回介绍页、主界面退出 App。
+     * Android 13（API 33）起，manifest 里写了
+     * `android:enableOnBackInvokedCallback="true"` 之后，
+     * **旧的 OnBackPressedCallback 就不再收到返回事件了**——
+     * 系统改走 OnBackInvokedDispatcher 那条路。
+     *
+     * 之前只注册了旧的。结果就是：
+     *   - 底部手势条能返回（走 OnBackPressedCallback）；
+     *   - **侧边滑动返回没反应**（走 OnBackInvokedDispatcher，没人接）。
+     *
+     * 所以两个都要注册，并且**按系统版本分开**：
+     *   - Android 13+ -> OnBackInvokedCallback（含侧滑）
+     *   - Android 12 及以下 -> OnBackPressedCallback
+     *
+     * ## 规则在网页里
+     *
+     * 配对页退回主界面、登录页退回介绍页、设置子页退回设置主页面、
+     * 主界面退出 App。网页知道现在在哪个屏，所以规则写在那边。
      * 网页没接管的时候，这里 finish()，App 正常退出。
      */
     private void setupBackButton() {
-        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
-            @Override
-            public void handleOnBackPressed() {
-                if (TCBackPlugin.fire()) {
-                    return;
-                }
-                // 网页不处理 -> 退出 App。
-                finish();
-            }
-        });
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // Android 13+：侧滑返回走这里。
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::onBackInvoked);
+        } else {
+            // Android 12 及以下：只有旧的这条路。
+            getOnBackPressedDispatcher().addCallback(this,
+                    new OnBackPressedCallback(true) {
+                        @Override
+                        public void handleOnBackPressed() {
+                            onBackInvoked();
+                        }
+                    });
+        }
+    }
+
+    /**
+     * 真正的返回处理。
+     *
+     * 网页接管了就 return true（原生别动）；没接管就退出 App。
+     */
+    private void onBackInvoked() {
+        if (TCBackPlugin.fire()) {
+            return;
+        }
+        finish();
     }
 }

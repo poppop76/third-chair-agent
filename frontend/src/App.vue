@@ -33,7 +33,7 @@
  *   配对页 -> [主界面]      退回 Tab 区
  *   主界面 -> []            退出 App
  */
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 
 import LaunchScreen from "./components/LaunchScreen.vue";
 import ToastHost from "./components/ToastHost.vue";
@@ -50,6 +50,7 @@ import { exitApp, setBackHandler, setupBackButton } from "./engine/back";
 import { setupInsets } from "./engine/insets";
 import { notifySystem } from "./engine/native";
 import { startPairWatcher } from "./engine/pairWatcher";
+import { mePageRequest, meSubPage, type MePage } from "./engine/nav";
 import { fontClass, loadPrefs, sizeClass } from "./engine/prefs";
 import { items as toastItems } from "./engine/toast";
 import { APP_VERSION } from "./version";
@@ -57,6 +58,31 @@ import { APP_VERSION } from "./version";
 type Tab = "chat" | "map" | "memory" | "me";
 /** 屏。`main` 表示在 Tab 区里。 */
 type Screen = "launch" | "intro" | "login" | "pair" | "main";
+
+/**
+ * 返回栈的每一项 = **返回时要去哪**。
+ *
+ * - `"intro"` / `"login"` / `"pair"`：流程屏
+ * - `"main:chat"`：某个 Tab
+ * - `"main:me:model"`：某个 Tab 里的某个设置子页
+ *
+ * ## 为什么设置子页也要进栈
+ *
+ * 系统返回键必须能退子页——不然在「模型与 API」里按返回，
+ * 整个 App 直接退出（用户以为按返回只是退出这一页）。
+ *
+ * ## 为什么写成 "main:me" 这种带前缀的字符串
+ *
+ * 因为 Tab 和屏要**一起**记（回到 Tab 的同时要回到某个子页）。
+ * 用一个字符串比用嵌套对象省事，解析也就一行。
+ */
+type Ret =
+  | "intro"
+  | "login"
+  | "pair"
+  | "main"
+  | `main:${Tab}`
+  | `main:${Tab}:${MePage}`;
 
 const screen = ref<Screen>("launch");
 const tab = ref<Tab>("chat");
@@ -67,7 +93,7 @@ const tab = ref<Tab>("chat");
  * 每一项是「返回时要去哪」。不是「从哪来」——
  * 因为配对页的返回目标是主界面（Tab 区），不是来处。
  */
-const backStack = ref<Screen[]>([]);
+const backStack = ref<Ret[]>([]);
 
 /** 字体/字号偏好：全局生效，所以挂在根上。 */
 const prefs = ref(loadPrefs());
@@ -78,6 +104,29 @@ const INTRO_SEEN_KEY = "tc_intro_seen";
 
 /** 开发通道（?flow= / ?screen=）指定过要去哪。 */
 const devOverride = ref(false);
+
+/**
+ * 这个 App 进程**曾经被切到后台**。
+ *
+ * ## 为什么要在意这个
+ *
+ * 用户说的：「软件没有清空后台时，每次打开都是重启形式，这样不对」。
+ *
+ * 切到后台再点开图标 —— 这是**回到刚才那个 App**，不是重新启动一个。
+ * 这时候重播一遍启动动画（标题五张纸片落下来）等于在说「你重新装了」。
+ *
+ * ## 怎么判断「切到后台过」
+ *
+ * WebView 在 App 切到后台时会收到 `visibilitychange`（变成 hidden）。
+ * 进程还活着的话，这个事件一定会来；进程被杀重开的话，
+ * 页面是全新加载的，`wasBackgrounded` 自然是 false —— 那就该播启动动画。
+ *
+ * 所以：**冷启动播，从后台回来不播**。这正是用户要的分寸。
+ */
+let wasBackgrounded = false;
+
+/** 启动页要不要跳过（从后台回来时跳过）。 */
+const skipLaunch = ref(false);
 
 function introSeen(): boolean {
   try {
@@ -96,12 +145,16 @@ function markIntroSeen() {
 }
 
 /** 去某一屏，并指定「返回时去哪」。 */
-function goto(next: Screen, backTo: Screen[] = []) {
+function goto(next: Screen, backTo: Ret[] = []) {
   screen.value = next;
   backStack.value = backTo;
 }
 
-/** 返回键。栈空了就退出 App。 */
+/**
+ * 返回键。
+ *
+ * 栈空了就退出 App；栈里有东西就退到那里。
+ */
 function back() {
   const prev = backStack.value[backStack.value.length - 1];
   if (!prev) {
@@ -109,7 +162,43 @@ function back() {
     return;
   }
   backStack.value = backStack.value.slice(0, -1);
-  screen.value = prev;
+  if (prev === "intro" || prev === "login" || prev === "pair") {
+    screen.value = prev;
+    return;
+  }
+  if (prev === "main") {
+    screen.value = "main";
+    return;
+  }
+  const parts = prev.split(":");
+  tab.value = parts[1] as Tab;
+  screen.value = "main";
+  meSubPage.value = (parts[2] as MePage) || "";
+}
+
+/** 打开「我的」里的某个子页。返回时回到 fromTab 原来所在的地方。 */
+function openMeSub(page: MePage, fromTab: Tab = tab.value) {
+  backStack.value = [...backStack.value, `main:${fromTab}` as Ret];
+  tab.value = "me";
+  screen.value = "main";
+  meSubPage.value = page;
+}
+
+/**
+ * 退出设置子页（子页里的「‹ 返回」按钮）。
+ *
+ * 走**同一个**返回栈——不然「按钮返回」和「系统返回键」会退到不同地方，
+ * 用户会觉得这 App 精神分裂。
+ */
+function closeMeSub() {
+  const last = backStack.value[backStack.value.length - 1];
+  if (last && last.startsWith("main:")) {
+    backStack.value = backStack.value.slice(0, -1);
+    const parts = last.split(":");
+    tab.value = parts[1] as Tab;
+  }
+  meSubPage.value = "";
+  screen.value = "main";
 }
 
 function goTab(next: Tab) {
@@ -117,6 +206,8 @@ function goTab(next: Tab) {
   screen.value = "main";
   // 切 Tab 不进返回栈——在「我的」里翻到「对话」不该能退回去。
   backStack.value = [];
+  // 换 Tab 就退出设置子页（子页属于「我的」）。
+  meSubPage.value = "";
 }
 
 /** 去配对页。返回时回主界面。 */
@@ -168,6 +259,17 @@ let stopInsets: (() => void) | null = null;
 let stopBack: (() => void) | null = null;
 
 onMounted(() => {
+  // 记着「切到后台过」这件事。
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") wasBackgrounded = true;
+  });
+
+  // 从后台回来的：**不重播启动动画**，直接回到刚才那屏。
+  if (wasBackgrounded) {
+    skipLaunch.value = true;
+    void decideStart();
+  }
+
   stopInsets = setupInsets();
   stopBack = setupBackButton();
   setBackHandler(() => {
@@ -192,6 +294,15 @@ onMounted(() => {
     screen.value = f;
     devOverride.value = true;
   }
+
+  // 别的屏请求「去某个设置页」（比如对话页降级时的「去填一下」）。
+  // 请求**带上来源 Tab**，返回时才回得去原处。
+  watch(mePageRequest, (v) => {
+    if (!v) return;
+    const from = tab.value;
+    mePageRequest.value = "";
+    openMeSub(v, from);
+  });
 
   stopWatcher = startPairWatcher({
     onRequest: (r) => {
@@ -234,8 +345,13 @@ onUnmounted(() => {
       错误和成功长得一模一样——用户根本看不出出了什么事。
     -->
     <ToastHost :items="toastItems" />
-    <!-- 启动页 -->
-    <LaunchScreen v-if="screen === 'launch'" @done="decideStart" />
+    <!--
+      启动页。
+
+      **从后台回来时跳过**（skipLaunch）—— 那是「回到刚才那个 App」，
+      不是「重新启动」。
+    -->
+    <LaunchScreen v-if="screen === 'launch' && !skipLaunch" @done="decideStart" />
 
     <!-- 流程屏 -->
     <IntroScreen
@@ -258,6 +374,12 @@ onUnmounted(() => {
     <ChatScreen v-else-if="tab === 'chat'" @change="goTab" />
     <MapScreen v-else-if="tab === 'map'" @change="goTab" />
     <MemoryScreen v-else-if="tab === 'memory'" @change="goTab" />
-    <MeScreen v-else @change="goTab" @pair="openPair" />
+    <MeScreen
+      v-else
+      @change="goTab"
+      @pair="openPair"
+      @open-sub="openMeSub"
+      @close-sub="closeMeSub"
+    />
   </div>
 </template>

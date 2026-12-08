@@ -189,8 +189,10 @@ function clockOf(ts: string): string {
  * 那就**别让人自己找**。
  */
 function goFillModel() {
+  // **只发请求，不自己切 Tab**——
+  // 切 Tab 会清空返回栈（「去填一下」就退不回对话页了）。
+  // App.vue 收到请求后统一处理：切到「我的」+ 打开子页 + 记下来源。
   requestMePage("model");
-  emit("change", "me");
 }
 
 function degradedHint(code?: string, detail?: string): string {

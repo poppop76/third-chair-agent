@@ -47,6 +47,7 @@ import {
   type Poi,
 } from "@/engine/amap";
 import { currentBinding } from "@/engine/binding";
+import { fetchPeerPosition, uploadMyPosition } from "@/engine/live";
 import { EngineClient } from "@/engine/client";
 import {
   checkPermissions,
@@ -82,6 +83,10 @@ const selected = ref<Pin | null>(null);
 
 /** 有没有绑定对象。约会模式**必须**有对象才能开。 */
 const hasPartner = ref(false);
+/** 对方（TA）的当前位置。约会模式才有。 */
+const peerPos = ref<{ lng: number; lat: number; stale?: boolean } | null>(null);
+/** 对方在不在（过期了也算在，只是位置是旧的）。 */
+const peerName = ref("");
 
 // ---- 定位 ----
 
@@ -302,12 +307,65 @@ function pinStyle(p: Pin) {
   return { left: "50%", top: "50%" };
 }
 
+/**
+ * 镜头该对着哪儿。
+ *
+ * ## 规则
+ *
+ *   - **一个人**（只有我）-> 对准我
+ *   - **两个人**（我和 TA）-> 对准**两个人中间**，两个人都在画面里
+ *
+ * 「对准两个人」用的是地图的 `setFitView`（把给定的覆盖物都框进视野）——
+ * 手动算中心点 + 缩放很脆（两个人离得远时缩放级别算不准）。
+ *
+ * @returns 有没有真的挪了镜头
+ */
+function fitViewToPeople(): boolean {
+  const map = amap.value;
+  if (!map) return false;
+  const mine = myPos.value;
+  const peer = peerPos.value;
+  try {
+    if (mine && peer) {
+      // 两个人：把两个点都框进视野。
+      map.setFitView?.([
+        { lng: mine.lng, lat: mine.lat },
+        { lng: peer.lng, lat: peer.lat },
+      ]);
+      return true;
+    }
+    if (mine) {
+      map.setCenter?.([mine.lng, mine.lat]);
+      map.setZoom?.(15);
+      return true;
+    }
+  } catch {
+    /* 挪不动就算了。 */
+  }
+  return false;
+}
+
 /** 「我在这儿」贴纸的位置。 */
 function myPosStyle() {
   void mapTick.value;
   if (amap.value && myPos.value) {
     try {
       const pt = amap.value.lngLatToContainer([myPos.value.lng, myPos.value.lat]);
+      return { left: `${pt.x}px`, top: `${pt.y}px` };
+    } catch {
+      /* 地图还没就绪。 */
+    }
+  }
+  return { left: "50%", top: "50%" };
+}
+
+/** 对方贴纸的位置。 */
+function peerStyle() {
+  void mapTick.value;
+  const peer = peerPos.value;
+  if (amap.value && peer) {
+    try {
+      const pt = amap.value.lngLatToContainer([peer.lng, peer.lat]);
       return { left: `${pt.x}px`, top: `${pt.y}px` };
     } catch {
       /* 地图还没就绪。 */
@@ -344,14 +402,7 @@ async function initMap() {
     // setCenter 调了个寂寞，地图就停在写死的北京坐标上，
     // 而「我在这儿」的贴纸（靠 lngLatToContainer 算位置）却画在宁波。
     // 结果：贴纸在屏幕外，用户看到的地图完全不对。
-    if (myPos.value) {
-      try {
-        map.setCenter?.([myPos.value.lng, myPos.value.lat]);
-        map.setZoom?.(15);
-      } catch {
-        /* 挪不动就算了。 */
-      }
-    }
+    fitViewToPeople();
 
     // 地图一动，贴纸就跟着挪。
     const onMove = () => {
@@ -438,12 +489,7 @@ async function locate() {
   try {
     const pos = await amapLocate();
     myPos.value = pos;
-    try {
-      amap.value?.setCenter?.([pos.lng, pos.lat]);
-      amap.value?.setZoom?.(15);
-    } catch {
-      /* 地图还没就绪。 */
-    }
+    fitViewToPeople();
     // 逆地理编码：把坐标变成「XX 路 XX 号」，用户看得懂。
     try {
       myAddress.value = await amapRegeo(pos.lng, pos.lat);
@@ -858,6 +904,75 @@ function drawTrack() {
 // 约会模式
 // --------------------------------------------------------------------------
 
+/**
+ * 约会模式下的位置互报。
+ *
+ * 每 30 秒一轮：
+ *   1. 把我的位置报上去（中转站会降精度后转给 TA）
+ *   2. 取 TA 的位置
+ *
+ * ## 为什么是 30 秒
+ *
+ * 位置会过期（默认 120 秒），所以刷新不能太慢；
+ * 但也没必要更快——走路一分钟也才走几十米，
+ * 而每次上报都要过一次网络。
+ *
+ * ## 取不到怎么办
+ *
+ * **什么都不显示，也不报错**——
+ * 服务端要求「有开着的约会窗口」，没有就取不到。
+ * 那本来就不是错误状态。
+ */
+let liveTimer: number | null = null;
+
+async function syncLivePositions() {
+  if (!dateMode.value || !myPos.value) return;
+  try {
+    // 我的位置报上去。
+    await uploadMyPosition({
+      lat: myPos.value.lat,
+      lng: myPos.value.lng,
+      accuracy: myPos.value.accuracy,
+      at: new Date().toISOString(),
+    });
+  } catch {
+    /* 传不上就传不上，不打扰用户。 */
+  }
+  try {
+    const b = await currentBinding();
+    const peerId = b?.peer?.account_id ?? "";
+    peerName.value = b?.peer?.name ?? "";
+    if (!peerId) return;
+    const v = await fetchPeerPosition(peerId);
+    const p = v?.position;
+    if (p && typeof p.lat === "number" && typeof p.lng === "number") {
+      const changed =
+        !peerPos.value ||
+        peerPos.value.lng !== p.lng ||
+        peerPos.value.lat !== p.lat;
+      peerPos.value = { lng: p.lng, lat: p.lat, stale: !!v?.stale };
+      // 位置变了就重新框一下镜头（两个人的画面都要在）。
+      if (changed) fitViewToPeople();
+    }
+  } catch {
+    /* 取不到就取不到。 */
+  }
+}
+
+function startLiveSync() {
+  stopLiveSync();
+  void syncLivePositions();
+  liveTimer = window.setInterval(() => void syncLivePositions(), 30_000);
+}
+
+function stopLiveSync() {
+  if (liveTimer !== null) {
+    window.clearInterval(liveTimer);
+    liveTimer = null;
+  }
+  peerPos.value = null;
+}
+
 async function toggleDateMode() {
   // **约会模式要有绑定对象**——
   // 约会模式的意义是「两个人在哪」，一个人没有对象可约。
@@ -868,8 +983,10 @@ async function toggleDateMode() {
   dateMode.value = !dateMode.value;
   if (dateMode.value) {
     await loadDateMode();
+    startLiveSync();
     showToast("约会模式已开启", "success");
   } else {
+    stopLiveSync();
     showToast("约会模式已关闭", "info");
   }
 }
@@ -958,6 +1075,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  stopLiveSync();
   clearPolylines();
   try {
     amap.value?.destroy();
@@ -1174,6 +1292,29 @@ onUnmounted(() => {
             <span
               class="relative h-5 w-5 rounded-full border-[3px] border-white bg-[#1D4ED8] shadow-[0_2px_8px_rgba(0,0,0,0.5)]"
             />
+          </span>
+        </div>
+
+        <!--
+          对方（TA）。约会模式才有。
+
+          跟「我在这儿」区分开：一个深蓝实心点，一个粉色描边的心形。
+        -->
+        <div
+          v-if="peerPos"
+          class="pointer-events-none absolute z-30 -translate-x-1/2 -translate-y-1/2"
+          :style="peerStyle()"
+        >
+          <span class="relative flex h-9 w-9 items-center justify-center" aria-hidden="true">
+            <span
+              class="absolute h-9 w-9 rounded-full bg-[#EC4899]/45"
+              :class="peerPos.stale ? 'opacity-30' : ''"
+            />
+            <svg class="relative h-5 w-5 drop-shadow-[0_2px_4px_rgba(0,0,0,0.35)]" viewBox="0 0 24 24" fill="#EC4899">
+              <path
+                d="M12 21s-7.5-4.7-9.4-9.2C1 8.1 3.4 4.5 7 4.5c2 0 3.7 1.1 5 2.9 1.3-1.8 3-2.9 5-2.9 3.6 0 6 3.6 4.4 7.3C19.5 16.3 12 21 12 21z"
+              />
+            </svg>
           </span>
         </div>
 
@@ -1445,6 +1586,18 @@ onUnmounted(() => {
                 ? `这一场约会从 ${dateModeSession.start} 开始，约定 ${dateModeSession.minutes} 分钟。`
                 : "还没开始这一场。点下面开始，两边都能看见。"
               : "约会模式是两个人用的。先去「我的」配一把椅子。"
+          }}
+        </p>
+        <p
+          v-if="peerPos"
+          class="font-hand text-[12px] leading-snug text-ink-charcoal"
+        >
+          {{
+            peerName
+              ? `${peerName} 在地图上那个粉点上${
+                  peerPos.stale ? "（位置有点旧了）" : ""
+                }`
+              : "对方在地图上那个粉点上"
           }}
         </p>
         <div class="flex items-center justify-end gap-2">
