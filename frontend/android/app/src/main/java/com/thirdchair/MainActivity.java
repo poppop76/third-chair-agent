@@ -137,6 +137,7 @@ public class MainActivity extends BridgeActivity {
             // Android 13+：侧滑返回走这里。
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::onBackInvoked);
+            Log.i("TCBack", "返回键：OnBackInvokedCallback（**侧滑返回**也走这条）");
         } else {
             // Android 12 及以下：只有旧的这条路。
             getOnBackPressedDispatcher().addCallback(this,
@@ -155,6 +156,7 @@ public class MainActivity extends BridgeActivity {
      * 网页接管了就 return true（原生别动）；没接管就退出 App。
      */
     private void onBackInvoked() {
+        Log.i("TCBack", "返回键 -> 转给网页");
         if (TCBackPlugin.fire()) {
             return;
         }
