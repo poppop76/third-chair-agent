@@ -1,5 +1,6 @@
 import { wgs84ToGcj02 } from "./gcj02";
 import { engineConfig } from "./native";
+import { shortenPlace } from "./place";
 
 /**
  * 高德地图 JS API（浏览器端）。
@@ -118,12 +119,34 @@ export async function amapWebKey(): Promise<string> {
   return (import.meta.env.VITE_AMAP_ROUTE_KEY as string | undefined) ?? "";
 }
 
-type AMapNS = {
+/**
+ * 高德 JS API 的**命名空间**（`window.AMap`）。
+ *
+ * ## 为什么必须单独拎出来
+ *
+ * `AMap.Polyline` / `AMap.CircleMarker` 这些**图形类挂在命名空间上**，
+ * **不在** `AMap.Map` 的**实例**上。
+ *
+ * 之前把两者混为一谈，代码写成 `map.Polyline` / `map.CircleMarker`——
+ * 运行时全是 `undefined`，后果是：
+ *   - 画出来的折线**根本没挂到地图上**（高德 2.0 里不报错，静默失败）；
+ *   - 原始采集点一个都画不出来。
+ *
+ * 教训：高德 2.0 里，**实例**只负责「操作」，
+ * **类**要从命名空间拿。
+ */
+export type AMapNS = {
   version?: string;
   Map?: new (
     container: string | HTMLElement,
     opts: Record<string, unknown>,
   ) => AMapInstance;
+  /** 折线。**核心类**，不受插件 CDN 的影响。 */
+  Polyline?: new (opts: Record<string, unknown>) => AMapPolyline;
+  /** 小圆点。**核心类**。用来画原始采集点 / 停留点。 */
+  CircleMarker?: new (opts: Record<string, unknown>) => AMapPolyline;
+  /** 大一点的点（可以带描边）。**核心类**。 */
+  Marker?: new (opts: Record<string, unknown>) => AMapPolyline;
   [k: string]: unknown;
 };
 
@@ -171,10 +194,13 @@ export interface AMapInstance {
   destroy(): void;
   on?(event: string, cb: (e: unknown) => void): void;
   off?(event: string, cb: (e: unknown) => void): void;
-  /** 折线。**核心类**，不受插件 CDN 的影响。 */
-  Polyline?: new (opts: Record<string, unknown>) => AMapPolyline;
-  /** 小圆点（画原始采集点）。也是**核心类**。 */
-  CircleMarker?: new (opts: Record<string, unknown>) => AMapPolyline;
+  /**
+   * **这里没有** `Polyline` / `CircleMarker`。
+   *
+   * 它们挂在**命名空间**上（`AMap.Polyline`），不在地图实例上。
+   * 写在实例上会拿到 `undefined`，然后画什么都不出来——而且**不报错**。
+   * 需要图形类请走 `loadAmap()` 返回的那个命名空间对象。
+   */
 }
 
 let loading: Promise<AMapNS> | null = null;
@@ -326,7 +352,7 @@ export async function amapRegeo(lng: number, lat: number): Promise<string> {
     );
     if (seg.length) parts.push(seg.join(""));
   }
-  return parts.join(" ");
+  return shortenPlace(parts.join(" "));
 }
 
 /** 一个 POI。 */
