@@ -223,6 +223,13 @@ class Stay:
     # normal = 几何判定；low = 精度太差，只能靠速度阈值凑出来的。
     # 「凑出来的」不等于「假的」，但界面和模型都要知道它弱。
     confidence: str = "normal"
+    # place     = 到过的地方（待够 geo.STAY_PLACE_MIN_MINUTES）
+    # temporary = 临时停留（8~20 分钟：等人、等红灯、临时有事耽搁）
+    #
+    # 为什么还要分这一级：8 分钟只回答「他停下来了没有」。
+    # 把临时停靠当成「去过的地方」，界面上会多出一堆假地点，
+    # 模型也会把「他在路边等了 9 分钟」说成「他去了 XX」。
+    kind: str = "place"
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -238,6 +245,7 @@ class Stay:
             end=str(d.get("end", "")),
             minutes=int(d.get("minutes", 0) or 0),
             confidence=str(d.get("confidence", "normal") or "normal"),
+            kind=str(d.get("kind", "place") or "place"),
         )
 
 
@@ -254,7 +262,9 @@ class Daily:
     home_at: str = ""          # 最后一次到家
     longest_drive_min: int = 0
     longest_stay_min: int = 0     # 最长的一段停留
-    stays: int = 0                # 停留段数
+    stays: int = 0                # 停留段数（全部，含临时停留）
+    place_stays: int = 0          # 其中「到过的地方」的次数
+    temporary_stays: int = 0      # 其中「临时停留」的次数
     places: list[str] = field(default_factory=list)
 
     def to_json(self) -> dict:
@@ -273,6 +283,8 @@ class Daily:
             longest_drive_min=int(d.get("longest_drive_min", 0) or 0),
             longest_stay_min=int(d.get("longest_stay_min", 0) or 0),
             stays=int(d.get("stays", 0) or 0),
+            place_stays=int(d.get("place_stays", 0) or 0),
+            temporary_stays=int(d.get("temporary_stays", 0) or 0),
             places=[str(p) for p in (d.get("places") or [])],
         )
 
@@ -652,6 +664,12 @@ class ObservationStore:
         day = self.daily(stay.user, stay.date) or Daily(
             user=stay.user, date=stay.date)
         day.stays += 1
+        # 分开记：到过的地方和临时停留是两回事，
+        # 混在一个数里就看不出「他今天去了几个地方」。
+        if stay.kind == "temporary":
+            day.temporary_stays += 1
+        else:
+            day.place_stays += 1
         day.longest_stay_min = max(day.longest_stay_min, stay.minutes)
         if stay.place and stay.place not in day.places:
             day.places.append(stay.place)
@@ -667,7 +685,8 @@ class ObservationStore:
                       place=(stay.place
                              if SHARE_PLACES in self.shared_fields else ""),
                       start=stay.start, end=stay.end,
-                      minutes=stay.minutes)
+                      minutes=stay.minutes,
+                      kind=stay.kind)
         if self.root is None:
             self._mem.setdefault("shared", {}).setdefault("stays", {})[
                 stay.id] = shared.to_json()
@@ -838,6 +857,10 @@ class ObservationStore:
             if allow is None or SHARE_STAYS in allow:
                 item["longest_stay_min"] = d.longest_stay_min
                 item["stays"] = d.stays
+                # 「去过几处」和「临时停了几次」要分开——
+                # 混成一个数就看不出他今天到底去了几个地方。
+                item["place_stays"] = d.place_stays
+                item["temporary_stays"] = d.temporary_stays
             if allow is None or SHARE_PLACES in allow:
                 m = self.render_map(user, date=d.date, days=days)
                 if m:
@@ -890,6 +913,8 @@ class ObservationStore:
             "longest_drive_min": d.longest_drive_min,
             "longest_stay_min": d.longest_stay_min,
             "stays": d.stays,
+            "place_stays": d.place_stays,
+            "temporary_stays": d.temporary_stays,
             "places": d.places,
         }
 

@@ -1021,6 +1021,8 @@ class ThirdChair:
                 "lat": round(sum(p.lat for p in seg.points) / len(seg.points), 6),
                 "anchor": seg.anchor,
                 "confidence": seg.confidence,
+                # place / temporary：界面靠它区分「去过的地方」和「临时停留」
+                "kind": seg.kind,
             })
         out_trips = []
         for seg in trips:

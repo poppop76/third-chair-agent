@@ -335,6 +335,25 @@ class StaySeg:
     def anchor(self) -> str:
         return _majority([p.anchor for p in self.points])
 
+    @property
+    def kind(self) -> str:
+        """这一段是「**到过的地方**」还是「**临时停留**」。
+
+        ## 为什么还要再分一级
+
+        8 分钟的门槛回答的是「他停下来了没有」——
+        等人、等红灯、接个电话，全都会超过 8 分钟。
+
+        但「在路边停了 9 分钟」跟「在咖啡馆待了 9 分钟」不是一回事：
+        前者是**临时有事耽搁**，后者是**到了一个地方**。
+
+        分级不是为了少记，是为了**说的时候不说错**：
+        把「他在路边等了 9 分钟」说成「他去了 XX」，
+        是把临时停靠说成行程——比不说更伤信任。
+        """
+        return ("place" if self.minutes >= geo.STAY_PLACE_MIN_MINUTES
+                else "temporary")
+
 
 @dataclass
 class TripSeg:
@@ -884,6 +903,7 @@ class LocationCollector:
             end=seg.end.isoformat(),
             minutes=int(round(seg.minutes)),
             confidence=seg.confidence,
+            kind=seg.kind,
         )
 
     def _to_trip(self, seg: TripSeg, user: str) -> Trip:
