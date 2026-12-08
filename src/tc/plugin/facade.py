@@ -370,6 +370,7 @@ class ThirdChair:
             reply_system=reply_system or REPLY_SYSTEM,
             persona_of=self._persona_of,
             profile_of=self.persona_profile,
+            base_system_of=self.base_system_of,
             hints=self.hints, hint_channel=self.hint_channel,
             hint_writer=self.hint_writer,
             observe_store=self.observe_store, reports=self.report_log,
@@ -633,6 +634,78 @@ class ThirdChair:
     def progress_history(self):
         """这一轮（或最近几轮）的进度流水。"""
         return self.progress_tracker.history()
+
+    # ---------- 提示词（形象 / 性格） ----------
+
+    def persona_prompts(self, user: str | None = None) -> dict:
+        """系统原来的设定 + 用户改过的部分。
+
+        ## 为什么原样端出来
+
+        「我的第三把椅子是谁」是**用户的东西**。
+        之前界面上只有一个空输入框，用户对着它只能凭感觉写——
+        看不见系统原来怎么写的，改完也不知道改的是哪一段。
+
+        所以这里给三样：
+            image   形象（用户可改）
+            rules   行为规范（**只读**——产品级契约，改坏了是功能坏了）
+            persona 性格的措辞（用户可改，在「性格配置」那一页）
+        """
+        from ..orchestrator import PROMPT_PERSONA, PROMPT_RULES
+        u = user or self.user
+        try:
+            st = self.states.load(u)
+            image = str(getattr(st, "image", "") or "")
+        except Exception:
+            image = ""
+        p = self._persona_of(u)
+        return {
+            "image": image or PROMPT_PERSONA,
+            "image_default": PROMPT_PERSONA,
+            "image_edited": bool(image) and image != PROMPT_PERSONA,
+            "rules": PROMPT_RULES,
+            "rules_editable": False,
+            "persona_tone": str(getattr(p, "tone", "") or ""),
+            "persona_default_tone": self._persona_default_tone(u),
+        }
+
+    def _persona_default_tone(self, user: str) -> str:
+        """性格预设**原本**的措辞（用户改过之后的对照）。"""
+        try:
+            st = self.states.load(user)
+            from ..personality import get_personality
+            base = get_personality(str(getattr(st, "persona", "") or "default"))
+            return str(getattr(base, "tone", "") or "") if base else ""
+        except Exception:
+            return ""
+
+    def set_persona_image(self, image: str, *,
+                          user: str | None = None) -> dict:
+        """改「形象」（它是谁）。传空串 = 恢复系统原文。"""
+        u = user or self.user
+        st = self.states.load(u)
+        st.image = str(image or "").strip()
+        self.states.save(st)
+        return self.persona_prompts(u)
+
+    def base_system_of(self, user: str) -> str:
+        """这个用户的基础提示词 = 用户的形象 + 产品级行为规范。
+
+        行为规范**永远是系统那份**——它写的是怎么处理危机、
+        记忆的边界、输出格式，不是「这��陪伴官的人设」。
+        """
+        from ..orchestrator import PROMPT_PERSONA, PROMPT_RULES
+        image = PROMPT_PERSONA
+        try:
+            st = self.states.load(user)
+            custom = str(getattr(st, "image", "") or "").strip()
+            if custom:
+                image = custom
+        except Exception:
+            pass
+        if PROMPT_RULES:
+            return f"{image}\n\n{PROMPT_RULES}" if image else PROMPT_RULES
+        return image
 
     def persona_profile(self, user: str | None = None) -> str:
         """「用户性格」——AI 归纳出来的对用户的印象。

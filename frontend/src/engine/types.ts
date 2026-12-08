@@ -376,3 +376,27 @@ export interface PersonaReply {
 export interface PersonaListReply {
   personas: PersonaReply[];
 }
+
+/**
+ * 系统原来的设定。
+ *
+ * `image`（形象）是**用户的东西**——「我的第三把椅子是谁」该由用户说了算。
+ * `rules`（行为规范）**只读**：它写的是怎么处理危机、记忆的边界、
+ * 输出格式，改坏了不是「AI 说话怪一点」，是功能坏了。
+ */
+export interface PromptsView {
+  /** 形象（它是谁）。用户改过就是改过的那份。 */
+  image: string;
+  /** 系统原文（形象）。 */
+  image_default: string;
+  /** 用户改过没有。 */
+  image_edited: boolean;
+  /** 行为规范（产品级契约）。只读。 */
+  rules: string;
+  /** 一直是 false——留着是为了界面上能说清楚「为什么这个不能改」。 */
+  rules_editable: boolean;
+  /** 性格的措辞（当前生效的）。 */
+  persona_tone: string;
+  /** 性格预设**原本**的措辞。 */
+  persona_default_tone: string;
+}

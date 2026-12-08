@@ -35,6 +35,14 @@ class UserState:
     # 空 = 用预设自带的。
     # 用户可以改这一段——这是「性格提示词可编辑」那个功能的落点。
     persona_tone: str = ""
+    # 「形象」——用户改过的「它是谁」。
+    #
+    # 为什么单独一个字段：
+    #     persona_tone 是**它怎么说话**（性格层），
+    #     image 是**它是谁**（形象层）。
+    #     两层优先级不同：行为规范 > 形象 > 性格。
+    #     混在一起就分不清哪句压哪句了。
+    image: str = ""
     # 「用户性格」——AI 自主归纳出来的对用户的印象。
     #
     # 为什么单独一个字段，不塞进 persona_tone：
@@ -53,6 +61,7 @@ class UserState:
             user=d.get("user", ""),
             persona=str(d.get("persona") or "default"),
             persona_tone=str(d.get("persona_tone") or ""),
+        image=str(d.get("image") or ""),
         profile=str(d.get("profile") or ""),
         )
 

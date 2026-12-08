@@ -690,6 +690,55 @@ test("供应商：地图 key 存进保管库", async () => {
   assert.equal(JSON.stringify(r.body).includes("fake-amap-web-key"), false);
 });
 
+// ---------- 提示词（形象 / 性格） ----------
+
+test("提示词：系统原来的设定原样端出来（形象可改、行为规范只读）", async () => {
+  const r = await req("GET", "/v1/prompts");
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const v = r.body as {
+    image: string;
+    image_default: string;
+    image_edited: boolean;
+    rules: string;
+    rules_editable: boolean;
+    persona_tone: string;
+  };
+  // **形象**：系统的原文得真的给出来（用户要在这上面改）。
+  assert.ok(v.image.length > 100, "形象原文太短了");
+  assert.ok(v.image.includes("你是谁"), "形象原文里应该有「你是谁」那段");
+  assert.equal(v.image, v.image_default, "没改过的时候，现行 == 原文");
+  assert.equal(v.image_edited, false);
+  // **行为规范**：给看，但明确标成不可改。
+  assert.ok(v.rules.length > 100, "行为规范太短了");
+  assert.equal(v.rules_editable, false, "行为规范不该能改");
+});
+
+test("提示词：改形象 -> 存下来 -> 读回来还是改过的那份", async () => {
+  let r = await req("PUT", "/v1/prompts", { image: "【你是谁】\n\n你是测试用的形象。" });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body["image_edited"], true);
+  assert.ok(String(r.body["image"]).includes("测试用的形象"));
+
+  r = await req("GET", "/v1/prompts");
+  assert.ok(String(r.body["image"]).includes("测试用的形象"), "读回来的不是改过的那份");
+  // 原文还在（能对照、能恢复）。
+  assert.ok(String(r.body["image_default"]).includes("你是谁"));
+
+  // 恢复
+  r = await req("PUT", "/v1/prompts", { image: "" });
+  assert.equal(r.body["image_edited"], false);
+  assert.equal(r.body["image"], r.body["image_default"]);
+});
+
+test("提示词：改形象当场生效（下一轮就用它）", async () => {
+  await req("PUT", "/v1/prompts", { image: "【你是谁】\n\n你现在是一只鹦鹉。" });
+  const r = await req("POST", "/v1/chat", { message: "你是谁？" });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  // mock 端点不会真的调模型，所以这里只能验「没报错、拿到了回复」。
+  assert.ok(typeof r.body["text"] === "string");
+  await req("PUT", "/v1/prompts", { image: "" });
+});
+
 // ---------- 性格 / 画像 ----------
 
 test("性格清单：每档都带原始设定（界面上要能看见系统原来怎么写的）", async () => {

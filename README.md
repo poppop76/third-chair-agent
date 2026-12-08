@@ -1415,8 +1415,8 @@ DeepSeek 的上下文缓存是**自动**的（不需要请求参数），
 现在的结构（前缀稳定 → 命中率高）：
 
 ```
-prompts/persona.txt  ┐
-prompts/reply.txt   ├─ 每轮逐字不变 → 命中
+src/tc/prompts/persona.txt  ┐
+src/tc/prompts/reply.txt   ├─ 每轮逐字不变 → 命中
 性格段               ┘
 【此刻】【背景】     ┐
 用户这句话           ├─ 每轮都变 → 不命中（这部分本来就该重算）
@@ -1839,9 +1839,11 @@ third-chair-agent/
 │  ├─ app.py               装配入口
 │  └─ config.py            配置
 │
-├─ prompts/                ← 提示词（运行必需）
-│  ├─ persona.txt            人物设定：背景 / 形象 / 职责
-│  └─ reply.txt              行为规范层
+├─ src/tc/prompts/         ← 提示词（运行必需）
+│  │  （放在**包里**而不是仓库根：Chaquopy 只打 src/，而且只打 .py/.pyc——
+│  │    放在仓库根的 prompts/*.txt 进不了包，手机上的引擎会一直跑兜底骨架）
+│  ├─ persona.txt            人物设定：背景 / 形象 / 职责（**用户可改**）
+│  └─ reply.txt              行为规范层（产品级契约，**只读**）
 │
 ├─ pools/general.json     提示词池
 ├─ backend/                ← TS 宿主侧服务（实现 tc-api-v1 契约）

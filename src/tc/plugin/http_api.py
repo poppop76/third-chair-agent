@@ -233,6 +233,13 @@ def _p_provider_test(query: dict, body: dict, path: dict) -> dict:
     }
 
 
+def _p_prompts_set(query: dict, body: dict, path: dict) -> dict:
+    return {
+        "image": str(body.get("image", "") or ""),
+        "user": body.get("user"),
+    }
+
+
 def _p_persona_set(query: dict, body: dict, path: dict) -> dict:
     return {"key": str(body.get("key", "") or ""), "user": body.get("user")}
 
@@ -370,6 +377,8 @@ _ROUTES: list[tuple[str, str, str, Callable[[dict, dict, dict], dict]]] = [
     ("POST", "/v1/providers/test", "providers.test", _p_provider_test),
     ("GET", "/v1/persona", "persona.get", _p_empty),
     ("GET", "/v1/persona/list", "persona.list", _p_empty),
+    ("GET", "/v1/prompts", "prompts.get", _p_empty),
+    ("PUT", "/v1/prompts", "prompts.set", _p_prompts_set),
     ("PUT", "/v1/persona", "persona.set", _p_persona_set),
     ("PUT", "/v1/persona/prompt", "persona.set_prompt", _p_persona_prompt),
     ("GET", "/v1/device-share", "device_share.get", _p_device_share_get),

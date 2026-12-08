@@ -88,6 +88,8 @@ _METHOD_TABLE: dict[str, str] = {
     "model_config.set": "_do_model_config_set",
     "persona.get": "_do_persona",
     "persona.list": "_do_persona_list",
+    "prompts.get": "_do_prompts_get",
+    "prompts.set": "_do_prompts_set",
     "persona.set": "_do_set_persona",
     "persona.set_prompt": "_do_set_persona_prompt",
     "usage": "_do_usage",
@@ -396,6 +398,7 @@ class Worker:
                 "translate", "cancel", "pending", "cards", "trace",
                 "memory.search", "memory.impressions", "memory.episodes",
                 "persona.get", "persona.list", "persona.set", "usage", "progress",
+                "prompts.get", "prompts.set",
                 "cards", "observation", "observation.points", "observation.routes", "observation.track",
                 "map_provider.get", "map_provider.set",
                 "providers.get", "providers.save", "providers.key.set",
@@ -596,6 +599,19 @@ class Worker:
         拼在脚本 URL 上，回显不构成新的泄露。
         """
         return _plain(self.chair.map_keys())
+
+    def _do_prompts_get(self, params: dict) -> dict:
+        """系统原来的设定 + 用户改过的部分。"""
+        return _plain(self.chair.persona_prompts(params.get("user") or None))
+
+    def _do_prompts_set(self, params: dict) -> dict:
+        """改「形象」（它是谁）。"""
+        try:
+            return _plain(self.chair.set_persona_image(
+                str(params.get("image", "") or ""),
+                user=params.get("user") or None))
+        except ValueError as exc:
+            raise BadRequest(str(exc)) from exc
 
     def _do_persona(self, params: dict) -> dict:
         """当前性格 + 「用户性格」（AI 归纳的，用户可改）。"""

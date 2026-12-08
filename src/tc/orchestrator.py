@@ -233,7 +233,13 @@ REPLY_SCHEMA = {
                  "memory_promote", "relay_kind", "relay_text"],
 }
 
-_PROMPT_DIR = Path(__file__).resolve().parents[2] / "prompts"
+# 提示词放在**Python 包里**（src/tc/prompts/），不是仓库根的 prompts/。
+#
+# 为什么：Chaquopy 只会把 src/ 打进 APK，而且只打 .py/.pyc——
+# 放在仓库根的 prompts/*.txt **进不了包**，手机上的引擎读不到，
+# 于是一直在跑那个内置的兜底骨架（粗得多的那一版）。
+# 放进包里，桌面和手机读的是同一份，不会漂。
+_PROMPT_DIR = Path(__file__).resolve().parent / "prompts"
 
 # 人物设定层：它是谁、它该干什么（形象）。
 _PERSONA_PATH = _PROMPT_DIR / "persona.txt"
@@ -307,6 +313,26 @@ def _read_prompt(path: Path) -> str:
         return ""
 
 
+def _load_persona_text() -> str:
+    """人物设定层（形象）的原文。**用户可以改这一层。**
+
+    单独暴露出来，是因为「形象」是**用户的东西**——
+    「我的第三把椅子是谁」当然该由用户说了算。
+    """
+    return _read_prompt(_PERSONA_PATH)
+
+
+def _load_rules_text() -> str:
+    """行为规范层（产品契约）的原文。
+
+    **这一层不给用户改。**
+    原因：它写着怎么处理危机、记忆的边界、输出的格式——
+    改坏了不是「AI 说话怪一点」，是「功能坏了」（比如她说不想说了，
+    AI 没听）。
+    """
+    return _read_prompt(_RULES_PATH)
+
+
 def _load_reply_system() -> str:
     """拼装系统提示词：人物设定 + 行为规范。
 
@@ -320,7 +346,7 @@ def _load_reply_system() -> str:
     也是为了让**性格改得动语气、却改不动形象**——
     这两件事混在一份文件里的时候，性格永远被人物设定压住。
     """
-    parts = [_read_prompt(_PERSONA_PATH), _read_prompt(_RULES_PATH)]
+    parts = [_load_persona_text(), _load_rules_text()]
     parts = [p for p in parts if p]
     if not parts:
         return _FALLBACK_REPLY_SYSTEM
@@ -328,6 +354,10 @@ def _load_reply_system() -> str:
 
 
 REPLY_SYSTEM = _load_reply_system()
+
+# 两层的原文（给「设置页显示系统原来的设定」用）。
+PROMPT_PERSONA = _load_persona_text()
+PROMPT_RULES = _load_rules_text()
 
 
 
@@ -470,7 +500,7 @@ class Orchestrator:
                  reply_system: str = REPLY_SYSTEM,
                  judge: Judge | None = None, critic: Critic | None = None,
                  decider: MemoryDecider | None = None,
-                 persona_of=None, profile_of=None,
+                 persona_of=None, profile_of=None, base_system_of=None,
                  hints=None, hint_channel=None, hint_writer=None,
                  observe_store=None, reports=None,
                  traces=None, pricing=None,
@@ -486,6 +516,9 @@ class Orchestrator:
         # 性格解析器：按用户取当前性格。
         # 编排层不自己读状态文件——状态由上层管，这里只拿结果。
         self.persona_of = persona_of
+        # 「形象」层按用户取（用户可以改自己的形象）。
+        # 返回值是**拼好的基础提示词**（用户的形象 + 产品级行为规范）。
+        self.base_system_of = base_system_of
         # 「用户性格」的取法（按用户取 AI 归纳出来的印象）。
         # 跟 persona_of 一样：编排层不自己读状态文件。
         self.profile_of = profile_of
@@ -1008,11 +1041,23 @@ class Orchestrator:
         loop = AgentLoop(self.client)
 
         # 性格：措辞注入提示词，行为参数改写 schema 的句数上限。
-        system = self.reply_system
+        #
+        # 基础提示词先问一次「这个用户的那份」——
+        # 用户改过形象的话，用他的那份（+ 产品级行为规范）。
+        base = self.reply_system
+        if self.base_system_of is not None:
+            try:
+                custom = self.base_system_of(ctx.user)
+                if custom:
+                    base = custom
+            except Exception:
+                # 取不到就用默认的——不能因为画像读失败就不说话。
+                pass
+        system = base
         schema = REPLY_SCHEMA
         persona = self._persona(ctx.user)
         if persona is not None:
-            system = persona.apply_to_prompt(self.reply_system)
+            system = persona.apply_to_prompt(base)
             schema = persona.apply_to_schema(REPLY_SCHEMA)
         # 常驻的「在场」块：最近的记忆、她说过的话、你替她留着的、现在几点。
         # 放在提示层之前，让「不带提示重写」那一遍也还有记忆可用。

@@ -217,6 +217,16 @@ export class Router {
             api_key: (body as { api_key?: string }).api_key ?? "",
           });
           return;
+        case "GET /v1/prompts":
+          // 系统原来的设定：形象（可改）+ 行为规范（只读）+ 性格措辞。
+          await this.#call(res, ctx, routeKey, "prompts.get", {});
+          return;
+        case "PUT /v1/prompts":
+          await this.#call(res, ctx, routeKey, "prompts.set", {
+            image: (body as { image?: string }).image ?? "",
+            user: (body as { user?: string }).user,
+          });
+          return;
         case "GET /v1/persona/list":
           // 全部可选性格，带各自的原始设定。
           await this.#call(res, ctx, routeKey, "persona.list", {});

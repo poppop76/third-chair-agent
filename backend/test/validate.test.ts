@@ -37,6 +37,7 @@ test("契约里声明的端点都能抽出 schema", () => {
     "GET /v1/persona",
     "GET /v1/persona/list",
     "GET /v1/progress",
+    "GET /v1/prompts",
     "GET /v1/providers",
     "GET /v1/providers/models",
     "GET /v1/relation",
@@ -66,6 +67,7 @@ test("契约里声明的端点都能抽出 schema", () => {
     "PUT /v1/model-config",
     "PUT /v1/persona",
     "PUT /v1/persona/prompt",
+    "PUT /v1/prompts",
     "PUT /v1/providers",
   ]);
   for (const s of specs) {

@@ -2146,6 +2146,62 @@
       "required": [
         "personas"
       ]
+    },
+    "PromptsView": {
+      "type": "object",
+      "description": "系统原来的设定 + 用户改过的部分。\n\n**image（形象）是用户的东西**——「我的第三把椅子是谁」该由用户说了算。\n**rules（行为规范）只读**——它写的是怎么处理危机、记忆的边界、输出格式，改坏了是功能坏了。",
+      "properties": {
+        "image": {
+          "type": "string",
+          "description": "形象（它是谁）。用户改过就是改过的那份。"
+        },
+        "image_default": {
+          "type": "string",
+          "description": "系统原文（形象）。"
+        },
+        "image_edited": {
+          "type": "boolean",
+          "description": "用户改过没有。"
+        },
+        "rules": {
+          "type": "string",
+          "description": "行为规范（产品级契约）。**只读**。"
+        },
+        "rules_editable": {
+          "type": "boolean",
+          "description": "一直是 false——留着是为了界面上能说清楚「为什么这个不能改」。"
+        },
+        "persona_tone": {
+          "type": "string",
+          "description": "性格的措辞（当前生效的）。"
+        },
+        "persona_default_tone": {
+          "type": "string",
+          "description": "性格预设**原本**的措辞。"
+        }
+      },
+      "required": [
+        "image",
+        "image_default",
+        "rules",
+        "persona_tone",
+        "persona_default_tone"
+      ]
+    },
+    "PromptsSetRequest": {
+      "type": "object",
+      "description": "改「形象」。空串 = 恢复系统原文。",
+      "properties": {
+        "image": {
+          "type": "string"
+        },
+        "user": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "image"
+      ]
     }
   },
   "paths": {
@@ -3699,6 +3755,49 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/$defs/PersonaListReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/prompts": {
+      "get": {
+        "summary": "系统原来的设定",
+        "description": "形象（可改）、行为规范（只读）、性格的措辞。\n\n**原样端出来**是为了让用户看得见系统原来怎么写的——对着一个空输入框，用户只能凭感觉改。",
+        "responses": {
+          "200": {
+            "description": "设定",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/PromptsView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "改「形象」（它是谁）",
+        "description": "空串 = 恢复系统原文。**当场生效**，不用重启。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/$defs/PromptsSetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "改完之后的设定",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/PromptsView"
                 }
               }
             }

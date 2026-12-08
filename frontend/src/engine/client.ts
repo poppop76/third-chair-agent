@@ -10,6 +10,7 @@ import type {
   PersonaListReply,
   PersonaReply,
   ProvidersView,
+  PromptsView,
   TraceReply,
   TrackView,
 } from "./types";
@@ -163,6 +164,25 @@ export class EngineClient {
     return this.call<PersonaReply>("/v1/persona", {
       method: "PUT",
       body: JSON.stringify({ key }),
+    });
+  }
+
+  /**
+   * 系统原来的设定：形象（可改）+ 行为规范（只读）+ 性格的措辞。
+   */
+  prompts() {
+    return this.call<PromptsView>("/v1/prompts");
+  }
+
+  /**
+   * 改「形象」（它是谁）。空串 = 恢复系统原文。
+   *
+   * **当场生效**，不用重启 App。
+   */
+  setPromptsImage(image: string) {
+    return this.call<PromptsView>("/v1/prompts", {
+      method: "PUT",
+      body: JSON.stringify({ image }),
     });
   }
 
