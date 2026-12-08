@@ -432,8 +432,12 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers",
                          "authorization, content-type, x-trace-id")
+        # **DELETE 必须列上**——
+        # 浏览器对带 body 的 DELETE 会先发预检，预检里问「允不允许 DELETE」，
+        # 不许就直接失败（fetch 报 "Failed to fetch"，看不出真实原因）。
+        # 之前漏了它，于是「删掉一把 Key」这个按钮点了没反应。
         self.send_header("Access-Control-Allow-Methods",
-                         "GET, POST, PUT, OPTIONS")
+                         "GET, POST, PUT, DELETE, OPTIONS")
 
     def do_OPTIONS(self) -> None:  # noqa: N802
         self.send_response(204)

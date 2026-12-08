@@ -690,6 +690,83 @@ test("供应商：地图 key 存进保管库", async () => {
   assert.equal(JSON.stringify(r.body).includes("fake-amap-web-key"), false);
 });
 
+// ---------- 性格 / 画像 ----------
+
+test("性格清单：每档都带原始设定（界面上要能看见系统原来怎么写的）", async () => {
+  const r = await req("GET", "/v1/persona/list");
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const list = r.body["personas"] as Array<Record<string, unknown>>;
+  assert.ok(list.length >= 4, "至少得四档性格");
+  const keys = list.map((p) => String(p["key"]));
+  assert.ok(keys.includes("default"));
+  assert.ok(keys.includes("gentle"));
+  // **原始措辞要给出来**——用户得先看见它原来是怎么写的。
+  const gentle = list.find((p) => p["key"] === "gentle");
+  assert.ok(String(gentle?.["tone"] ?? "").length > 10, "gentle 得有原始措辞");
+  assert.equal(typeof gentle?.["max_sentences"], "number");
+  assert.equal(typeof gentle?.["ask_followup"], "boolean");
+});
+
+test("提示词：措辞和「我的性格」分开存，画像能读回来", async () => {
+  let r = await req("PUT", "/v1/persona/prompt", {
+    tone: "说话再直接一点，别绕。",
+    profile: "习惯先说感受再说事。",
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body["tone"], "说话再直接一点，别绕。");
+  assert.equal(r.body["profile"], "习惯先说感受再说事。");
+
+  r = await req("GET", "/v1/persona");
+  assert.equal(r.status, 200);
+  assert.equal(r.body["tone"], "说话再直接一点，别绕。");
+  assert.equal(r.body["profile"], "习惯先说感受再说事。");
+  // **预设原本的措辞也要给**（用户改的是它的副本）。
+  assert.equal(typeof r.body["default_tone"], "string");
+});
+
+test("提示词：画像留空就是没归纳过", async () => {
+  const r = await req("PUT", "/v1/persona/prompt", { tone: "", profile: "" });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body["profile"], "");
+});
+
+// ---------- 原始轨迹 ----------
+
+test("原始轨迹：上报过的点能读回来，界面才画得出「今天走过的路」", async () => {
+  // 一段「静止 -> 移动 -> 静止」的点。
+  const base = Date.now() - 3600_000;
+  const pts = [];
+  for (let i = 0; i < 12; i++) {
+    pts.push({
+      ts: new Date(base + i * 60_000).toISOString(),
+      lon: 116.397 + i * 0.0008,
+      lat: 39.909 + i * 0.0004,
+      accuracy_m: 12,
+      speed_mps: i > 2 && i < 9 ? 8 : 0,
+      provider: "system",
+      anchor: "",
+    });
+  }
+  let r = await req("POST", "/v1/observation/points", { points: pts, flush: true });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+
+  r = await req("GET", "/v1/observation/track");
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const track = r.body as {
+    date: string;
+    points: Array<{ lng: number; lat: number }>;
+    stays: unknown[];
+    trips: unknown[];
+  };
+  assert.ok(Array.isArray(track.points));
+  assert.ok(track.points.length > 0, "读得到点");
+  assert.ok(Array.isArray(track.stays));
+  assert.ok(Array.isArray(track.trips));
+  // 坐标要在场（界面直接拿来钉图钉）。
+  assert.equal(typeof track.points[0]?.lng, "number");
+  assert.equal(typeof track.points[0]?.lat, "number");
+});
+
 // ---------- 原始定位点 ----------
 
 /**

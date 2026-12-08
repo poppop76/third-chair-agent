@@ -78,11 +78,22 @@ class LocationForegroundService : Service() {
         const val CONFIG_ANCHOR = "anchor"
         const val HEARTBEAT_INTERVAL_MS = 60_000L
 
+        /** 日志标签。 */
+        const val TAG = "TCLocation"
+
         /** 攒多少个点就送一次。 */
         const val BATCH_SIZE = 20
 
-        /** 最多攒多久（毫秒）。攒着不送等于丢数据。 */
-        const val BATCH_MAX_AGE_MS = 120_000L
+        /**
+         * 最多攒多久（毫秒）。攒着不送等于丢数据。
+         *
+         * 60 秒：用户在地图上看到的轨迹，最多落后一分钟。
+         * 再长就变成「明明在动，界面却一动不动」。
+         */
+        const val BATCH_MAX_AGE_MS = 60_000L
+
+        /** 多久检查一次「该送了没」。 */
+        const val FLUSH_CHECK_INTERVAL_MS = 15_000L
 
         /**
          * 起服务。
@@ -129,8 +140,22 @@ class LocationForegroundService : Service() {
 
     private val pending = ArrayList<PointPayload>()
     private var lastPointAt = 0L
+    /**
+     * 缓冲里**最早**那个点的时间。
+     *
+     * 为什么不能只用 lastPointAt：
+     *     「攒够多久就送」看的是**最早那个点等了多久**，
+     *     不是最新的等了多久。
+     *     只看 lastPointAt 的话，只要点一直在来，
+     *     `now - lastPointAt` 永远是几秒 -> 永远不满足条件 ->
+     *     攒到 20 个点才送。用户一直在动的时候，
+     *     数据会**一直躺在内存里**，引擎那边看到的轨迹是断的。
+     */
+    private var firstPointAt = 0L
     private var pausedByPowerSave = false
     private var currentProviderId: String = ""
+    /** 设备域的地址（记一份，日志用）。 */
+    private var engineBaseUrl: String = ""
     private var intervalMillis: Long = 20_000L
     private var anchor: String = ""
 
@@ -156,6 +181,16 @@ class LocationForegroundService : Service() {
         scheduler?.scheduleWithFixedDelay(
             { heartbeat() }, HEARTBEAT_INTERVAL_MS, HEARTBEAT_INTERVAL_MS,
             TimeUnit.MILLISECONDS,
+        )
+        // **定期检查该不该送**。
+        //
+        // 之前只有「攒够 20 个点」才会送——
+        // 用户站着不动（或者系统给点很慢）的时候，
+        // 这批点会**一直躺在内存里**，引擎那边看到的轨迹是断的。
+        // 「攒够多久就送」这个条件之前是死代码：没人调用它。
+        scheduler?.scheduleWithFixedDelay(
+            { flush(force = false) }, FLUSH_CHECK_INTERVAL_MS,
+            FLUSH_CHECK_INTERVAL_MS, TimeUnit.MILLISECONDS,
         )
     }
 
@@ -187,6 +222,7 @@ class LocationForegroundService : Service() {
         anchor = intent.getStringExtra(EXTRA_ANCHOR) ?: anchor
 
         if (baseUrl != null && token != null) {
+            engineBaseUrl = baseUrl
             uploader = LocationUploader(baseUrl, token)
             persistConfig(providerId, baseUrl, token, intervalMillis, anchor)
         }
@@ -274,9 +310,16 @@ class LocationForegroundService : Service() {
             anchor = anchor,
         )
         synchronized(pending) {
+            if (pending.isEmpty()) {
+                firstPointAt = System.currentTimeMillis()
+            }
             pending.add(payload)
             lastPointAt = System.currentTimeMillis()
         }
+        android.util.Log.i(
+            TAG,
+            "fix ${payload.providerId} acc=${payload.accuracyMeters} pending=${pending.size}",
+        )
         if (pending.size >= BATCH_SIZE) {
             flush(force = false)
         }
@@ -292,12 +335,15 @@ class LocationForegroundService : Service() {
         val batch: List<PointPayload>
         synchronized(pending) {
             if (pending.isEmpty()) return
-            val tooOld = lastPointAt > 0 &&
-                (System.currentTimeMillis() - lastPointAt) > BATCH_MAX_AGE_MS
+            // **最早那个点**等了多久——不是最新的。
+            val tooOld = firstPointAt > 0 &&
+                (System.currentTimeMillis() - firstPointAt) > BATCH_MAX_AGE_MS
             if (!force && !tooOld && pending.size < BATCH_SIZE) return
             batch = ArrayList(pending)
             pending.clear()
+            firstPointAt = 0L
         }
+        android.util.Log.i(TAG, "flush ${batch.size} 个点 -> $engineBaseUrl")
         val up = uploader ?: return
         Thread {
             // 失败不重试：点已经不在本地了也不会丢——

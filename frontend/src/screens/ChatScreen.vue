@@ -16,6 +16,7 @@
  * 3. 每条 AI 回复下面加了三个操作：复制 / 重新生成 / 查看完整调用链。
  */
 import { nextTick, onMounted, onUnmounted, ref, shallowRef } from "vue";
+import { requestMePage } from "@/engine/nav";
 import { showToast } from "@/engine/toast";
 
 import BottomNav, { type TabKey } from "@/components/BottomNav.vue";
@@ -41,6 +42,14 @@ type Msg = {
   cite?: CitedRef[];
   /** 这一条的调用链 id（点「调用链」时用）。 */
   traceId?: string;
+  /**
+   * 这一轮**降级了**（没接上模型）。
+   *
+   * 降级的说明写在气泡里，**不只是 toast**——
+   * toast 5 秒就没了，用户回头看这条消息就只看到一句「见上面的提示」，
+   * 而「上面」已经空了。
+   */
+  degraded?: string;
 };
 
 /**
@@ -91,6 +100,8 @@ async function ensureClient(): Promise<EngineClient | null> {
 const messages = ref<Msg[]>([]);
 /** 上一轮是不是降级了（引擎没接住）。 */
 const degraded = ref(false);
+/** 最近一次降级的说明（挂在气泡上，留得住）。 */
+const degradedNote = ref("");
 const cards = ref<Card[]>([]);
 /** 引擎还没起来（或者读历史失败）。界面上要说清楚，不能装作有。 */
 const engineDown = ref(false);
@@ -171,6 +182,17 @@ function clockOf(ts: string): string {
  * 光说「这一轮出了点问题」用户无从下手——
  * 要说清楚是「你少配了什么」还是「上游挂了」。
  */
+/**
+ * 「去填一下」——直接把人送到「我的 → 模型与 API」。
+ *
+ * 提示里说了「去「我的 → 模型与 API」填一下」，
+ * 那就**别让人自己找**。
+ */
+function goFillModel() {
+  requestMePage("model");
+  emit("change", "me");
+}
+
 function degradedHint(code?: string, detail?: string): string {
   switch (code) {
     case "provider":
@@ -251,6 +273,8 @@ async function send(text: string) {
     let cite: CitedRef[] | undefined;
     let traceId: string | undefined;
     let newCards: Card[] | undefined;
+    /** 这一轮降级时的说明（挂在气泡上，留得住）。 */
+    let degradedNoteLocal: string | undefined;
 
     if (client.value) {
       const reply = await client.value.chat(body, { mode: "chat" });
@@ -260,11 +284,21 @@ async function send(text: string) {
 
       if (reply.degraded) {
         // **这一轮降级了**：不把兜底话当正常回复显示。
-        showToast(degradedHint(reply.error_code, reply.error_detail), "error");
+        //
+        // 说明**同时**放进 toast 和气泡：
+        //   toast   立刻能看见（顶部）
+        //   气泡    留得住（回头翻还能看到该干什么）
+        // 只放 toast 的话，5 秒后那句话就没了，
+        // 而气泡里只剩「见上面的提示」——上面已经空了。
+        const hint = degradedHint(reply.error_code, reply.error_detail);
+        showToast(hint, "error");
         degraded.value = true;
-        replyText = "（这一轮没接上，见上面的提示）";
+        degradedNote.value = hint;
+        degradedNoteLocal = hint;
+        replyText = "（这一轮没接上）";
       } else {
         degraded.value = false;
+        degradedNote.value = "";
         replyText = reply.text ?? "";
       }
     } else {
@@ -283,6 +317,7 @@ async function send(text: string) {
       tone: "pink",
       cite,
       traceId,
+      degraded: degradedNoteLocal,
     });
     scrollToEnd();
 
@@ -555,6 +590,32 @@ onUnmounted(() => {
             />
             <p class="text-[14px] font-light leading-relaxed text-ink-charcoal">{{ m.text }}</p>
           </article>
+
+          <!--
+            降级说明：**留在气泡旁边**，不只是 toast。
+
+            为什么：toast 5 秒就没了。用户回头翻这条消息时，
+            上面早就空了——那时候他就只看到一句「见上面的提示」，
+            不知道该干什么。这张纸条留得住。
+          -->
+          <div
+            v-if="m.degraded"
+            class="torn-scrap-2 paper-shadow-sm flex max-w-[88%] items-start gap-2 bg-red-50/95 px-3 py-2"
+          >
+            <span
+              class="mt-px flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-red-800 text-[10px] font-bold text-white"
+              aria-hidden="true"
+              >!</span
+            >
+            <span class="min-w-0 flex-1 text-[12px] leading-snug text-red-950">{{ m.degraded }}</span>
+            <button
+              type="button"
+              class="paper-btn-tag paper-shadow-sm shrink-0 bg-card-coral px-2.5 py-1 text-[11px] font-medium text-neutral-950"
+              @click="goFillModel"
+            >
+              去填一下
+            </button>
+          </div>
 
           <div class="flex items-center gap-2.5 pl-1">
             <div

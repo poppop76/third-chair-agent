@@ -22,7 +22,7 @@
  * 配对是**可以跳过**的，所以没配对不是错误状态，
  * 只是一个待办——用户想配的时候点一下就行。
  */
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { showToast } from "@/engine/toast";
 
 import BottomNav from "@/components/BottomNav.vue";
@@ -33,6 +33,7 @@ import PersonalitySettings from "@/components/settings/PersonalitySettings.vue";
 import { EngineClient } from "@/engine/client";
 import { currentBinding, type Binding } from "@/engine/binding";
 import { checkPermissions, engineConfig } from "@/engine/native";
+import { mePageRequest } from "@/engine/nav";
 import { loadPrefs, savePrefs, type FontMode, type Prefs, type SizeMode } from "@/engine/prefs";
 import type { ModelConfigView } from "@/engine/types";
 
@@ -232,6 +233,21 @@ const PAGE_TITLES: Record<SubPage, string> = {
 function open(p: SubPage) {
   page.value = p;
 }
+
+// 别的屏（比如对话页降级时）请求「去某个设置页」。
+//
+// **immediate 是必须的**：请求可能发生在「我的」页还没挂载的时候
+// （比如从对话页跳过来——那时候「我的」页是 v-if 着的，组件根本不在）。
+// immediate 让它在挂载那一刻就把积压的请求补上。
+watch(
+  mePageRequest,
+  (v) => {
+    if (!v) return;
+    page.value = v;
+    mePageRequest.value = "";
+  },
+  { immediate: true },
+);
 function back() {
   page.value = "root";
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Looper
 
@@ -67,6 +68,10 @@ class SystemLocationProvider(private val context: Context) : ILocationProvider {
     private val sysListener = SysListener()
 
     private fun emit(location: Location) {
+        android.util.Log.i(
+            "TCLocation",
+            "system fix from ${location.provider} acc=${location.accuracy}",
+        )
         val wgs = Coordinates.wgs84ToGcj02(location.longitude, location.latitude)
         val speed = if (location.hasSpeed()) location.speed else LocationFix.UNKNOWN
         val bearing = if (location.hasBearing()) location.bearing else LocationFix.UNKNOWN
@@ -98,7 +103,7 @@ class SystemLocationProvider(private val context: Context) : ILocationProvider {
             return
         }
         val missing = mutableListOf<String>()
-        for (p in PROVIDERS) {
+        for (p in providers()) {
             try {
                 if (!manager.isProviderEnabled(p)) {
                     missing += p
@@ -122,7 +127,11 @@ class SystemLocationProvider(private val context: Context) : ILocationProvider {
                 continue
             }
         }
-        if (missing.isNotEmpty() && missing.size == PROVIDERS.size) {
+        if (missing.isNotEmpty() && missing.size == providers().size) {
+            android.util.Log.i(
+                "TCLocation",
+                "system provider 没启动：${missing.joinToString(",")} 都不可用",
+            )
             listener?.onError(
                 ILocationProvider.ERROR_NO_PERMISSION,
                 "系统的定位服务是关着的",
@@ -130,6 +139,7 @@ class SystemLocationProvider(private val context: Context) : ILocationProvider {
             return
         }
         running = true
+        android.util.Log.i("TCLocation", "system provider started")
     }
 
     override fun stop() {
@@ -155,10 +165,24 @@ class SystemLocationProvider(private val context: Context) : ILocationProvider {
     }
 
     companion object {
-        /** 订上这两个：GPS 准、网络快。 */
-        private val PROVIDERS = listOf(
-            LocationManager.GPS_PROVIDER,
-            LocationManager.NETWORK_PROVIDER,
-        )
+        /**
+         * 要订哪几个 provider。
+         *
+         * **FUSED_PROVIDER**（Android 12+）是系统融合后的位置：
+         * 快、准、省电。国产 ROM 的「网络定位」往往被它接管，
+         * 只订 GPS + NETWORK 的话，很可能**只有开机那一下有位置**，
+         * 之后就再也不给了（实测小米上就是这样）。
+         *
+         * 老系统没有它，就退回 GPS + NETWORK。
+         */
+        fun providers(): List<String> {
+            val list = mutableListOf<String>()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                list.add(LocationManager.FUSED_PROVIDER)
+            }
+            list.add(LocationManager.GPS_PROVIDER)
+            list.add(LocationManager.NETWORK_PROVIDER)
+            return list
+        }
     }
 }

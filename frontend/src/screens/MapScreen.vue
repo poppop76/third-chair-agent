@@ -96,6 +96,8 @@ const hasPartner = ref(false);
 const locPerm = ref<"unknown" | "granted" | "denied" | "prompt">("unknown");
 /** 后台定位（Android 11+ 要单独开「始终允许」）。 */
 const backgroundLocation = ref(false);
+/** 通知权限（Android 13+ 前台服务的常驻通知靠它）。 */
+const notificationAllowed = ref(false);
 /** 采集服务是不是在跑。 */
 const serviceRunning = ref(false);
 /** 我现在在哪。坐标是 GCJ02（跟底图一套）。 */
@@ -196,7 +198,11 @@ const visiblePins = computed(() => {
 
 /** 今天概览。 */
 const todaySummary = computed(() => {
-  if (!trips.value.length && !stays.value.length) return "今天还没有记录";
+  if (!trips.value.length && !stays.value.length) {
+    // 有点但还没凑成停留/行程——那是「正在记」，不是「没有」。
+    const n = track.value?.points.length ?? 0;
+    return n ? `已记 ${n} 个点` : "今天还没有记录";
+  }
   const km = trips.value.reduce((a, t) => a + (t.distance_m || 0), 0) / 1000;
   return `今天 ${km.toFixed(1)}km · ${stays.value.length} 个停留`;
 });
@@ -209,6 +215,7 @@ const needPermissionHelp = computed(
 const permissionTitle = computed(() => {
   if (locPerm.value === "prompt") return "要记足迹，先得知道你在哪";
   if (locPerm.value === "denied") return "定位被拒绝了";
+  if (serviceRunning.value) return "正在记着你的行程";
   if (!backgroundLocation.value) return "还差一步：让它关着 App 也记";
   return "正在定位…";
 });
@@ -217,6 +224,7 @@ const permissionBadge = computed(() => {
   if (locPerm.value === "prompt") return "未开启";
   if (locPerm.value === "denied") return "已拒绝";
   if (!backgroundLocation.value) return "仅前台";
+  if (!notificationAllowed.value) return "缺通知";
   return "一直开着";
 });
 
@@ -226,7 +234,7 @@ const permissionHint = computed(() => {
   if (locPerm.value === "denied")
     return "定位被拒绝，足迹就记不了。到系统设置里可以再打开。";
   if (!backgroundLocation.value)
-    return "Android 不给后台定位发弹窗，得去系统设置里把位置权限改成「始终允许」。这样把 App 关掉也在记。";
+    return "Android 不给后台定位发弹窗，只能去系统设置里改：应用信息 → 权限管理 → 位置信息 → 选「始终允许」。这样把 App 关掉也在记。";
   return "定位开着，采集器会在后台记。";
 });
 
@@ -328,6 +336,22 @@ async function initMap() {
     });
     amap.value = map;
     mapReady.value = true;
+
+    // **地图就绪时，已经定位到了就把镜头挪过去。**
+    //
+    // 为什么必须这一句：定位和加载底图是**两条并行的异步链**。
+    // 定位快的话，locate() 会先跑完，那时地图还没建好 ——
+    // setCenter 调了个寂寞，地图就停在写死的北京坐标上，
+    // 而「我在这儿」的贴纸（靠 lngLatToContainer 算位置）却画在宁波。
+    // 结果：贴纸在屏幕外，用户看到的地图完全不对。
+    if (myPos.value) {
+      try {
+        map.setCenter?.([myPos.value.lng, myPos.value.lat]);
+        map.setZoom?.(15);
+      } catch {
+        /* 挪不动就算了。 */
+      }
+    }
 
     // 地图一动，贴纸就跟着挪。
     const onMove = () => {
@@ -455,6 +479,7 @@ async function refreshPermission() {
   const ls = await locationStatus();
   if (ls) {
     backgroundLocation.value = !!ls.background;
+    notificationAllowed.value = !!ls.notification;
     serviceRunning.value = !!ls.service_running;
   }
 
@@ -463,7 +488,9 @@ async function refreshPermission() {
   if (locPerm.value === "granted") {
     void locate();
     // 权限齐了就把后台采集起起来——「定位就一直开着」是用户明说的。
-    if (backgroundLocation.value) {
+    // 通知权限也要——前台服务的常驻通知靠它，
+    // 没通知的话服务起来了用户也不知道（Android 13+ 还会拦）。
+    if (backgroundLocation.value && notificationAllowed.value) {
       void startCollecting(true);
     }
   }
@@ -497,11 +524,29 @@ async function askLocation() {
  * 跳转之前先把该说的说清楚，不然用户不知道为什么要跳。
  */
 async function askBackgroundLocation() {
-  showToast("去系统设置里把位置权限改成「始终允许」", "info");
+  // **通知权限也要**——前台服务的常驻通知靠它。
+  // 没有它，Android 13+ 上服务起来了但通知出不来，用户会以为没在记。
+  if (!notificationAllowed.value) {
+    const r = await requestPermission("notifications");
+    notificationAllowed.value = !!r.granted;
+  }
+  showToast("去系统设置：权限管理 → 位置信息 → 始终允许", "info");
   await requestBackgroundLocation();
   await openBackgroundLocationSettings();
   // 国产 ROM 还会把后台服务杀掉——顺带问一句电池优化。
   void requestIgnoreBatteryOptimizations();
+}
+
+/** 要通知权限——前台服务的常驻通知靠它。 */
+async function askNotification() {
+  const r = await requestPermission("notifications");
+  notificationAllowed.value = !!r.granted;
+  if (r.granted) {
+    showToast("通知开了，后台记录能显示出来了", "success");
+    if (backgroundLocation.value) void startCollecting(true);
+  } else {
+    showToast("没有通知，后台记录会看不见", "warn");
+  }
 }
 
 /** 起后台采集。 */
@@ -784,9 +829,26 @@ function clearRoute() {
   drawTrack();
 }
 
-/** 把今天走过的路画出来。 */
+/**
+ * 把今天走过的路画出来。
+ *
+ * ## 为什么原始点也要画
+ *
+ * 行程段要「移动 200 米以上 + 1 分钟以上」才成段，
+ * 停留要「150 米内待够 8 分钟」才成点。
+ * 也就是说：刚打开 App 的头几分钟，**一段行程都还没成型**——
+ * 但人**确实在动**。
+ *
+ * 只画成型的段的话，用户看到的地图是死的，
+ * 像是 App 没在工作。所以原始点先画一条淡线，
+ * 等段成型了再画粗的。
+ */
 function drawTrack() {
   clearPolylines();
+  const raw = (track.value?.points ?? []).map((p) => [p.lng, p.lat] as [number, number]);
+  if (raw.length >= 2 && !trips.value.length) {
+    drawLine(raw, "#E2572B", 3, false);
+  }
   for (const t of trips.value) {
     drawLine(t.path, "#E2572B", 5);
   }
@@ -993,6 +1055,7 @@ onUnmounted(() => {
         </div>
         <p class="font-hand text-[12px] leading-snug text-ink-charcoal">{{ permissionHint }}</p>
         <div class="flex flex-wrap items-center gap-2">
+          <!-- 要权限：缺哪个点哪个 -->
           <button
             v-if="locPerm === 'prompt'"
             type="button"
@@ -1017,21 +1080,35 @@ onUnmounted(() => {
           >
             让它一直开着
           </button>
-          <template v-else>
-            <span
-              class="paper-shadow-sm flex items-center gap-1.5 bg-card-blue/70 px-3 py-1.5 text-[11px] font-medium text-ink-charcoal"
-            >
-              <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-600" />
-              后台记录中
-            </span>
-            <button
-              type="button"
-              class="paper-btn-tag paper-shadow-sm px-3 py-1.5 text-[11px] text-ink-charcoal"
-              @click="stopCollecting"
-            >
-              停止记录
-            </button>
-          </template>
+          <button
+            v-else-if="!notificationAllowed"
+            type="button"
+            class="torn-strip paper-shadow-sm bg-card-coral px-4 py-1.5 text-[12px] font-medium text-neutral-950"
+            @click="askNotification"
+          >
+            允许通知（后台记录要靠它）
+          </button>
+          <span
+            v-else
+            class="paper-shadow-sm flex items-center gap-1.5 bg-card-blue/70 px-3 py-1.5 text-[11px] font-medium text-ink-charcoal"
+          >
+            <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-600" />
+            后台记录中
+          </span>
+
+          <!--
+            停止记录：**只要在记就摆出来**。
+            哪怕后台权限还没给（服务只在前台跑），
+            用户也得有个办法说「别记了」。
+          -->
+          <button
+            v-if="serviceRunning"
+            type="button"
+            class="paper-btn-tag paper-shadow-sm px-3 py-1.5 text-[11px] text-ink-charcoal"
+            @click="stopCollecting"
+          >
+            停止记录
+          </button>
         </div>
       </section>
 
@@ -1327,17 +1404,25 @@ onUnmounted(() => {
         放在地图框**外面**：放里面会盖住高德的版权署名。
       -->
       <section
-        v-if="!stays.length"
+        v-if="!stays.length && !trips.length"
         class="sticker-wobble torn-scrap-1 paper-shadow-sm flex flex-col gap-1.5 bg-cream-card p-3.5"
       >
         <span class="text-[13px] font-medium text-ink-charcoal">
-          {{ locPerm === "granted" ? "今天还没有留下停留点" : "还没有足迹" }}
+          {{
+            (track?.points.length ?? 0) > 0
+              ? "还在记 —— 停留点要等够 8 分钟"
+              : locPerm === "granted"
+                ? "今天还没有留下停留点"
+                : "还没有足迹"
+          }}
         </span>
         <span class="font-hand text-[12px] leading-snug text-pencil-gray">
           {{
-            locPerm === "granted"
-              ? "待够 8 分钟、圈子不超过 150 米，才会记下一个停留点。"
-              : "先在上面把定位权限打开"
+            (track?.points.length ?? 0) > 0
+              ? `已经记了 ${track?.points.length} 个点。移动满 200 米、走过 1 分钟，才算一段行程。`
+              : locPerm === "granted"
+                ? "待够 8 分钟、圈子不超过 150 米，才会记下一个停留点。"
+                : "先在上面把定位权限打开"
           }}
         </span>
       </section>
