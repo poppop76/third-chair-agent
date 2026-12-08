@@ -124,18 +124,33 @@ const activeLeg = ref(-1);
 
 // ---- 算路 ----
 
-/** 算路的两种方式。 */
-const ROUTE_MODES = [
-  { id: "walk", name: "步行" },
-  { id: "drive", name: "驾车" },
-  { id: "transit", name: "公交" },
-] as const;
-const ROUTE_MODE_NAME: Record<string, string> = {
+/**
+ * 算路用哪种方式。
+ *
+ * ## 为什么不让用户自己选
+ *
+ * 之前在地图上浮着「步行 / 驾车 / 公交」三个按钮，
+ * 但用户看到它会以为是「我现在是什么方式」——
+ * 而那件事**本来就是自动识别的**，不该让用户管。
+ *
+ * 所以：**去掉那三个按钮**，方式改成自动选，
+ * 算完之后在结果里写清楚「按步行规划」。
+ *
+ * ## 怎么自动选
+ *
+ *   - 目的地是地铁站/公交站 -> 坐公交
+ *   - 3 公里以内 -> 走路
+ *   - 更远 -> 坐车
+ *
+ * 走路 3 公里是常事（30 分钟），3 公里外多半就是车了。
+ */
+type RouteMode = "walk" | "drive" | "transit";
+const ROUTE_MODE_NAME: Record<RouteMode, string> = {
   walk: "步行",
   drive: "驾车",
   transit: "公交/地铁",
 };
-type RouteMode = "walk" | "drive" | "transit";
+/** 算路用的方式（自动选的，不是用户选的）。 */
 const routeMode = ref<RouteMode>("walk");
 
 /** 路线的一段。 */
@@ -212,46 +227,31 @@ const todaySummary = computed(() => {
   return `今天 ${km.toFixed(1)}km · ${stays.value.length} 个停留`;
 });
 
-/** 该不该显示定位状态卡。 */
-const needPermissionHelp = computed(
-  () => locPerm.value !== "granted" || !backgroundLocation.value || locating.value,
-);
-
-const permissionTitle = computed(() => {
-  if (locPerm.value === "prompt") return "要记足迹，先得知道你在哪";
-  if (locPerm.value === "denied") return "定位被拒绝了";
-  if (serviceRunning.value) return "正在记着你的行程";
-  if (!backgroundLocation.value) return "还差一步：让它关着 App 也记";
-  return "正在定位…";
-});
-
-const permissionBadge = computed(() => {
-  if (locPerm.value === "prompt") return "未开启";
-  if (locPerm.value === "denied") return "已拒绝";
-  if (!backgroundLocation.value) return "仅前台";
-  if (!notificationAllowed.value) return "缺通知";
-  return "一直开着";
-});
-
-const permissionHint = computed(() => {
-  if (locPerm.value === "prompt")
-    return "开了定位，App 才认得出「你们在同一个地方待了多久」。原始坐标只留在这台设备上。";
-  if (locPerm.value === "denied")
-    return "定位被拒绝，足迹就记不了。到系统设置里可以再打开。";
-  if (!backgroundLocation.value)
-    return "Android 不给后台定位发弹窗，只能去系统设置里改：应用信息 → 权限管理 → 位置信息 → 选「始终允许」。这样把 App 关掉也在记。";
-  return "定位开着，采集器会在后台记。";
-});
-
 // --------------------------------------------------------------------------
 // 小工具
 // --------------------------------------------------------------------------
 
+/**
+ * 出行方式的图标。
+ *
+ * 「坐车」不细分开车/公交——**速度分不出来**，
+ * 分不出来就不猜（见 observation.py 的 MODE_LABELS）。
+ */
 const MODE_ICON: Record<string, string> = {
   walk: "🚶",
   bike: "🚲",
-  car: "🚗",
+  car: "🚌",
+  transit: "🚇",
   unknown: "•",
+};
+
+/** 出行方式的中文（跟引擎那边一个口径）。 */
+const MODE_NAME: Record<string, string> = {
+  walk: "步行",
+  bike: "骑车",
+  car: "坐车",
+  transit: "坐公交",
+  unknown: "出行方式不明",
 };
 
 function formatDuration(minutes: number): string {
@@ -650,7 +650,10 @@ function choosePlace(poi: Poi) {
   places.value = [];
   noResult.value = false;
   placeKeyword.value = poi.name;
-  void routeTo({ lng: poi.lng, lat: poi.lat, accuracy: 0 }, poi.name);
+  const target = { lng: poi.lng, lat: poi.lat, accuracy: 0 };
+  // **方式自动选**——不让用户为这个费神。
+  routeMode.value = pickRouteMode(target, poi.type);
+  void routeTo(target, poi.name);
 }
 
 /**
@@ -793,12 +796,28 @@ function parsePolyline(text: string): [number, number][] {
     .map((xy) => [xy[0]!, xy[1]!] as [number, number]);
 }
 
-/** 换路线方式。**已经算过的路线要重算**——不然用户以为换成了公交。 */
-async function switchRouteMode(mode: RouteMode) {
-  routeMode.value = mode;
-  if (routeTarget.value) {
-    await routeTo(routeTarget.value, routeTargetName.value);
-  }
+/** 两点之间的距离（米）。 */
+function distanceMeters(a: { lng: number; lat: number }, b: { lng: number; lat: number }): number {
+  const R = 6371000;
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const s =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(s)));
+}
+
+/**
+ * 自动挑一个算路方式。
+ *
+ * @param poiType 地点类型（高德给的，比如「地铁站」「餐饮服务」）
+ */
+function pickRouteMode(target: { lng: number; lat: number }, poiType = ""): RouteMode {
+  if (/地铁|公交|轻轨|有轨|车站|站台/.test(poiType)) return "transit";
+  const from = myPos.value;
+  if (!from) return "walk";
+  return distanceMeters(from, target) <= 3000 ? "walk" : "drive";
 }
 
 /** 从当前位置到某个点画一条路线。 */
@@ -1150,85 +1169,72 @@ onUnmounted(() => {
       </div>
 
       <!--
-        定位状态卡。
+        定位权限的提示：**一行小字**，不占地方。
 
-        **只在该说话的时候说话**：
-          没权限        -> 「打开定位权限」
-          有前台没后台  -> 「让它一直开着」（跳系统设置）
-          全齐了        -> 「后台记录中」+「停止记录」
+        ## 为什么不做成一张卡片
 
-        **不放「重新定位」**——地图右边那个 ◎ 就是干这个的，
-        摆两个按钮干同一件事只会让人犹豫。
+        之前做成了一个大卡片（带按钮），测试时用户第一眼就看见它——
+        但它只是个「提醒」：权限已经是用户自己的事了，
+        我们没资格用一个卡片占掉半屏。
+
+        所以：小字，写清楚怎么做就行。缺权限时也只给一个文字入口。
       -->
-      <section
-        v-if="needPermissionHelp"
-        class="sticker-wobble torn-scrap-2 paper-shadow-md flex flex-col gap-2.5 p-3.5"
-        :class="locPerm === 'granted' ? 'bg-cream-card' : 'bg-card-yellow'"
+      <div
+        v-if="locPerm !== 'granted' || !backgroundLocation"
+        class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-1"
       >
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-[13px] font-medium text-ink-charcoal">{{ permissionTitle }}</span>
-          <span class="paper-shadow-sm bg-cream-card px-2 py-0.5 text-[10px] text-ink-charcoal">
-            {{ permissionBadge }}
-          </span>
-        </div>
-        <p class="font-hand text-[12px] leading-snug text-ink-charcoal">{{ permissionHint }}</p>
-        <div class="flex flex-wrap items-center gap-2">
-          <!-- 要权限：缺哪个点哪个 -->
-          <button
-            v-if="locPerm === 'prompt'"
-            type="button"
-            class="torn-strip paper-shadow-sm bg-card-coral px-4 py-1.5 text-[12px] font-medium text-neutral-950"
-            @click="askLocation"
-          >
-            打开定位权限
-          </button>
-          <button
-            v-else-if="locPerm === 'denied'"
-            type="button"
-            class="torn-strip paper-shadow-sm bg-cream-card px-4 py-1.5 text-[12px] font-medium text-ink-charcoal"
-            @click="openAppSettings"
-          >
-            去系统设置里开
-          </button>
-          <button
-            v-else-if="!backgroundLocation"
-            type="button"
-            class="torn-strip paper-shadow-sm bg-card-coral px-4 py-1.5 text-[12px] font-medium text-neutral-950"
-            @click="askBackgroundLocation"
-          >
-            让它一直开着
-          </button>
-          <button
-            v-else-if="!notificationAllowed"
-            type="button"
-            class="torn-strip paper-shadow-sm bg-card-coral px-4 py-1.5 text-[12px] font-medium text-neutral-950"
-            @click="askNotification"
-          >
-            允许通知（后台记录要靠它）
-          </button>
-          <span
-            v-else
-            class="paper-shadow-sm flex items-center gap-1.5 bg-card-blue/70 px-3 py-1.5 text-[11px] font-medium text-ink-charcoal"
-          >
-            <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-600" />
-            后台记录中
-          </span>
-
-          <!--
-            停止记录：**只要在记就摆出来**。
-            哪怕后台权限还没给（服务只在前台跑），
-            用户也得有个办法说「别记了」。
-          -->
-          <button
-            v-if="serviceRunning"
-            type="button"
-            class="paper-btn-tag paper-shadow-sm px-3 py-1.5 text-[11px] text-ink-charcoal"
-            @click="stopCollecting"
-          >
-            停止记录
-          </button>
-        </div>
-      </section>
+        <span class="text-[10px] leading-snug text-pencil-gray">
+          <template v-if="locPerm !== 'granted'">
+            定位没开，足迹就记不了
+          </template>
+          <template v-else-if="!backgroundLocation">
+            若需要保持位置记录，请将位置权限设为始终允许
+          </template>
+          <template v-else-if="!notificationAllowed">
+            后台记录要靠通知权限
+          </template>
+        </span>
+        <button
+          v-if="locPerm === 'prompt'"
+          type="button"
+          class="shrink-0 text-[10px] text-ink-charcoal underline"
+          @click="askLocation"
+        >
+          打开定位权限
+        </button>
+        <button
+          v-else-if="locPerm === 'denied'"
+          type="button"
+          class="shrink-0 text-[10px] text-ink-charcoal underline"
+          @click="openAppSettings"
+        >
+          去系统设置里开
+        </button>
+        <button
+          v-else-if="!backgroundLocation"
+          type="button"
+          class="shrink-0 text-[10px] text-ink-charcoal underline"
+          @click="askBackgroundLocation"
+        >
+          怎么改
+        </button>
+        <button
+          v-else-if="!notificationAllowed"
+          type="button"
+          class="shrink-0 text-[10px] text-ink-charcoal underline"
+          @click="askNotification"
+        >
+          允许通知
+        </button>
+        <button
+          v-if="serviceRunning"
+          type="button"
+          class="shrink-0 text-[10px] text-pencil-gray underline"
+          @click="stopCollecting"
+        >
+          停止记录
+        </button>
+      </div>
 
       <!-- 装进剪纸相框里的地图 -->
       <section
@@ -1350,32 +1356,6 @@ onUnmounted(() => {
         </button>
 
         <!--
-          路线方式切换。
-
-          **放右上角，不放右下角**——
-          右下角是高德的版权署名（高德地图 logo + GS 编号），
-          压上去是**违规**，而且用户也看不到底图出处。
-        -->
-        <div
-          class="paper-shadow-md absolute right-3 top-3 z-30 flex overflow-hidden rounded-full border border-ink-charcoal/15 bg-cream-card"
-        >
-          <button
-            v-for="m in ROUTE_MODES"
-            :key="m.id"
-            type="button"
-            class="px-2.5 py-1.5 text-[11px] font-medium"
-            :class="
-              routeMode === m.id
-                ? 'bg-card-coral text-neutral-950'
-                : 'text-ink-charcoal/70'
-            "
-            @click="switchRouteMode(m.id)"
-          >
-            {{ m.name }}
-          </button>
-        </div>
-
-        <!--
           右下角：只留一个「回到定位」。
 
             - 放大/缩小去掉（手机可以直接双指缩放，那是地图的基本操作）；
@@ -1449,7 +1429,12 @@ onUnmounted(() => {
           <div
             class="torn-scrap-1 paper-shadow-sm flex items-center justify-between gap-2 bg-card-blue/70 px-3 py-2"
           >
-            <span class="text-[12px] font-medium text-ink-charcoal">{{ routeInfo }}</span>
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-[12px] font-medium text-ink-charcoal">{{ routeInfo }}</span>
+              <span class="block text-[10px] text-pencil-gray">
+                按{{ ROUTE_MODE_NAME[routeMode] }}规划（自动选的）
+              </span>
+            </span>
             <button
               type="button"
               class="paper-btn-tag shrink-0 whitespace-nowrap text-[11px] text-ink-charcoal/70"
@@ -1528,7 +1513,8 @@ onUnmounted(() => {
                   {{ tripTitle(t) }}
                 </span>
                 <span class="block text-[10px] text-pencil-gray">
-                  {{ t.minutes }} 分钟 · {{ formatDistance(t.distance_m) }}
+                  {{ MODE_NAME[t.mode] ?? "出行方式不明" }} · {{ t.minutes }} 分钟 ·
+                  {{ formatDistance(t.distance_m) }}
                   <template v-if="t.estimated"> · 估算</template>
                 </span>
               </span>

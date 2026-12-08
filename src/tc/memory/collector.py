@@ -42,6 +42,7 @@ from . import geo
 from .observation import (
     MODE_BIKE,
     MODE_CAR,
+    MODE_TRANSIT,
     MODE_UNKNOWN,
     MODE_WALK,
     ObservationStore,
@@ -955,6 +956,15 @@ class LocationCollector:
                 best.duration_min = duration_min
             best.distance_source = source
             best.estimated = (source != "route")
+            # **出行方式也一起回填**——
+            # 路径规划那边知道这一段规划的是公交线路还是驾车路线，
+            # 这比「从速度猜」准得多（速度分不出开车和坐公交）。
+            # 所以：规划说公交就是公交，规划说驾车就是驾车；
+            # 没给就不动它（宁可保留原来的猜测，也不乱改）。
+            mode = str(seg.get("mode") or "").strip().lower()
+            if mode in (MODE_WALK, MODE_BIKE, MODE_CAR, MODE_TRANSIT):
+                best.mode = mode
+                best.mode_confidence = 1.0
             self.observations.update_trip(best)
             updated += 1
         pending = sum(1 for t in trips if t.distance_source != "route")

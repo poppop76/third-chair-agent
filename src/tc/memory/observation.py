@@ -58,12 +58,20 @@ MODE_UNKNOWN = "unknown"
 
 MODES = (MODE_CAR, MODE_TRANSIT, MODE_BIKE, MODE_WALK, MODE_UNKNOWN)
 
+# 出行方式的**说法**。
+#
+# 「开车」这个说法太肯定了：速度只分得出「走路 / 骑车 / 坐车」，
+# 分不出「自己开 / 坐公交 / 坐地铁」——三者在速度上几乎一样。
+# 分不出来的时候**不猜**：统称「坐车」。
+#
+# 只有路径规划那边能给出更细的答案（它规划的是公交线路还是驾车路线），
+# 那时候才说「坐公交」。
 MODE_LABELS = {
-    MODE_CAR: "开车",
-    MODE_TRANSIT: "公共交通",
+    MODE_CAR: "坐车",
+    MODE_TRANSIT: "坐公交",
     MODE_BIKE: "骑车",
-    MODE_WALK: "走路",
-    MODE_UNKNOWN: "（出行方式不明）",
+    MODE_WALK: "步行",
+    MODE_UNKNOWN: "出行方式不明",
 }
 
 # 交通方式判定的置信度门槛：低于它就只说「出门了」，不说「开车」。
