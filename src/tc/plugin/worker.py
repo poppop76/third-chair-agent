@@ -386,6 +386,11 @@ class Worker:
                 (self.chair.relation_status() or {}).get("member_id", "") or "")
         except Exception:
             member_id = ""
+        try:
+            from ..orchestrator import prompts_status
+            prompt_state = prompts_status()
+        except Exception:
+            prompt_state = {"loaded": False, "fallback": True}
         return {
             "ok": True,
             "contract_version": CONTRACT_VERSION,
@@ -393,6 +398,10 @@ class Worker:
             "python": platform.python_version(),
             "storage_root": str(root_path) if root_path else "",
             "member_id": member_id,
+            # **提示词读到了没有**——
+            # 手机上读不到就是跑兜底骨架（说的话不对，但不报错）。
+            # 摆在 health 里，现场一调就知道。
+            "prompts": prompt_state,
             "capabilities": [
                 "chat", "chat_stream", "confirm", "memory.diary", "memory.list",
                 "translate", "cancel", "pending", "cards", "trace",

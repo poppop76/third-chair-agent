@@ -500,6 +500,10 @@
           "type": "string",
           "pattern": "^u_[0-9a-f]{10}$",
           "description": "本机的成员标识。宿主配对（邀请码 / 二维码）时要用它，关系 id 也由双方的成员标识派生。"
+        },
+        "prompts": {
+          "$ref": "#/$defs/PromptsStatus",
+          "description": "提示词读到了没有（loaded=false 就是跑兜底骨架）。"
         }
       },
       "required": [
@@ -2201,6 +2205,36 @@
       },
       "required": [
         "image"
+      ]
+    },
+    "PromptsStatus": {
+      "type": "object",
+      "description": "提示词的现场状态。\n\n**这个字段是给现场诊断用的**：手机上读不到提示词文件的话，AI 会跑兜底骨架——\n能跑、只是说的话不对，而且**不报错**。\n所以把状态摆在 health 里，一调就知道。",
+      "properties": {
+        "loaded": {
+          "type": "boolean",
+          "description": "两份文件都读到了没有。"
+        },
+        "fallback": {
+          "type": "boolean",
+          "description": "是不是在跑兜底骨架（文件没读到）。"
+        },
+        "image_chars": {
+          "type": "integer",
+          "description": "形象（persona.txt）的字数。"
+        },
+        "rules_chars": {
+          "type": "integer",
+          "description": "行为规范（reply.txt）的字数。"
+        },
+        "system_chars": {
+          "type": "integer",
+          "description": "拼好的系统提示词总字数。"
+        }
+      },
+      "required": [
+        "loaded",
+        "fallback"
       ]
     }
   },

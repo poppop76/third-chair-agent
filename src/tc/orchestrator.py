@@ -359,6 +359,28 @@ REPLY_SYSTEM = _load_reply_system()
 PROMPT_PERSONA = _load_persona_text()
 PROMPT_RULES = _load_rules_text()
 
+# **提示词到底读到了没有**——
+#
+# 之前提示词放在仓库根的 prompts/，Chaquopy 不打那个目录，
+# 手机上的引擎一直在跑下面那个兜底骨架（粗得多的一版）。
+# 而且**它不报错**：能跑、只是说的话不对了。
+#
+# 所以把这个状态**摆到 health 里**：现场一调 health 就知道
+# 「这台设备上的 AI 用的是哪一版提示词」，不用靠猜。
+PROMPTS_LOADED = bool(PROMPT_PERSONA) and bool(PROMPT_RULES)
+
+
+def prompts_status() -> dict:
+    """提示词的现场状态（给 health / 设置页看）。"""
+    return {
+        "loaded": PROMPTS_LOADED,
+        "image_chars": len(PROMPT_PERSONA),
+        "rules_chars": len(PROMPT_RULES),
+        "system_chars": len(REPLY_SYSTEM),
+        # 走了兜底就说明文件没读到——这才是要修的。
+        "fallback": not PROMPTS_LOADED,
+    }
+
 
 
 # 技术故障分类表。
