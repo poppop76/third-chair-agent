@@ -524,17 +524,27 @@ def classify_mode(points: list[RawPoint],
     sp = [s for s in speeds if s is not None and s >= 0]
     estimated = len(points) < geo.MODE_MIN_POINTS
     if estimated:
-        # 点不够：退化成「位移 / 时间」
-        coords = [(p.lon, p.lat) for p in points]
-        dist = geo.path_length_m(coords)
-        minutes = (points[-1].ts - points[0].ts).total_seconds() / 60.0
-        if minutes <= 0:
-            return MODE_UNKNOWN, 0.0, True
-        kmh = (dist / 1000.0) / (minutes / 60.0) * 3600.0 / 3600.0
-        kmh = (dist / (minutes / 60.0)) / 1000.0
+        # 点不够，只能估。
+        #
+        # **优先用上报的速度。**
+        # Android 的 speed_mps 是系统算的（GPS + 多普勒融合），
+        # 比「位移 / 时间」准得多——后者会把「一路坐车」
+        # 算成「骑车」（红绿灯、绕路都会拉低平均速度）。
+        #
+        # 只有**完全拿不到速度**时，才退化成「位移 / 时间」。
+        if sp:
+            kmh = geo.percentile(sp, 0.85) * 3.6
+        else:
+            coords = [(p.lon, p.lat) for p in points]
+            dist = geo.path_length_m(coords)
+            minutes = (points[-1].ts - points[0].ts).total_seconds() / 60.0
+            if minutes <= 0:
+                return MODE_UNKNOWN, 0.0, True
+            kmh = (dist / 1000.0) / (minutes / 60.0)
         mode = _mode_by_speed(kmh)
         # 估算出来的置信度**故意压在门槛以下**：
         # 观察层只在 mode_confidence >= 0.7 时才让模型说「开车」。
+        # 界面照样能显示（标「估算」），但 AI 不许当成事实说。
         return mode, 0.5, True
     p85 = geo.percentile(sp, 0.85) * 3.6        # m/s -> km/h
     mode = _mode_by_speed(p85)
