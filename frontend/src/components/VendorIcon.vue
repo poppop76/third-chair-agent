@@ -1,63 +1,117 @@
 <script setup lang="ts">
 /**
- * 模型厂商的图标。
+ * 厂商 logo。
  *
- * ## 为什么是「色块 + 字母」而不是官方 logo
+ * ## 用的是**官方** logo
  *
- * 官方 logo 是**各家的商标**，不能随便用在自己项目里——
- * 而且开源项目也没有授权。
+ * 路径数据在 `settings/vendorLogos.ts` 里（自动生成，零运行时依赖）。
+ * 商标是各家自己的——这里用它们只是为了**说明这一行是哪家**，
+ * 不代表合作或背书。
  *
- * 所以这里用「品牌色 + 字母」做一个**识别标记**：
- * 认得出来（颜色对得上）、不侵权、离线也能画。
+ * ## 少数没有官方 logo 的
  *
- * 颜色取各家的品牌色（公开信息），不认识的那家给一个中性色。
+ * 中转站（自定义）这种没有官方 logo 的，退回一个带首字母的色块，
+ * 样式跟别的保持一致，不显得缺了一块。
  */
 import { computed } from "vue";
+
+import { VENDOR_LOGOS } from "./settings/vendorLogos";
 
 const props = withDefaults(defineProps<{ id: string; size?: number }>(), {
   size: 28,
 });
 
-/** id -> { 色, 字母 }。 */
-const BRAND: Record<string, { color: string; mark: string }> = {
-  openai: { color: "#10A37F", mark: "O" },
-  anthropic: { color: "#D4A27F", mark: "A" },
-  deepseek: { color: "#4D6BFE", mark: "D" },
-  moonshot: { color: "#2F2F3A", mark: "月" },
-  zhipu: { color: "#3859FF", mark: "智" },
-  qwen: { color: "#FF6A00", mark: "Q" },
-  doubao: { color: "#00C4CC", mark: "豆" },
-  minimax: { color: "#F5455C", mark: "MM" },
-  baichuan: { color: "#00A1E0", mark: "百" },
-  tencent: { color: "#0052D9", mark: "腾" },
-  baidu: { color: "#2932E1", mark: "B" },
-  iflytek: { color: "#0A7CFF", mark: "星" },
-  siliconflow: { color: "#6C5CE7", mark: "S" },
-  groq: { color: "#F55036", mark: "G" },
-  mistral: { color: "#FF7000", mark: "M" },
-  xai: { color: "#111111", mark: "X" },
-  openrouter: { color: "#6E56CF", mark: "OR" },
-  azure: { color: "#0078D4", mark: "Az" },
-  custom: { color: "#8B7355", mark: "自" },
+/** 官方 logo 是单色时，用品牌色上色。 */
+const BRAND_COLOR: Record<string, string> = {
+  openai: "#10A37F",
+  anthropic: "#191919",
+  deepseek: "#4D6BFE",
+  moonshot: "#000000",
+  zhipu: "#3859FF",
+  qwen: "#6950EF",
+  doubao: "#3C8CFF",
+  minimax: "#E73562",
+  baichuan: "#2B6DE8",
+  tencent: "#0052D9",
+  baidu: "#2932E1",
+  iflytek: "#0A7CFF",
+  siliconflow: "#6C5CE7",
+  groq: "#F55036",
+  mistral: "#FF7000",
+  xai: "#111111",
+  openrouter: "#94A3B8",
+  azure: "#0078D4",
+  amap: "#0091FF",
+  tencentmap: "#0052D9",
+  custom: "#8B7355",
 };
 
-const brand = computed(
-  () => BRAND[props.id] ?? { color: "#8B7355", mark: "?" },
-);
+const logo = computed(() => VENDOR_LOGOS[props.id] ?? null);
+
+/** 没有官方 logo 时的兜底：色块 + 首字母。 */
+const fallback = computed(() => {
+  const marks: Record<string, string> = {
+    openai: "O",
+    anthropic: "A",
+    deepseek: "D",
+    moonshot: "月",
+    zhipu: "智",
+    qwen: "Q",
+    doubao: "豆",
+    minimax: "MM",
+    baichuan: "百",
+    tencent: "腾",
+    baidu: "B",
+    iflytek: "星",
+    siliconflow: "S",
+    groq: "G",
+    mistral: "M",
+    xai: "X",
+    openrouter: "OR",
+    azure: "Az",
+    amap: "高",
+    tencentmap: "腾",
+    custom: "自",
+  };
+  return {
+    mark: marks[props.id] ?? "?",
+    color: BRAND_COLOR[props.id] ?? "#8B7355",
+  };
+});
 </script>
 
 <template>
+  <!-- 官方 logo -->
+  <svg
+    v-if="logo"
+    :width="size"
+    :height="size"
+    :viewBox="logo.viewBox"
+    role="img"
+    :aria-label="id"
+    style="flex: none"
+  >
+    <path
+      v-for="(p, i) in logo.paths"
+      :key="i"
+      :d="p.d"
+      :fill="p.fill || BRAND_COLOR[id] || 'currentColor'"
+    />
+  </svg>
+
+  <!-- 没有官方 logo 的：带首字母的色块 -->
   <span
+    v-else
     class="flex shrink-0 items-center justify-center rounded-[7px] font-semibold text-white"
     :style="{
       width: `${size}px`,
       height: `${size}px`,
-      background: brand.color,
+      background: fallback.color,
       fontSize: `${Math.round(size * 0.42)}px`,
       boxShadow: '0 1px 2px rgba(0,0,0,0.18)',
     }"
     aria-hidden="true"
   >
-    {{ brand.mark }}
+    {{ fallback.mark }}
   </span>
 </template>

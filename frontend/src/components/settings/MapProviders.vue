@@ -25,6 +25,7 @@ import { showToast } from "@/engine/toast";
 import { EngineClient } from "@/engine/client";
 import { engineConfig } from "@/engine/native";
 import { resetAmapKeys } from "@/engine/amap";
+import VendorIcon from "@/components/VendorIcon.vue";
 import type { MapProviderEntryView, ProvidersView } from "@/engine/types";
 
 const view = ref<ProvidersView | null>(null);
@@ -35,6 +36,13 @@ const busy = ref(false);
 const providers = computed<MapProviderEntryView[]>(
   () => view.value?.map.providers ?? [],
 );
+
+/** 地图厂商的图标 id（跟模型那栏的 id 不是一套）。 */
+const MAP_ICON: Record<string, string> = {
+  amap: "amap",
+  baidu: "baidu",
+  tencent: "tencentmap",
+};
 const activeId = computed(() => view.value?.map.active ?? "");
 
 let client: EngineClient | null = null;
@@ -167,7 +175,8 @@ async function activate(p: MapProviderEntryView) {
           :class="activeId === p.id ? 'ring-2 ring-card-coral' : ''"
         >
           <div class="flex items-center justify-between gap-2">
-            <span class="flex min-w-0 items-center gap-1.5">
+            <span class="flex min-w-0 items-center gap-2">
+              <VendorIcon :id="MAP_ICON[p.id] ?? p.id" :size="26" />
               <span class="truncate text-[13px] font-medium text-ink-charcoal">{{ p.name }}</span>
               <span
                 v-if="activeId === p.id"
