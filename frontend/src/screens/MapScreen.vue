@@ -62,6 +62,8 @@ import {
   stopBackgroundLocation,
 } from "@/engine/native";
 import type { TrackStay, TrackTrip, TrackView } from "@/engine/types";
+import { buildTrace, toTuples, type LatLng } from "@/engine/trace";
+import { canSnap, planViaRoute } from "@/engine/route";
 
 const emit = defineEmits<{
   (e: "change", tab: "chat" | "map" | "memory" | "me"): void;
@@ -219,6 +221,15 @@ const mapTick = ref(0);
 const polylines = ref<AMapPolyline[]>([]);
 /** 画出来的原始采集点。 */
 const rawPoints = ref<AMapPolyline[]>([]);
+/**
+ * 已经「贴合到路网」的行程段。
+ *
+ * key = 这一段的开始时间（同一段不会重复算）。
+ * value = 高德算出来的**真实路网折线**。
+ */
+const snappedRoutes = ref<Record<string, LatLng[]>>({});
+/** 正在贴合哪一段（转圈用）。 */
+const snappingTrip = ref(-1);
 /** 停留点的「地砖圈」（贴纸是 HTML，圈是地图上的图形，两层配合）。 */
 const stayMarks = ref<AMapPolyline[]>([]);
 
@@ -319,25 +330,41 @@ const lastPointAt = computed(() => {
  * 用户要能**看见**「这一段多长、多久、什么时候」，
  * 光靠地图上的一根线是不够的。
  */
-const detail = computed<{ title: string; lines: string[] } | null>(() => {
+const detail = computed<{
+  title: string;
+  lines: string[];
+  /** 这一段能不能贴合到真实路网（只有坐车能）。 */
+  snap: boolean;
+  /** 这一段是不是已经贴过了。 */
+  snapped: boolean;
+} | null>(() => {
   if (selected.value) {
     return {
       title: `停留 ${selected.value.title}`,
       lines: [selected.value.note],
+      snap: false,
+      snapped: false,
     };
   }
   const i = activeTrip.value;
   if (i >= 0) {
     const t = trips.value[i];
     if (!t) return null;
+    const mode = effectiveMode(t);
     return {
       title: tripTitle(t),
       lines: [
-        `${MODE_NAME[effectiveMode(t)] ?? "出行方式不明"} · ${t.minutes} 分钟 · ${formatDistance(
+        `${MODE_NAME[mode] ?? "出行方式不明"} · ${t.minutes} 分钟 · ${formatDistance(
           t.distance_m,
         )}${t.estimated ? "（估算）" : ""}`,
         `${formatClock(t.start)} → ${formatClock(t.end)}`,
+        // 已经贴过路网的，说明现在画的是真实路网，不是两点之间的直线。
+        ...(snappedRoutes.value[t.start]
+          ? ["这一段已经按真实路网画了"]
+          : []),
       ],
+      snap: canSnap(mode as "walk" | "bike" | "car"),
+      snapped: !!snappedRoutes.value[t.start],
     };
   }
   return null;
@@ -689,6 +716,7 @@ function drawLine(
   weight = 6,
   showDir = false,
   onClick?: () => void,
+  zIndex = 40,
 ): AMapPolyline | null {
   const A = amapNs.value;
   const map = amap.value;
@@ -702,7 +730,7 @@ function drawLine(
       lineJoin: "round",
       lineCap: "round",
       showDir: showDir,
-      zIndex: 40,
+      zIndex: zIndex,
     });
     // **必须 setMap** —— 高德 2.0 里 new Polyline 只是造对象，
     // 不挂到地图上它是不显示的（而且不报错）。
@@ -1123,13 +1151,29 @@ function focusLeg(i: number) {
   focusPath(leg.path, "#1D4ED8");
 }
 
-/** 点某一段行程 -> 高亮那一段，并把这段的时长/距离说清楚。 */
+/**
+ * 点某一段行程 -> 高亮那一段，并把这段的时长/距离说清楚。
+ *
+ * ## 为什么不是 focusPath
+ *
+ * `focusPath` 会把地图上**别的线全清掉**（那是给「算一条路」用的——
+ * 路线要盖住轨迹）。点行程段不该这样：
+ * 用户是在看「今天走过的路」里的一段，其他段和底图都得留着。
+ *
+ * 所以这里改成**重画整条轨迹**，选中的那段变蓝，
+ * 镜头再对准它。
+ */
 function focusTrip(i: number) {
   activeTrip.value = i;
   activeLeg.value = -1;
   const t = trips.value[i];
   if (!t) return;
-  focusPath(t.path, "#1D4ED8");
+  drawTrack();
+  const snapped = snappedRoutes.value[t.start];
+  const path = snapped
+    ? snapped
+    : t.path.map((p) => ({ lng: p[0], lat: p[1] }));
+  fitBoundsToPoints(path);
   showToast(
     `${tripTitle(t)} · ${formatDistance(t.distance_m)} · ${t.minutes} 分钟`,
     "info",
@@ -1167,30 +1211,119 @@ function drawTrack() {
   clearPoints();
   clearStayMarks();
 
-  // **原始采集点**：每一个都画出来。
+  const rawPts = (track.value?.points ?? []).map((p) => ({ lng: p.lng, lat: p.lat }));
+
+  // **一、实际走过的路（底色）**：一条连续的线。
   //
-  // 为什么不能只画停留点和行程段：
+  // 这是地图上**最要紧的那条线**——它就是「我今天实际走过的路」。
+  //
+  // 为什么要连成一条：
+  //     只画行程段的话，停留和停留之间是**断开的**，
+  //     用户看到的是几截孤零零的线，不像一条走过的路。
+  //
+  // 为什么要洗过再画：
+  //     原始点会抖、会飞出去、会因为后台采样变稀。
+  //     直接连线 = 一团锯齿 + 几根穿墙的飞线。
+  //     洗三遍（去野点 -> 去重 -> 圆角）之后才像人走的。
+  if (rawPts.length >= 2) {
+    drawLine(toTuples(buildTrace(rawPts)), "#E2572B", 3, false, undefined, 20);
+  }
+
+  // **二、原始采集点**：画那些**还没归进停留/行程**的点。
+  //
+  // 为什么不能一个都不画：
   //     停留要待够 8 分钟、行程要移动够 200 米才成段。
   //     用户刚打开 App、或者就在一个地方待着的时候，
   //     「什么都没有」但其实**一直在记**——
   //     不画原始点，用户会以为 App 没在工作。
+  //
+  // 为什么已经归进去的**不画**：
+  //     那些点已经被线和圈说清楚了，再画一遍只是噪声。
+  //     一两百个点叠在粗线上，线会被糊成一条毛边带子。
   for (const p of track.value?.points ?? []) {
-    drawPoint(p.lng, p.lat, "raw");
+    if (!isCovered(p.ts)) drawPoint(p.lng, p.lat, "raw");
   }
 
-  // **停留点**：一个淡色的圈，底下垫着 HTML 贴纸。
+  // **三、停留点**：一个淡色的圈，底下垫着 HTML 贴纸。
   // 圈的作用是让用户知道「这一片区域被记住了」，
   // 贴纸负责点进去看详情。
   for (const s of stays.value) {
     drawPoint(s.lng, s.lat, "stay");
   }
 
-  // **行程段**：一根实线。点它就告诉你这段多长、多久。
+  // **四、行程段**：一根粗的实线。点它就告诉你这段多长、多久。
+  //
+  // 这一段**优先用贴合到路网的线**（用户点过「贴合到路上」的），
+  // 没有就用这段自己的实测点（洗过、平滑）。
   trips.value.forEach((t, i) => {
-    drawLine(t.path, activeTrip.value === i ? "#1D4ED8" : "#E2572B", 5, false, () =>
-      focusTrip(i),
+    const snapped = snappedRoutes.value[t.start];
+    const path = snapped
+      ? toTuples(snapped)
+      : toTuples(buildTrace(t.path.map((p) => ({ lng: p[0], lat: p[1] }))));
+    drawLine(
+      path,
+      activeTrip.value === i ? "#1D4ED8" : "#E2572B",
+      snapped ? 6 : 5,
+      false,
+      () => focusTrip(i),
     );
   });
+}
+
+/**
+ * 把这一段**贴合到真实路网**上。
+ *
+ * ## 为什么是用户点才开始
+ *
+ * 贴合要把**这一段的途经点**发给高德。
+ * 自动跑 = 用户的行踪自动出网。
+ * 所以由用户主动点触发，而且**只发当前这一段**。
+ *
+ * 走不了路的（步行/骑行——高德不支持途经点）不给这个入口。
+ */
+async function snapTripToRoad(i: number) {
+  const t = trips.value[i];
+  if (!t || snappingTrip.value >= 0) return;
+  const mode = effectiveMode(t);
+  if (!canSnap(mode as "walk" | "bike" | "car")) {
+    showToast("步行和骑行的途经点高德还不支持，只能画实测轨迹", "warn");
+    return;
+  }
+  snappingTrip.value = i;
+  showToast("正在按真实路网贴合这一段…", "info");
+  try {
+    const line = await planViaRoute(
+      t.path.map((p) => ({ lng: p[0], lat: p[1] })),
+      mode as "walk" | "bike" | "car",
+    );
+    if (!line) {
+      showToast("这条路没算出来（key 没配途经点权限，或者网络不通）", "warn");
+      return;
+    }
+    snappedRoutes.value = { ...snappedRoutes.value, [t.start]: line };
+    drawTrack();
+    showToast("这一段已经贴到路上了", "success");
+  } finally {
+    snappingTrip.value = -1;
+  }
+}
+
+/**
+ * 这个时刻的点是不是**已经归进停留或行程**了。
+ *
+ * 归进去了就别再画点——线和圈已经说清楚了，
+ * 再叠一层点只会把线糊成毛边。
+ */
+function isCovered(ts: string): boolean {
+  const t = Date.parse(ts);
+  if (!Number.isFinite(t)) return false;
+  for (const s of stays.value) {
+    if (t >= Date.parse(s.start) && t <= Date.parse(s.end)) return true;
+  }
+  for (const tr of trips.value) {
+    if (t >= Date.parse(tr.start) && t <= Date.parse(tr.end)) return true;
+  }
+  return false;
 }
 
 /** 采集点的两种画法。 */
@@ -1214,15 +1347,21 @@ function drawPoint(lng: number, lat: number, kind: DotKind): void {
             fillOpacity: 0.32,
             zIndex: 20,
           }
+        // 原始点要**淡**。
+        //
+        // 一两百个点叠在一起会糊成一条粗带，
+        // 把底下那条轨迹线整个盖住——那就白描了。
+        // 它们的作用是「让用户看见 App 一直在记」，
+        // 不是让人数点。
         : {
             center: [lng, lat],
-            radius: 4,
+            radius: 3,
             strokeColor: "#E2572B",
             strokeWeight: 1,
-            strokeOpacity: 0.75,
+            strokeOpacity: 0.35,
             fillColor: "#F2A07B",
-            fillOpacity: 0.8,
-            zIndex: 30,
+            fillOpacity: 0.4,
+            zIndex: 25,
           },
     );
     dot.setMap?.(map);
@@ -1915,6 +2054,38 @@ onUnmounted(() => {
           class="font-hand text-[12px] leading-snug text-ink-charcoal/85"
         >
           {{ line }}
+        </p>
+
+        <!--
+          「贴合到路上」。
+
+          ## 为什么是按钮，不是自动
+
+          贴合要把**这一段的途经点**发给高德。
+          自动跑 = 用户的行踪自动出网。
+          所以由用户主动点触发，而且**只发当前这一段**。
+
+          ## 为什么只有坐车有
+
+          实测高德**只有驾车**的路径规划支持途经点，
+          步行/骑行的途经点要么被静默忽略、要么没权限
+          （见 engine/route.ts 的实测记录）。
+          走不了路的就别摆这个按钮——摆一个点下去没反应更气人。
+        -->
+        <button
+          v-if="detail.snap && !detail.snapped"
+          type="button"
+          class="torn-strip paper-shadow-sm mt-1 self-start bg-card-coral px-3 py-1 text-[11px] font-medium text-neutral-950 disabled:opacity-60"
+          :disabled="snappingTrip >= 0"
+          @click="snapTripToRoad(activeTrip)"
+        >
+          {{ snappingTrip >= 0 ? "正在贴合…" : "贴合到真实路网" }}
+        </button>
+        <p
+          v-else-if="detail.snap && detail.snapped"
+          class="font-hand text-[10px] text-pencil-gray"
+        >
+          这段已经按真实路网画了（走的不是直线，是路）。
         </p>
       </section>
 
