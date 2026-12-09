@@ -258,11 +258,13 @@ export interface ModelProviderView {
 
 /** 地图供应商的一把 key（槽位）。 */
 export interface MapProviderSlotView {
-  /** 槽位名：js（Web 端）/ web（Web 服务）。 */
+  /** 槽位名：android / web / js / js_security。 */
   slot: string;
   title: string;
   /** 去哪儿申请、填哪种 key。 */
   hint?: string;
+  /** 选填（填不填都能跑）。 */
+  optional?: boolean;
   has_key: boolean;
 }
 

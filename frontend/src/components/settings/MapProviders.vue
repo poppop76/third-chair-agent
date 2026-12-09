@@ -2,22 +2,15 @@
 /**
  * 地图 API 设置。
  *
- * ## 为什么要按「槽位」分
+ * 一家有几把 key，按槽位分开填：
  *
- * 同一家要**两把**（甚至三把）key，而且「服务平台」类型不同：
+ *   android       定位 SDK
+ *   web           Web 服务（算路 / 地理编码 / POI）
+ *   js            Web 端(JS API)，地图底图
+ *   js_security   JS 安全密钥（选填）
  *
- *   js            Web 端(JS API) 的 key —— 地图底图用它
- *   js_security   JS 安全密钥 —— 2021 年后的 JS key 必须配
- *   web           Web 服务（算路 / 地理编码 / POI）的 key
- *
- * 拿定位 SDK 的 key 去调 Web 服务接口，会被回 INVALID_USER_KEY。
- * 所以这里按槽位分开填，每一把都写清楚「去哪儿申请」。
- *
- * ## 有一把 key 改不了
- *
- * **Android 定位 SDK 的 key**（`AMAP_KEY` 那些）是编译期进 APK 的——
- * 它绑包名 + 签名 SHA1，运行时改没有意义。
- * 这里如实说明，不假装能改。
+ * 各家的「服务平台」类型不能混用——
+ * 拿 JS 的 key 去调 Web 服务接口会被拒。
  */
 import { computed, onMounted, ref } from "vue";
 import { showToast } from "@/engine/toast";
@@ -158,14 +151,7 @@ async function activate(p: MapProviderEntryView) {
       <span class="washi-tape absolute -top-1.5 right-6 z-20 h-3 w-8 rotate-12" aria-hidden="true" />
       <div class="flex items-center justify-between gap-2">
         <h2 class="text-[14px] font-medium text-ink-charcoal">地图 API</h2>
-        <span class="paper-shadow-sm bg-card-blue px-2 py-0.5 text-[10px] text-ink-charcoal">
-          每家几把钥匙
-        </span>
       </div>
-      <p class="font-hand text-[12px] leading-snug text-pencil-gray">
-        同一个控制台里，「Web端(JS)」和「Web服务」是<strong class="font-medium">两种不同的 key</strong>，
-        拿错了会被回「key 不合法」。分开填。
-      </p>
 
       <ul class="flex flex-col gap-3">
         <li
@@ -207,7 +193,14 @@ async function activate(p: MapProviderEntryView) {
             class="flex flex-col gap-1 border-t border-dashed border-ink-charcoal/15 pt-2"
           >
             <div class="flex items-center justify-between gap-2">
-              <span class="text-[12px] text-ink-charcoal">{{ s.title }}</span>
+              <span class="flex items-center gap-1.5 text-[12px] text-ink-charcoal">
+                {{ s.title }}
+                <span
+                  v-if="s.optional"
+                  class="paper-shadow-sm bg-ink-charcoal/10 px-1.5 py-0.5 text-[9px] text-ink-charcoal/70"
+                  >选填</span
+                >
+              </span>
               <span
                 v-if="s.has_key"
                 class="paper-shadow-sm bg-card-blue/70 px-1.5 py-0.5 text-[9px] text-ink-charcoal"
@@ -233,7 +226,15 @@ async function activate(p: MapProviderEntryView) {
               >
                 存
               </button>
+              <!--
+                「试」只给 Web 服务那把。
+
+                JS 的 key 调不了 Web 服务接口（高德会回
+                USERKEY_PLAT_NOMATCH），拿它去探 Web 服务
+                一定是错的。JS 的 key 对不对，看地图出不出来就知道。
+              -->
               <button
+                v-if="s.slot === 'web'"
                 type="button"
                 :disabled="busy || !s.has_key"
                 class="paper-btn-tag shrink-0 px-2 py-1.5 text-[10px] text-ink-charcoal disabled:opacity-40"
@@ -256,19 +257,6 @@ async function activate(p: MapProviderEntryView) {
       </ul>
     </section>
 
-    <section
-      class="sticker-wobble torn-scrap-1 paper-shadow-sm flex flex-col gap-1.5 bg-card-blue p-3.5"
-    >
-      <span class="text-[13px] font-medium text-ink-charcoal">还有一把改不了</span>
-      <span class="font-hand text-[12px] leading-snug text-ink-charcoal">
-        <strong class="font-medium">Android 定位 SDK 的 key</strong>（AMAP_KEY / BAIDU_KEY / TENCENT_KEY）
-        是编译期打进 APK 的——它绑包名 + 签名 SHA1，运行时改没有意义。
-        要换得改 local.properties 重新打包。
-      </span>
-      <span class="font-hand text-[12px] leading-snug text-ink-charcoal">
-        不配也没关系：App 会退回<strong class="font-medium">系统定位</strong>（零依赖零 key），
-        足迹、停留、行程照样记，只是精度差一点。
-      </span>
-    </section>
+
   </div>
 </template>

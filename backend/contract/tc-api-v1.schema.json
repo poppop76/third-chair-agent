@@ -1691,6 +1691,10 @@
         },
         "has_key": {
           "type": "boolean"
+        },
+        "optional": {
+          "type": "boolean",
+          "description": "选填。填不填都能跑。"
         }
       },
       "required": [
@@ -2748,7 +2752,7 @@
         },
         "responses": {
           "200": {
-            "description": "配好之后的状��",
+            "description": "配好之后的状态",
             "content": {
               "application/json": {
                 "schema": {
