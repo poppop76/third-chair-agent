@@ -8,15 +8,29 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/AppTheme"
-        android:enableOnBackInvokedCallback="true">
+        android:theme="@style/AppTheme">
 
+        <!--
+            预测式返回（侧边滑动返回）。
+
+            **这个属性必须写在 `<activity>` 上**，写在 `<application>` 上
+            **不生效**（它是 activity 级的属性）。
+
+            不写它的话：系统走的是老路（`onBackPressed`），
+            侧边滑动会被 Capacitor 的默认实现吃掉——
+            WebView 试着 `goBack()`，而这个 App 是单页应用、没有历史，
+            于是**滑动返回没反应**。
+
+            写上它，系统改走 `OnBackInvokedDispatcher`，
+            MainActivity 在那里注册了回调，侧滑和返回键就都通了。
+        -->
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation"
             android:name=".MainActivity"
             android:label="@string/title_activity_main"
             android:theme="@style/AppTheme.NoActionBarLaunch"
             android:launchMode="singleTask"
+            android:enableOnBackInvokedCallback="true"
             android:exported="true">
 
             <intent-filter>
