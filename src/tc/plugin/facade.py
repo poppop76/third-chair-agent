@@ -363,6 +363,9 @@ class ThirdChair:
             state_dir=Path(_state_dir) if _state_dir else None,
         )
 
+        # 启动时把**当前生效的那家模型**接成远端端点。
+        self._restore_model_target()
+
         self.orchestrator = Orchestrator(
             store=self.storage, retriever=retriever, client=self.client,
             output=self.output, span_log=span_log, clock=self.clock,
@@ -2490,6 +2493,71 @@ class ThirdChair:
         """给本机 App 用的地图 key（见 registry.map_keys 的说明）。"""
         return self.registry.map_keys()
 
+    # ---------- 启动时恢复模型端点 ----------
+
+    def _restore_model_target(self) -> None:
+        """把当前生效的模型供应商接成远端端点。
+
+        ## 为什么必须有这一步
+
+        用户在设置页配好模型、点「用这家」，是**当场生效**的
+        （`activate_provider` 里直接换了 `client.remote`）。
+        但 App 一重启，client 是按 **config.toml + 环境变量**重新装配的
+        （`app.py` 的 `_build_remote`）——那两样在手机上永远是空的。
+
+        结果就是：**配好了能聊，重启就不能聊了**，
+        报的还是「还没配模型端点」——用户明明配过了。
+
+        ## 从哪儿恢复
+
+        1. **供应商注册表**（新的真相源）：当前生效的那家 +
+           它的地址 + 保管库里的 Key；
+        2. 老的单端点配置（`state/model.json` + 保管库里的 remote）——
+           老接口 `/v1/model-config` 写的就是它。
+
+        ## 恢复不了怎么办
+
+        当成「没配」——不因为这个把 App 启不起来。
+        用户可以在设置页重新选一次「用这家」。
+        """
+        if getattr(self.client, "remote", None) is not None:
+            return
+        base = model = key = ""
+        try:
+            view = self.registry.view().get("model", {})
+            active = str(view.get("active") or "")
+            item = next((p for p in view.get("providers", [])
+                         if str(p.get("id")) == active), None)
+            if item is not None:
+                models = [str(m.get("id")) for m in item.get("models", [])
+                          if m.get("enabled")]
+                base = str(item.get("base_url") or "").strip().rstrip("/")
+                model = models[0] if models else ""
+                key = self.registry.key_for("model", active)
+        except Exception:
+            base = model = key = ""
+        if not (base and model and key):
+            # 注册表里没有 -> 试老的单端点配置。
+            try:
+                cfg_path = self._model_config_path()
+                if cfg_path is not None and cfg_path.exists():
+                    data = json.loads(cfg_path.read_text(encoding="utf-8"))
+                    base = str(data.get("base_url") or "").strip().rstrip("/")
+                    model = str(data.get("model") or "").strip()
+                root = getattr(self.storage, "root", None)
+                if root is not None and not key:
+                    from ..infra.keyring import load_key
+                    key = load_key(Path(root), "remote") or ""
+            except Exception:
+                return
+        if not (base and model and key):
+            return
+        try:
+            from ..llm.providers.base import OpenAICompatibleTarget
+            self.client.remote = OpenAICompatibleTarget(
+                base, model, key, span_log=self.client.span_log)
+        except Exception:
+            return
     def fetch_provider_models(self, provider_id: str) -> dict:
         """问供应商要模型清单。"""
         return self.registry.fetch_models(provider_id)
