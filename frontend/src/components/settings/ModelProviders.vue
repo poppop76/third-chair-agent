@@ -13,14 +13,14 @@
  * 地址是**厂商的公开信息**，不是用户的秘密。内置在代码里，
  * 新用户不用先去官网注册才知道有哪几家 —— 选一家、填 Key，完事。
  *
- * ## Key 去哪了
+ * ## Key 怎么显示
  *
- * Key 只进保管库，**不回来**。所以：
- *   - 详情页的 Key 输入框永远是空的（要填就重新填一遍）；
- *   - 列表上只显示一个「已配 Key」的标记。
+ * Key 存在本机的保管库里，界面上**默认藏起来**（显示成星号），
+ * 右上角一个「显示」开关——点一下才真的把 Key 取出来。
  *
- * 这跟浏览器里那些「显示/隐藏 Key」的做法相反，但那条路走不通：
- * 引擎不回显，界面就没得显示。
+ * 这跟浏览器里那些「显示/隐藏 Key」的做法一样，因为引擎那边
+ * 现在**能回显**了（`GET /v1/providers/keys`）。
+ * 之前不能回显，是因为那会儿没有这条口子。
  */
 import { computed, onMounted, ref } from "vue";
 import { showToast } from "@/engine/toast";
@@ -38,8 +38,14 @@ const detailId = ref("");
 /** 详情页正在编辑的内容（从列表里拷一份出来）。 */
 const editBaseUrl = ref("");
 const editName = ref("");
-/** 新填的 Key（存完就清掉——不留一份在内存里）。 */
+/** 新填的 Key（存完就清空——不留一份在内存里）。 */
 const apiKey = ref("");
+/**
+ * 保管库里**已经存着**的那把 Key（点「显示」才取出来）。
+ */
+const storedKey = ref("");
+/** Key 显示不显示。 */
+const keyVisible = ref(false);
 /** 自定义模型名（用户手加的）。 */
 const newModel = ref("");
 /** 模型列表的搜索词。 */
@@ -178,6 +184,52 @@ function closeDetail() {
   detailId.value = "";
 }
 
+/**
+ * 显示 / 隐藏这把 Key。
+ *
+ * 第一次点「显示」才去引擎那边取（取一次就够）。
+ * 关掉的时候界面上留的是**星号**，不是真 Key。
+ */
+async function toggleKeyVisible(): Promise<void> {
+  const p = detail.value;
+  if (!p) return;
+  if (keyVisible.value) {
+    keyVisible.value = false;
+    return;
+  }
+  const c = await ensureClient();
+  if (!c) return;
+  busy.value = true;
+  try {
+    if (!storedKey.value) {
+      const r = await c.revealProviderKey("model", p.id);
+      storedKey.value = r.value ?? "";
+    }
+    keyVisible.value = true;
+  } catch (err) {
+    showToast(`Key 没取到：${(err as Error).message}`, "error");
+  } finally {
+    busy.value = false;
+  }
+}
+
+/** 藏起来的时候显示成什么样。 */
+const KEY_MASK = "•".repeat(12);
+
+/**
+ * 界面上显示的那串。
+ *
+ * - 开着「显示」 -> 原样（保管库里那把）
+ * - 关着 -> 星号（但**新填的**照常显示——
+ *   用户正在打字，得看得见自己打了什么）
+ */
+const shownKey = computed(() => {
+  const p = detail.value;
+  if (!p) return "";
+  if (keyVisible.value) return storedKey.value || apiKey.value;
+  return apiKey.value || (p.has_key ? KEY_MASK : "");
+});
+
 /** 存这一家的地址 + Key + 模型清单。 */
 async function saveDetail() {
   const c = await ensureClient();
@@ -189,6 +241,9 @@ async function saveDetail() {
     if (apiKey.value.trim()) {
       await c.setProviderKey("model", p.id, apiKey.value.trim());
       apiKey.value = "";
+      // 存完重新藏起来——刚填的那把不该一直摊在屏幕上。
+      storedKey.value = "";
+      keyVisible.value = false;
     }
     // 2) 再存清单（地址、模型、开关）。
     const next: ProvidersView = {
@@ -628,16 +683,32 @@ function restoreDefault() {
         </div>
 
         <div class="flex flex-col gap-1">
-          <label for="pKey" class="text-[12px] text-ink-charcoal">API Key</label>
+          <div class="flex items-center justify-between gap-2">
+            <label for="pKey" class="text-[12px] text-ink-charcoal">API Key</label>
+            <button
+              v-if="detail.has_key"
+              type="button"
+              :disabled="busy"
+              class="paper-btn-tag paper-shadow-sm px-2 py-0.5 text-[10px] text-ink-charcoal disabled:opacity-50"
+              @click="toggleKeyVisible"
+            >
+              {{ keyVisible ? "藏起来" : "显示" }}
+            </button>
+          </div>
           <input
             id="pKey"
-            v-model="apiKey"
-            type="password"
-            :placeholder="detail.has_key ? '已配一把（留空表示不改）' : '填你自己的模型 API Key'"
+            :value="shownKey"
+            type="text"
+            :placeholder="detail.has_key ? '已配一把' : '填你自己的模型 API Key'"
             class="paper-input w-full px-3 py-2 font-hand text-[13px] text-ink-charcoal placeholder:text-pencil-gray/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-ink-charcoal"
+            @input="apiKey = ($event.target as HTMLInputElement).value; storedKey = ''"
           />
           <span class="text-[10px] text-pencil-gray">
-            Key 只进本机保管库，存完就清空——<strong class="font-medium">取不回来</strong>，因为引擎不回显。
+            {{
+              keyVisible
+                ? "这是你刚存的原样。改了就存，存完会重新藏起来。"
+                : "Key 只进本机保管库。点「显示」能取出来看。"
+            }}
           </span>
         </div>
 

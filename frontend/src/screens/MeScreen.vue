@@ -26,7 +26,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { showToast } from "@/engine/toast";
 
 import BottomNav from "@/components/BottomNav.vue";
-import MapProviders from "@/components/settings/MapProviders.vue";
+
 import ModelProviders from "@/components/settings/ModelProviders.vue";
 import PersonaSettings from "@/components/settings/PersonaSettings.vue";
 import PersonalitySettings from "@/components/settings/PersonalitySettings.vue";
@@ -607,10 +607,8 @@ onUnmounted(() => {
       </template>
 
       <!-- 地图与定位 -->
-            <!-- 地图与定位：地图 API 设置 + 系统定位权限状态 -->
+            <!-- 地图与定位：系统定位权限状态（key 在代码里，不在 App 里填） -->
       <template v-else-if="page === 'map'">
-        <MapProviders />
-
         <section
           class="sticker-wobble torn-scrap-2 paper-shadow-sm flex flex-col gap-1.5 bg-card-blue p-3.5"
         >
@@ -623,6 +621,10 @@ onUnmounted(() => {
           <span class="font-hand text-[12px] leading-snug text-pencil-gray">
             权限是<strong class="font-medium">系统那边</strong>的开关，这里只看得见状态。
             要改得去系统设置 —— 点足迹地图页上的「让它一直开着」更快。
+          </span>
+          <span class="font-hand text-[12px] leading-snug text-pencil-gray">
+            地图的 key 在<strong class="font-medium">代码里</strong>（local.properties），
+            打包时就定好了。
           </span>
         </section>
       </template>
