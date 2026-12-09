@@ -112,16 +112,28 @@ async function removeKey(p: MapProviderEntryView, slot: string) {
   }
 }
 
+/**
+ * 测试结果（贴在这一栏的按钮边上，不弹到顶上）。
+ */
+const testResult = ref<Record<string, { ok: boolean; text: string }>>({});
+
 /** 试一下这把 key 能不能用。 */
 async function testKey(p: MapProviderEntryView, slot: string) {
   const c = await ensureClient();
   if (!c) return;
   busy.value = true;
+  const k = `${p.id}:${slot}`;
   try {
     const r = await c.testProvider("map", p.id, slot);
-    showToast(r.message ?? "连上了", "success");
+    testResult.value = {
+      ...testResult.value,
+      [k]: { ok: true, text: r.message ?? "连上了" },
+    };
   } catch (err) {
-    showToast(`用不了：${(err as Error).message}`, "error");
+    testResult.value = {
+      ...testResult.value,
+      [k]: { ok: false, text: `用不了：${(err as Error).message}` },
+    };
   } finally {
     busy.value = false;
   }
@@ -242,6 +254,18 @@ async function activate(p: MapProviderEntryView) {
               >
                 试
               </button>
+              <span
+                v-if="testResult[`${p.id}:${s.slot}`]"
+                class="flex min-w-0 items-center gap-1 text-[10px]"
+                :class="
+                  testResult[`${p.id}:${s.slot}`].ok ? 'text-[#1F9D55]' : 'text-red-700'
+                "
+              >
+                <span class="shrink-0 text-[11px] font-bold" aria-hidden="true">{{
+                  testResult[`${p.id}:${s.slot}`].ok ? "✓" : "✕"
+                }}</span>
+                <span class="truncate">{{ testResult[`${p.id}:${s.slot}`].text }}</span>
+              </span>
               <button
                 type="button"
                 :disabled="busy || !s.has_key"

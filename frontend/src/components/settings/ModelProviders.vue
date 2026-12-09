@@ -399,19 +399,32 @@ async function toggleModel(modelId: string) {
   view.value = await saveProvidersOnly(next);
 }
 
+/**
+ * 测试连接的结果。
+ *
+ * ## 为什么显示在按钮旁边，不弹到顶上
+ *
+ * 顶部那条是给「全局事件」用的（存好了、错了、没网络）。
+ * 「这家能不能连上」是**这一栏的事**——
+ * 弹到屏幕顶上，用户得把眼睛移回去找是哪家出的问题。
+ * 就在按钮边上，一眼看到。
+ */
+const testResult = ref<{ ok: boolean; text: string } | null>(null);
+
 /** 试一下这家能不能用。 */
 async function testConnection() {
   const c = await ensureClient();
   const p = detail.value;
   if (!c || !p) return;
   busy.value = true;
+  testResult.value = null;
   try {
     // 同样先存 Key。
     if (!(await saveKeyIfAny())) return;
     const r = await c.testProvider("model", p.id);
-    showToast(r.message ?? "连上了", "success");
+    testResult.value = { ok: true, text: r.message ?? "连上了" };
   } catch (err) {
-    showToast(`连不上：${(err as Error).message}`, "error");
+    testResult.value = { ok: false, text: `连不上：${(err as Error).message}` };
   } finally {
     busy.value = false;
   }
@@ -493,8 +506,8 @@ function restoreDefault() {
           </li>
         </ul>
         <p class="text-[10px] leading-snug text-pencil-gray">
-          滑动开关可以停用某一家（停了就不参与对话），但不删配置——
-          滑回来还能用。
+          开关可以停用某一家（停了就不参与对话），但不删配置——
+          关掉再打开还能用。
         </p>
       </section>
 
@@ -696,6 +709,16 @@ function restoreDefault() {
         </div>
 
         <div class="flex flex-wrap items-center justify-end gap-2">
+          <span
+            v-if="testResult"
+            class="flex max-w-[220px] items-center gap-1 text-[11px]"
+            :class="testResult.ok ? 'text-[#1F9D55]' : 'text-red-700'"
+          >
+            <span class="shrink-0 text-[12px] font-bold" aria-hidden="true">{{
+              testResult.ok ? "✓" : "✕"
+            }}</span>
+            <span class="truncate">{{ testResult.text }}</span>
+          </span>
           <button
             type="button"
             :disabled="busy"

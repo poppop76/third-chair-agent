@@ -203,8 +203,6 @@ MAP_CATALOG: list[dict[str, Any]] = [
         "id": "amap",
         "name": "高德地图",
         "slots": [
-            {"slot": "android", "title": "Android 定位 SDK",
-             "hint": "定位 SDK 用。打包时定的那把才生效。"},
             {"slot": "web", "title": "Web 服务",
              "hint": "算路、地理编码、找地点。"},
             {"slot": "js", "title": "Web 端(JS API)",
@@ -213,33 +211,29 @@ MAP_CATALOG: list[dict[str, Any]] = [
              "optional": True,
              "hint": "2021 年后申请的 JS key 才需要。"},
         ],
-        "note": "国内数据最全。",
+        "note": "定位 SDK 的 key 在代码里（local.properties）。",
     },
     {
         "id": "baidu",
         "name": "百度地图",
         "slots": [
-            {"slot": "android", "title": "Android 定位 SDK",
-             "hint": "定位 SDK 用。打包时定的那把才生效。"},
             {"slot": "web", "title": "Web 服务",
              "hint": "算路、地理编码、找地点。"},
             {"slot": "js", "title": "Web 端(JS API)",
              "hint": "地图底图。控制台里要配域名白名单。"},
         ],
-        "note": "坐标系是 BD-09，采集层会自动换算。",
+        "note": "定位 SDK 的 key 在代码里。坐标系是 BD-09，采集层会自动换算。",
     },
     {
         "id": "tencent",
         "name": "腾讯地图",
         "slots": [
-            {"slot": "android", "title": "Android 定位 SDK",
-             "hint": "定位 SDK 用。打包时定的那把才生效。"},
             {"slot": "web", "title": "Web 服务",
              "hint": "算路、地理编码、找地点。"},
             {"slot": "js", "title": "Web 端(JS API)",
              "hint": "地图底图。控制台里要配域名白名单。"},
         ],
-        "note": "一把 key 通吃，三个槽位填同一把也行。",
+        "note": "定位 SDK 的 key 在代码里。一把 key 通吃，两个槽位填同一把也行。",
     },
 ]
 
