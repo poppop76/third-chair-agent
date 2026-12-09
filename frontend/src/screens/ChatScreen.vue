@@ -13,9 +13,9 @@
  *    这里接的是设备域返回的**真卡片**（`/v1/chat` 的 `cards`）。
  *    卡片是两类（提醒（暗示型）/ 显示提醒），标题与说明由设备域决定。
  * 2. 卡片里的文案**可以改**，改完点「温柔递出」才执行。
- * 3. 每条 AI 回复下面加了三个操作：复制 / 重新生成 / 查看完整调用链。
+ * 3. 每条 AI 回复下面加了三个操作：复制 / 重新发送 / 查看完整调用链。
  */
-import { nextTick, onMounted, onUnmounted, ref, shallowRef } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef } from "vue";
 import { requestMePage } from "@/engine/nav";
 import { showToast } from "@/engine/toast";
 
@@ -118,6 +118,98 @@ const citeOpen = ref<Record<string, boolean>>({});
 const trace = ref<TraceReply | null>(null);
 const traceOpen = ref(false);
 
+// ---------- 模型选择 ----------
+
+/**
+ * 这一轮用哪个模型。
+ *
+ * 界面上在输入框旁边选——**开启的模型都列出来**。
+ * 不给就用「当前生效的那家」（引擎那边的默认）。
+ */
+const pickedProvider = ref("");
+const pickedModel = ref("");
+
+/** 可选的模型（从供应商清单里摊平：每家启用的模型都算一个）。 */
+const modelChoices = ref<{ provider: string; model: string; label: string }[]>([]);
+const modelPickerOpen = ref(false);
+
+/** 读一遍供应商清单，把开启的模型列出来。 */
+async function loadModelChoices(): Promise<void> {
+  const c = await ensureClient();
+  if (!c) return;
+  try {
+    const v = await c.providers();
+    const out: { provider: string; model: string; label: string }[] = [];
+    for (const p of v.model?.providers ?? []) {
+      if (!p.enabled || !p.has_key) continue;
+      for (const m of p.models ?? []) {
+        if (!m.enabled) continue;
+        out.push({
+          provider: p.id,
+          model: m.id,
+          label: `${p.name} · ${m.id}`,
+        });
+      }
+    }
+    modelChoices.value = out;
+  } catch {
+    /* 读不到就不给选了（引擎会自己用当前生效的那家）。 */
+  }
+}
+
+/** 选中的那个（没有就显示「默认」）。 */
+const currentModelLabel = computed(() => {
+  if (!pickedProvider.value || !pickedModel.value) return "默认";
+  return pickedModel.value;
+});
+
+// ---------- 搜索聊天记录 ----------
+
+const searchOpen = ref(false);
+const searchQuery = ref("");
+
+/** 搜索结果（消息的下标）。 */
+const searchHits = computed(() => {
+  const q = searchQuery.value.trim();
+  if (!q) return [] as number[];
+  const out: number[] = [];
+  messages.value.forEach((m, i) => {
+    if (m.text.includes(q)) out.push(i);
+  });
+  return out;
+});
+
+/** 搜索时只看命中的那些。 */
+const visibleMessages = computed(() => {
+  if (!searchOpen.value || !searchQuery.value.trim()) return messages.value;
+  const hits = new Set(searchHits.value);
+  return messages.value.filter((_, i) => hits.has(i));
+});
+
+function toggleSearch(): void {
+  searchOpen.value = !searchOpen.value;
+  searchQuery.value = "";
+}
+
+// ---------- 中断输出 ----------
+
+/** 正在跑的那次请求（用来中断）。 */
+let abortCtl: AbortController | null = null;
+/** 打字机效果的定时器（中断时要停）。 */
+let typeTimer: number | undefined;
+
+/** 中断当前这一轮。 */
+function stopStreaming(): void {
+  abortCtl?.abort();
+  abortCtl = null;
+  if (typeTimer !== undefined) {
+    window.clearInterval(typeTimer);
+    typeTimer = undefined;
+  }
+  typing.value = false;
+  busy.value = false;
+}
+
 
 const stream = ref<HTMLElement | null>(null);
 
@@ -144,18 +236,25 @@ async function loadHistory() {
     return;
   }
   try {
-    const [eps, cs] = await Promise.all([c.episodes(), c.cards()]);
+    // **对话历史**（一直保留的那份）——不是记忆层的话题段。
+    //
+    // 之前这里读的是 episodes（记忆层归纳出来的「值得记住的事」），
+    // 结果是**原始对话没显示出来**，用户重开 App 看到的聊天记录是残的。
+    // 只拿 **chat** 这个 mode 的——
+    // 私密倾诉的内容不该出现在普通对话里（引擎那边也是这么分的）。
+    const [hist, cs] = await Promise.all([
+      c.history({ mode: "chat" }),
+      c.cards(),
+    ]);
     const out: Msg[] = [];
-    for (const ep of eps.items ?? []) {
-      for (const t of ep.turns ?? []) {
-        out.push({
-          id: `${ep.id}-${out.length}`,
-          side: t.role === "user" ? "me" : "her",
-          text: t.text,
-          at: clockOf(t.ts),
-          tone: t.role === "user" ? "coral" : "pink",
-        });
-      }
+    for (const it of hist.items ?? []) {
+      out.push({
+        id: `h-${out.length}-${it.ts}`,
+        side: it.role === "user" ? "me" : "her",
+        text: it.text,
+        at: clockOf(it.ts),
+        tone: it.role === "user" ? "coral" : "pink",
+      });
     }
     messages.value = out;
     cards.value = cs.cards ?? [];
@@ -240,16 +339,19 @@ function typeInto(id: string, full: string, done?: () => void) {
     const m = messages.value.find((x) => x.id === id);
     if (!m) {
       window.clearInterval(timer);
+      typeTimer = undefined;
       return;
     }
     m.text = full.slice(0, idx);
     scrollToEnd();
     if (idx >= full.length) {
       window.clearInterval(timer);
+      typeTimer = undefined;
       typing.value = false;
       done?.();
     }
   }, tick);
+  typeTimer = timer;
 }
 
 async function send(text: string) {
@@ -279,7 +381,15 @@ async function send(text: string) {
     let degradedNoteLocal: string | undefined;
 
     if (client.value) {
-      const reply = await client.value.chat(body, { mode: "chat" });
+      abortCtl = new AbortController();
+      const reply = await client.value.chat(
+        body,
+        {
+          mode: "chat",
+          provider: pickedProvider.value,
+          model: pickedModel.value,
+        },
+      );
       cite = reply.cited;
       traceId = reply.trace_id;
       newCards = reply.cards;
@@ -328,6 +438,16 @@ async function send(text: string) {
     });
   } catch (err) {
     typing.value = false;
+    // **中断不算错**——用户自己按的「停止」。
+    if ((err as Error).name === "AbortError") {
+      const m = messages.value.find((x) => x.id === aiId);
+      if (m && !m.text) {
+        m.text = "（这一轮停下了）";
+        m.tone = "cream";
+      }
+      scrollToEnd();
+      return;
+    }
     messages.value.push({
       id: aiId,
       side: "her",
@@ -337,6 +457,7 @@ async function send(text: string) {
     });
     scrollToEnd();
   } finally {
+    abortCtl = null;
     busy.value = false;
   }
 }
@@ -382,15 +503,25 @@ async function copyText(text: string) {
   }
 }
 
-/** 重新生成：对同一个问题再问一次。 */
+/**
+ * 重新发送：对同一个问题**中断当前输出再问一次**。
+ *
+ * ## 为什么是「中断 + 重发」
+ *
+ * 微信那样：正在打字的时候点「重新发送」，
+ * 正在冒出来的那段话**当场停住**，然后重新出一遍。
+ * 不是等这一轮说完再重来（那样用户等半天）。
+ */
 async function regenerate(m: Msg) {
-  if (busy.value) return;
   const idx = messages.value.findIndex((x) => x.id === m.id);
   if (idx < 0) return;
   const question = [...messages.value.slice(0, idx)].reverse().find((x) => x.side === "me");
   if (!question) return;
 
-  messages.value.splice(idx, 1);
+  // 先把正在跑的那一轮**打断**。
+  stopStreaming();
+  // 打断之后，从这条消息开始（连同它后面）都作废。
+  messages.value.splice(idx);
   await send(question.text);
 }
 
@@ -442,6 +573,8 @@ function toggleCite(id: string) {
 
 onMounted(async () => {
   document.addEventListener("visibilitychange", onVisibility);
+  // 模型选择器里的那些，开屏就备好。
+  void loadModelChoices();
   // 读回这段对话（真实数据，不是演示）。
   await loadHistory();
   scrollToEnd();
@@ -518,14 +651,55 @@ onUnmounted(() => {
         </div>
       </div>
 
+      <div class="flex items-center gap-1.5">
+        <button
+          type="button"
+          aria-label="搜索聊天记录"
+          class="paper-btn-tag paper-shadow-sm rotate-1 bg-cream-card px-2.5 py-1 text-[11px] text-ink-charcoal"
+          :class="searchOpen ? 'bg-card-yellow' : ''"
+          @click="toggleSearch"
+        >
+          找
+        </button>
+        <button
+          type="button"
+          class="paper-btn-tag paper-shadow-sm -rotate-1 bg-cream-card px-2.5 py-1 text-[11px] text-ink-charcoal"
+          @click="showToast('已点亮匿名隐私保护', 'success')"
+        >
+          私密锁
+        </button>
+      </div>
+    </header>
+
+    <!--
+      搜索聊天记录。
+
+      微信那样：在这一屏里搜，命中的就留在原处，
+      不用跳到别的地方去翻。
+    -->
+    <section
+      v-if="searchOpen"
+      class="relative z-20 mx-4 mb-1 flex shrink-0 items-center gap-2 rounded-md bg-cream-card px-2.5 py-1.5"
+    >
+      <input
+        v-model="searchQuery"
+        type="search"
+        placeholder="搜聊天记录"
+        aria-label="搜聊天记录"
+        class="min-w-0 flex-1 bg-transparent font-hand text-[13px] text-ink-charcoal placeholder:text-pencil-gray focus:outline-none"
+      />
+      <span class="shrink-0 text-[10px] text-pencil-gray tabular-nums">
+        {{ searchQuery.trim() ? `${searchHits.length} 条` : "" }}
+      </span>
       <button
         type="button"
-        class="paper-btn-tag paper-shadow-sm rotate-1 bg-cream-card px-2.5 py-1 text-[11px] text-ink-charcoal"
-        @click="showToast('已点亮匿名隐私保护', 'success')"
+        aria-label="关掉搜索"
+        class="shrink-0 px-1 text-[13px] text-pencil-gray"
+        @click="toggleSearch"
       >
-        私密锁
+        ✕
       </button>
-    </header>
+    </section>
 
     <!-- 消息流 -->
     <main
@@ -566,7 +740,7 @@ onUnmounted(() => {
         </span>
       </section>
 
-      <template v-for="m in messages" :key="m.id">
+      <template v-for="m in visibleMessages" :key="m.id">
         <!-- 我说的 -->
         <div v-if="m.side === 'me'" class="sticker-wobble flex flex-col items-end gap-1.5">
           <div
@@ -659,7 +833,7 @@ onUnmounted(() => {
               class="paper-btn-tag paper-shadow-sm rotate-1 bg-cream-card px-2 py-0.5 text-[10px] text-ink-charcoal"
               @click="regenerate(m)"
             >
-              重新生成
+              重新发送
             </button>
             <!--
               调用链按钮**只在有 trace_id 时才出现**。
@@ -718,10 +892,54 @@ onUnmounted(() => {
         </div>
       </div>
 
+      <!--
+        模型选择。
+
+        **开启的模型都列出来**（每家启用的模型算一个）。
+        不选就用「当前生效的那家」。
+      -->
+      <div v-if="modelPickerOpen" class="relative z-20 mb-1 flex flex-wrap gap-1.5">
+        <button
+          type="button"
+          class="paper-btn-tag paper-shadow-sm bg-card-blue px-2.5 py-1 text-[11px] text-ink-charcoal"
+          @click="pickedProvider = ''; pickedModel = ''; modelPickerOpen = false"
+        >
+          默认
+        </button>
+        <button
+          v-for="c in modelChoices"
+          :key="c.provider + ':' + c.model"
+          type="button"
+          class="paper-btn-tag paper-shadow-sm px-2.5 py-1 text-[11px] text-ink-charcoal"
+          :class="
+            pickedProvider === c.provider && pickedModel === c.model
+              ? 'bg-card-coral'
+              : 'bg-cream-card'
+          "
+          @click="pickedProvider = c.provider; pickedModel = c.model; modelPickerOpen = false"
+        >
+          {{ c.label }}
+        </button>
+        <span
+          v-if="!modelChoices.length"
+          class="paper-btn-tag bg-cream-card px-2.5 py-1 text-[11px] text-pencil-gray"
+        >
+          还没配模型（去「我的 → 模型与 API」）
+        </span>
+      </div>
+
       <form
         class="torn-strip paper-shadow-md flex min-h-11 items-center gap-2 bg-cream-card px-3 py-1"
-        @submit.prevent="send(input)"
+        @submit.prevent="typing || busy ? stopStreaming() : send(input)"
       >
+        <button
+          type="button"
+          aria-label="换个模型"
+          class="paper-btn-tag paper-shadow-sm flex h-7 shrink-0 items-center gap-1 rounded-full bg-card-yellow px-2 text-[10px] text-ink-charcoal"
+          @click="modelPickerOpen = !modelPickerOpen; void loadModelChoices()"
+        >
+          {{ currentModelLabel }}
+        </button>
         <button
           type="button"
           class="paper-btn-tag paper-shadow-sm flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-card-yellow text-ink-charcoal"
@@ -749,7 +967,22 @@ onUnmounted(() => {
           class="min-w-0 flex-1 border-0 bg-transparent p-0 font-hand text-[15px] text-ink-charcoal placeholder:text-pencil-gray focus:outline-none focus:ring-0"
         />
 
+        <!--
+          正在出话的时候，这个按钮变成「停止」。
+
+          微信那样：出到一半能按停，然后「重新发送」重来。
+        -->
         <button
+          v-if="typing || busy"
+          type="button"
+          aria-label="停止"
+          class="cutout-heart-btn paper-shadow-sm flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 border-cream-card bg-card-yellow text-neutral-950"
+          @click="stopStreaming"
+        >
+          <span class="block h-3 w-3 rounded-[2px] bg-neutral-950" />
+        </button>
+        <button
+          v-else
           type="submit"
           aria-label="贴上纸条"
           class="cutout-heart-btn paper-shadow-sm flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 border-cream-card bg-card-coral text-neutral-950"

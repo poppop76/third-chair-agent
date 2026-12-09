@@ -3,6 +3,7 @@ import type {
   ChatReply,
   ConfirmReply,
   Episode,
+  HistoryItem,
   InviteReply,
   MapProviderReply,
   ModelConfigView,
@@ -11,6 +12,7 @@ import type {
   PersonaReply,
   ProvidersView,
   PromptsView,
+  SessionItem,
   TraceReply,
   TrackView,
 } from "./types";
@@ -57,10 +59,25 @@ export class EngineClient {
     return this.call<{ ok: boolean; contract_version: string }>("/v1/health");
   }
 
-  chat(message: string, opts?: { user?: string; mode?: string; session_id?: string }) {
+  chat(
+    message: string,
+    opts?: {
+      user?: string;
+      mode?: string;
+      session_id?: string;
+      /** 这一轮用哪家供应商。 */
+      provider?: string;
+      /** 这一轮用哪个模型。 */
+      model?: string;
+      /** 中断这一轮用（用户按了「停止」）。 */
+      signal?: AbortSignal;
+    },
+  ) {
+    const { signal, ...rest } = opts ?? {};
     return this.call<ChatReply>("/v1/chat", {
       method: "POST",
-      body: JSON.stringify({ message, ...(opts ?? {}) }),
+      body: JSON.stringify({ message, ...rest }),
+      signal,
     });
   }
 
@@ -88,7 +105,39 @@ export class EngineClient {
   }
 
   /**
-   * 话题段（L3）——也就是这段对话的历史。
+   * 对话历史（一直保留的那一份）。
+   *
+   * 和「话题段」不是一回事：话题段是记忆层归纳出来的
+   * 「值得长期记住的事」，而这里是一条不差的原始对话。
+   * 聊天记录就该一直是这个。
+   *
+   * 给了 `query` 就是在历史里搜。
+   */
+  history(opts?: {
+    session_id?: string;
+    limit?: number;
+    query?: string;
+    /** 只给这个 mode 的记录（私密倾诉不会混进普通对话）。 */
+    mode?: string;
+  }) {
+    const q = new URLSearchParams();
+    if (opts?.session_id) q.set("session_id", opts.session_id);
+    if (opts?.limit) q.set("limit", String(opts.limit));
+    if (opts?.query) q.set("query", opts.query);
+    if (opts?.mode) q.set("mode", opts.mode);
+    const s = q.toString();
+    return this.call<{ session_id: string; items: HistoryItem[] }>(
+      `/v1/history${s ? `?${s}` : ""}`,
+    );
+  }
+
+  /** 会话列表（微信那样，一段一段的）。 */
+  sessions() {
+    return this.call<{ items: SessionItem[] }>("/v1/sessions");
+  }
+
+  /**
+   * 话题段（L3）——记忆层归纳出来的「值得长期记住的事」。
    *
    * 引擎把每一轮写进 `memories/episodes/private/`，那边是**本机私密层**。
    * 前端把 `turns` 摊平成消息列表就能当对话历史用。
@@ -247,6 +296,20 @@ export class EngineClient {
       method: "POST",
       body: JSON.stringify({ kind, id, slot, value }),
     });
+  }
+
+  /**
+   * 取回一把 Key（回显）。
+   *
+   * 界面上那个「显示」开关走这条——默认藏起来、显示星号，
+   * 用户点了才真的回显。
+   */
+  revealProviderKey(kind: "model" | "map", id: string, slot = "") {
+    const q = new URLSearchParams({ kind, id });
+    if (slot) q.set("slot", slot);
+    return this.call<{ kind: string; id: string; slot: string; value: string }>(
+      `/v1/providers/keys?${q.toString()}`,
+    );
   }
 
   /** 删一把 Key。 */

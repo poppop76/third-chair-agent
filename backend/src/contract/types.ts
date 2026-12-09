@@ -94,6 +94,10 @@ export interface ChatRequest {
   session_id?: string;
   history?: { role: "user" | "assistant"; content: string }[];
   trace_id?: string;
+  /** 这一轮用哪家供应商（供应商清单里的 id）。 */
+  provider?: string;
+  /** 这一轮用哪个模型。 */
+  model?: string;
 }
 
 export interface CardField {

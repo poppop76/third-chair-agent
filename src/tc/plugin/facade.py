@@ -1531,6 +1531,7 @@ class ThirdChair:
             pass
 
     def chat(self, message: str, *, user: str | None = None,
+             provider: str = "", model: str = "",
              mode: str | None = None,
              history: list[dict] | None = None,
              session_id: str | None = None,
@@ -1565,6 +1566,19 @@ class ThirdChair:
         parts = self._image_parts(image_ids, user)
         if parts:
             ctx = replace(ctx, image_parts=tuple(parts))
+        # 这一轮用哪个模型。
+        #
+        # 界面上可以在输入框旁边选（开启的模型都列出来）。
+        # 换模型 = 换远端端点，所以临时换一下，完了换回来。
+        restore_remote = None
+        if provider:
+            try:
+                target = self._remote_target_for(provider, model)
+            except Exception:
+                target = None
+            if target is not None:
+                restore_remote = self.client.remote
+                self.client.remote = target
         try:
             reply = self.orchestrator.handle(body, ctx, history=history,
                                              session_id=sid,
@@ -1599,6 +1613,24 @@ class ThirdChair:
             # 流水保留——宿主可能还想回看这一轮做过哪些步骤。
             emit_progress(on_event, "done")
             self.progress_tracker.finish()
+            # 换上去的远端端点换回来——下一轮按「当前生效的那家」走。
+            if restore_remote is not None:
+                self.client.remote = restore_remote
+        # 这一轮写进**会话日志**（聊天记录就是它）。
+        #
+        # ## 为什么这里要写
+        #
+        # 会话日志（state/sessions/）本来只有读、没有写——
+        # 所以「对话历史」这个接口永远返回空，界面上的聊天记录是残的。
+        #
+        # 记忆层的话题段（episodes）是**归纳**出来的「值得长期记住的事」，
+        # 不是原始对话。用户要翻的是「我昨天跟他说了什么」，
+        # 那是会话日志。
+        try:
+            self.log.append_turn(sid, body, reply.text,
+                                 mode=getattr(ctx, "mode", "chat") or "chat")
+        except Exception as exc:
+            self._log("chat", {"error": f"写会话日志失败: {exc}"})
         elapsed = (time.perf_counter() - t0) * 1000
         mood = reply.mood
         pending = [
@@ -2492,6 +2524,88 @@ class ThirdChair:
     def map_keys(self) -> dict:
         """给本机 App 用的地图 key（见 registry.map_keys 的说明）。"""
         return self.registry.map_keys()
+
+    # ---------- 这一轮用哪个模型 ----------
+
+    def _remote_target_for(self, provider_id: str, model: str = ""):
+        """按供应商 id 造一个远端端点（拿不到就返回 None）。
+
+        界面上可以在输入框旁边选模型——开启的模型都列出来。
+        换模型 = 换远端端点，所以这里造一个给这一轮用。
+        """
+        try:
+            view = self.registry.view().get("model", {})
+            item = next((p for p in view.get("providers", [])
+                         if str(p.get("id")) == provider_id), None)
+            if item is None:
+                return None
+            key = self.registry.key_for("model", provider_id)
+            base = str(item.get("base_url") or "").strip().rstrip("/")
+            if not key or not base:
+                return None
+            names = [str(m.get("id")) for m in item.get("models", [])
+                     if m.get("enabled")]
+            name = model if model in names else (names[0] if names else "")
+            if not name:
+                return None
+            from ..llm.providers.base import OpenAICompatibleTarget
+            return OpenAICompatibleTarget(
+                base, name, key, span_log=self.client.span_log)
+        except Exception:
+            return None
+
+    # ---------- 对话历史 ----------
+
+    def history_reply(self, *, session_id: str = "", limit: int = 0,
+                      query: str = "", mode: str = "") -> dict:
+        """对话历史（一直保留的那一份）。
+
+        ## 为什么单独开一条
+
+        记忆层给的是**话题段**（值得长期记住的事），
+        而「我昨天跟他说了什么」这种**原始对话**在会话日志里
+        （`state/sessions/`）。界面上要显示的是后者——
+        聊天记录就该一直在。
+
+        ## 搜索
+
+        `query` 给了就在历史里搜（界面上的「搜索聊天记录」）。
+
+        ## mode
+
+        给了就**只给那个 mode 的记录**——
+        私密倾诉的内容不会因为切到普通对话就冒出来。
+        """
+        sid = session_id or self.current_session()
+        recs = self.history(session_id=sid, mode=mode or None)
+        q = (query or "").strip()
+        if q:
+            recs = [r for r in recs if q in str(r.get("text", ""))]
+        if limit and limit > 0:
+            recs = recs[-limit:]
+        return {"session_id": sid, "items": recs}
+
+    def sessions_reply(self) -> dict:
+        """会话列表（微信那样，一段一段的）。"""
+        return {"items": self.list_sessions()}
+
+    def provider_key_reveal(self, kind: str, provider_id: str,
+                            slot: str = "") -> dict:
+        """把一把 Key **取回来**。
+
+        ## 为什么现在才开这个口
+
+        之前是「存进去就拿不出来」——用户填错了只能删了重填。
+        现在界面上要能**看着它对不对**（一个「显示」开关，
+        默认藏起来、显示星号），所以得给一条回显的口子。
+
+        ## 风险
+
+        这条口子是**本机**的：回环地址 + 每次启动重新生成的令牌。
+        能调它的人本来就能读这台机器上 App 的私有目录。
+        """
+        value = self.registry.key_for(kind, provider_id, slot)
+        return {"kind": kind, "id": provider_id, "slot": slot, "value": value}
 
     # ---------- 启动时恢复模型端点 ----------
 

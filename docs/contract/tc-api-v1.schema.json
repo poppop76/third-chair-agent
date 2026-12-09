@@ -221,6 +221,14 @@
         },
         "trace_id": {
           "$ref": "#/$defs/TraceId"
+        },
+        "provider": {
+          "type": "string",
+          "description": "这一轮用哪家供应商（供应商清单里的 id）。不给就用当前生效的那家。"
+        },
+        "model": {
+          "type": "string",
+          "description": "这一轮用哪个模型。必须是那家供应商里启用的模型。"
         }
       },
       "required": [
@@ -2240,6 +2248,108 @@
         "loaded",
         "fallback"
       ]
+    },
+    "HistoryItem": {
+      "type": "object",
+      "properties": {
+        "ts": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "user",
+            "assistant"
+          ]
+        },
+        "mode": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ts",
+        "role",
+        "text"
+      ]
+    },
+    "HistoryReply": {
+      "type": "object",
+      "description": "对话历史。一直保留，不进记忆层。",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HistoryItem"
+          }
+        }
+      },
+      "required": [
+        "session_id",
+        "items"
+      ]
+    },
+    "SessionItem": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "started_at": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        },
+        "turns": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "SessionListReply": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionItem"
+          }
+        }
+      },
+      "required": [
+        "items"
+      ]
+    },
+    "ProviderKeyReveal": {
+      "type": "object",
+      "description": "回显一把 Key。只在这台机器上（随机令牌 + 回环地址）。",
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "slot": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "value"
+      ]
     }
   },
   "paths": {
@@ -3672,6 +3782,45 @@
             }
           }
         }
+      },
+      "get": {
+        "summary": "取回一把 Key",
+        "description": "回显保管库里的一把 Key。\n\n只在这台机器上（回环地址 + 每次启动重生成的令牌）。\n界面上默认藏起来，用户点了「显示」才回显。",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "slot",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "这把 Key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/ProviderKeyReveal"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/v1/providers/activate": {
@@ -3836,6 +3985,65 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/$defs/PromptsView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/history": {
+      "get": {
+        "summary": "对话历史",
+        "description": "会话内的对话记录（一直保留的那份）。\n\n给了 query 就在历史里搜——界面要能翻旧账。",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "query",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "对话记录",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/HistoryReply"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sessions": {
+      "get": {
+        "summary": "会话列表",
+        "description": "一段一段的对话。最近的在前。",
+        "responses": {
+          "200": {
+            "description": "会话列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/$defs/SessionListReply"
                 }
               }
             }

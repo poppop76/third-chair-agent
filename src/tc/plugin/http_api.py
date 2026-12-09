@@ -102,6 +102,9 @@ def _p_chat(query: dict, body: dict, path: dict) -> dict:
         "session_id": body.get("session_id") or None,
         "history": body.get("history") or None,
         "trace_id": _resolve_trace_id(body),
+        # 这一轮用哪家 / 哪个模型（界面上的模型选择器）。
+        "provider": str(body.get("provider", "") or ""),
+        "model": str(body.get("model", "") or ""),
     }
 
 
@@ -160,6 +163,30 @@ def _p_impressions(query: dict, body: dict, path: dict) -> dict:
 
 def _p_episodes(query: dict, body: dict, path: dict) -> dict:
     return {"user": _q(query, "user"), "query": _q(query, "query") or ""}
+
+
+def _p_history(query: dict, body: dict, path: dict) -> dict:
+    """对话历史（+ 搜索）。"""
+    limit = _q(query, "limit") or ""
+    try:
+        limit_num = int(limit)
+    except (TypeError, ValueError):
+        limit_num = 0
+    return {
+        "session_id": _q(query, "session_id") or "",
+        "limit": limit_num,
+        "query": _q(query, "query") or "",
+        "mode": _q(query, "mode") or "",
+    }
+
+
+def _p_provider_key_get(query: dict, body: dict, path: dict) -> dict:
+    """取回一把 Key（回显）。"""
+    return {
+        "kind": _q(query, "kind") or "",
+        "id": _q(query, "id") or "",
+        "slot": _q(query, "slot") or "",
+    }
 
 
 def _p_observation(query: dict, body: dict, path: dict) -> dict:
@@ -370,10 +397,13 @@ _ROUTES: list[tuple[str, str, str, Callable[[dict, dict, dict], dict]]] = [
     ("GET", "/v1/providers", "providers.get", _p_empty),
     ("PUT", "/v1/providers", "providers.save", _p_providers_save),
     ("POST", "/v1/providers/keys", "providers.key.set", _p_provider_key_set),
+    ("GET", "/v1/providers/keys", "providers.key.get", _p_provider_key_get),
     ("DELETE", "/v1/providers/keys", "providers.key.delete", _p_provider_key_delete),
     ("POST", "/v1/providers/activate", "providers.activate", _p_provider_activate),
     ("GET", "/v1/providers/models", "providers.models", _p_provider_models),
     ("GET", "/v1/map-keys", "map_keys.get", _p_empty),
+    ("GET", "/v1/history", "history.get", _p_history),
+    ("GET", "/v1/sessions", "sessions.get", _p_empty),
     ("POST", "/v1/providers/test", "providers.test", _p_provider_test),
     ("GET", "/v1/persona", "persona.get", _p_empty),
     ("GET", "/v1/persona/list", "persona.list", _p_empty),

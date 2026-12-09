@@ -103,11 +103,14 @@ _METHOD_TABLE: dict[str, str] = {
     "providers.get": "_do_providers_get",
     "providers.save": "_do_providers_save",
     "providers.key.set": "_do_provider_key_set",
+    "providers.key.get": "_do_provider_key_get",
     "providers.key.delete": "_do_provider_key_delete",
     "providers.activate": "_do_provider_activate",
     "providers.models": "_do_provider_models",
     "providers.test": "_do_provider_test",
     "map_keys.get": "_do_map_keys",
+    "history.get": "_do_history",
+    "sessions.get": "_do_sessions",
     "device_share.get": "_do_device_share",
     "device_share.set": "_do_set_device_share",
     "relation.get": "_do_relation",
@@ -430,6 +433,9 @@ class Worker:
             mode=params.get("mode") or None,
             history=params.get("history") or None,
             session_id=params.get("session_id") or None,
+            # 这一轮用哪家 / 哪个模型（界面上的模型选择器）。
+            provider=str(params.get("provider", "") or ""),
+            model=str(params.get("model", "") or ""),
             on_event=on_event,
             should_stop=should_stop,
             trace_id=str(params.get("trace_id", "") or ""),
@@ -559,6 +565,19 @@ class Worker:
         except ValueError as exc:
             raise BadRequest(str(exc)) from exc
 
+    def _do_provider_key_get(self, params: dict) -> dict:
+        """取回一把 Key（回显）。
+
+        界面上那个「显示」开关就是走这里——
+        默认藏起来，用户点了才回显。
+        """
+        kind = str(params.get("kind", "") or "")
+        provider_id = str(params.get("id", "") or "")
+        slot = str(params.get("slot", "") or "")
+        if not provider_id:
+            raise BadRequest("id 不能为空")
+        return _plain(self.chair.provider_key_reveal(kind, provider_id, slot))
+
     def _do_provider_key_delete(self, params: dict) -> dict:
         """删一把 Key。"""
         kind = str(params.get("kind", "") or "")
@@ -600,6 +619,24 @@ class Worker:
             return _plain(self.chair.test_provider(kind, provider_id, slot))
         except ValueError as exc:
             raise BadRequest(str(exc)) from exc
+
+    def _do_history(self, params: dict) -> dict:
+        """对话历史（+ 搜索）。"""
+        try:
+            limit = int(params.get("limit") or 0)
+        except (TypeError, ValueError):
+            limit = 0
+        return _plain(self.chair.history_reply(
+            session_id=str(params.get("session_id", "") or ""),
+            limit=limit,
+            query=str(params.get("query", "") or ""),
+            # 只给这个 mode 的记录（私密倾诉不会混进普通对话）。
+            mode=str(params.get("mode", "") or ""),
+        ))
+
+    def _do_sessions(self, params: dict) -> dict:
+        """会话列表。"""
+        return _plain(self.chair.sessions_reply())
 
     def _do_map_keys(self, params: dict) -> dict:
         """本机 App 用的地图 key。

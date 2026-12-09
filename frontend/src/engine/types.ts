@@ -256,6 +256,22 @@ export interface ModelProviderView {
   catalog?: boolean;
 }
 
+/** 对话历史里的一条。 */
+export interface HistoryItem {
+  ts: string;
+  role: "user" | "assistant";
+  mode?: string;
+  text: string;
+}
+
+/** 一个会话（微信那样，一段一段的）。 */
+export interface SessionItem {
+  id: string;
+  started_at?: string;
+  updated_at?: string;
+  turns?: number;
+}
+
 /** 地图供应商的一把 key（槽位）。 */
 export interface MapProviderSlotView {
   /** 槽位名：android / web / js / js_security。 */

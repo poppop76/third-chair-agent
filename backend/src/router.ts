@@ -265,6 +265,18 @@ export class Router {
             segments: (body as { segments?: unknown }).segments,
           });
           return;
+        case "GET /v1/history":
+          // 对话历史（一直保留的那份）。给了 query 就是在历史里搜。
+          await this.#call(res, ctx, routeKey, "history.get", {
+            session_id: url.searchParams.get("session_id") ?? "",
+            limit: url.searchParams.get("limit") ?? "",
+            query: url.searchParams.get("query") ?? "",
+            mode: url.searchParams.get("mode") ?? "",
+          });
+          return;
+        case "GET /v1/sessions":
+          await this.#call(res, ctx, routeKey, "sessions.get", {});
+          return;
         case "GET /v1/map-provider":
           await this.#call(res, ctx, routeKey, "map_provider.get", {});
           return;
@@ -305,6 +317,15 @@ export class Router {
             id: (body as { id?: string }).id ?? "",
             slot: (body as { slot?: string }).slot ?? "",
             value: (body as { value?: string }).value ?? "",
+          });
+          return;
+        case "GET /v1/providers/keys":
+          // **回显一把 Key**——界面上那个「显示」开关走这条。
+          // 只在这台机器上（回环地址 + 每次启动重生成的令牌）。
+          await this.#call(res, ctx, routeKey, "providers.key.get", {
+            kind: url.searchParams.get("kind") ?? "",
+            id: url.searchParams.get("id") ?? "",
+            slot: url.searchParams.get("slot") ?? "",
           });
           return;
         case "DELETE /v1/providers/keys":
@@ -501,6 +522,9 @@ export class Router {
       mode: req.mode,
       session_id: req.session_id,
       history: req.history,
+      // 这一轮用哪家 / 哪个模型（界面上的模型选择器）。
+      provider: req.provider,
+      model: req.model,
       // trace_id 宿主传了就用它——**一个 id 干两件事**：
       // 对齐两边的日志，也当调用链的 id（宿主拿同一个 id 就能查全过程）。
       trace_id: req.trace_id ?? ctx.traceId,
