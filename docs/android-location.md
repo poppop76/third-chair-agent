@@ -143,6 +143,10 @@ interface ILocationProvider {
 - 值来自 `local.properties` → `manifestPlaceholders` → manifest。
 - **SHA1 要两套**：调试版和发布版的签名不一样。
   用 `python tools/android_sha1.py` 算。
+- **JS API 与 Web 服务那两把也在代码里**（`frontend/.env.local`）：
+  `VITE_AMAP_JS_KEY` / `VITE_AMAP_SECURITY_CODE` / `VITE_AMAP_ROUTE_KEY`。
+  App 里**没有**填 key 的地方——填了也得重新打包，两头不讨好。
+  （`/v1/map-keys` 这条回显接口留着，是为了别的宿主能自己接。）
 - 包名（`applicationId`）三家的后台要各自填对。
 - **高德的两套 key**：Android SDK key 和 Web 服务 key 是**两套**
   （同一个控制台分别创建）。前者给定位，后者给路径规划。
