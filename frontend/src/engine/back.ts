@@ -16,7 +16,17 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
 
 interface TCBackPlugin {
-  addListener(cb: () => void): Promise<{ remove: () => void }>;
+  /**
+   * **第一个参数是事件名。**
+   *
+   * 之前这里只传了回调（`addListener(cb)`），原生那边收到的事件名是
+   * 一个函数——序列化过去就成了乱码，监听器挂在了没人叫的事件上。
+   * 于是 `notifyListeners("back")` 永远找不到人，
+   * 原生等 600ms 就 `finish()`——**App 被销毁，不是退到后台**。
+   *
+   * 症状：侧滑返回没反应、直接退出；再打开是全新启动。
+   */
+  addListener(eventName: string, cb: () => void): Promise<{ remove: () => void }>;
   exitApp(): Promise<void>;
 }
 
@@ -64,7 +74,7 @@ export function setupBackButton(): () => void {
 
   void (async () => {
     try {
-      const h = await TCBack.addListener(() => {
+      const h = await TCBack.addListener("back", () => {
         const fn = handler;
         if (!fn) return;
         try {
