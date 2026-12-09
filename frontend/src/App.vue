@@ -128,6 +128,47 @@ const RESUME_FLAG = "tc_bg_at";
 /** 启动页要不要跳过（从后台回来时跳过）。 */
 const skipLaunch = ref(false);
 
+/**
+ * 上次停在哪儿（Tab + 设置子页）。
+ *
+ * ## 为什么要记
+ *
+ * 用户说「退出后再打开，并不是原来的界面，变成了聊天界面，
+ * 就像重新点开就是重新启动软件一样」。
+ *
+ * 退出有两种：
+ *   - 退到后台（moveTaskToBack）—— 进程还在，界面自然还在；
+ *   - 进程被系统杀了 —— 再打开是**全新启动**，状态全没。
+ *
+ * 第二种也常见（内存不够、用户划掉任务）。所以要把
+ * 「停在哪儿」记下来，下次打开直接回到那儿。
+ */
+const LAST_PLACE_KEY = "tc_last_place";
+
+function savePlace(): void {
+  try {
+    localStorage.setItem(
+      LAST_PLACE_KEY,
+      JSON.stringify({ tab: tab.value, sub: meSubPage.value }),
+    );
+  } catch {
+    /* 存不了就算了。 */
+  }
+}
+
+function loadPlace(): { tab: Tab; sub: MePage } | null {
+  try {
+    const raw = localStorage.getItem(LAST_PLACE_KEY);
+    if (!raw) return null;
+    const d = JSON.parse(raw) as { tab?: string; sub?: string };
+    const t = d.tab as Tab;
+    if (!["chat", "map", "memory", "me"].includes(t)) return null;
+    return { tab: t, sub: (d.sub || "") as MePage };
+  } catch {
+    return null;
+  }
+}
+
 function markBackgrounded(): void {
   try {
     localStorage.setItem(RESUME_FLAG, String(Date.now()));
@@ -198,6 +239,7 @@ function openMeSub(page: MePage, fromTab: Tab = tab.value) {
   tab.value = "me";
   screen.value = "main";
   meSubPage.value = page;
+  savePlace();
 }
 
 /**
@@ -224,6 +266,7 @@ function goTab(next: Tab) {
   backStack.value = [];
   // 换 Tab 就退出设置子页（子页属于「我的」）。
   meSubPage.value = "";
+  savePlace();
 }
 
 /** 去配对页。返回时回主界面。 */
@@ -264,6 +307,14 @@ async function decideStart() {
   if (!isLoggedIn()) {
     goto(introSeen() ? "login" : "intro");
     return;
+  }
+  // 回到上次待着的地方（没记过就在对话页）。
+  const place = loadPlace();
+  if (place) {
+    tab.value = place.tab;
+    meSubPage.value = place.sub;
+    // **不是新开的**——不重播启动动画。
+    skipLaunch.value = true;
   }
   goto("main");
 }
